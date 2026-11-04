@@ -1,0 +1,248 @@
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Media;
+using EzWin.Desktop.ViewModels;
+
+namespace EzWin.Desktop.Views;
+
+public class DevicePairingView : UserControl
+{
+    private readonly DevicePairingViewModel _vm;
+    private readonly Border _activePairingCard;
+    private readonly TextBlock _codeText;
+    private readonly TextBlock _pairInfoText;
+    private readonly StackPanel _devicesListPanel;
+    private readonly TextBlock _statusBlock;
+
+    public DevicePairingView(DevicePairingViewModel vm)
+    {
+        _vm = vm;
+
+        var mainPanel = new StackPanel { Margin = new Thickness(16) };
+
+        var header = new TextBlock
+        {
+            Text = "Device Pairing & Access Control",
+            FontSize = 22,
+            FontWeight = FontWeights.SemiBold,
+            Margin = new Thickness(0, 0, 0, 16)
+        };
+        mainPanel.Children.Add(header);
+
+        // 1. Active Pairing Card
+        _activePairingCard = new Border
+        {
+            BorderBrush = Brushes.SteelBlue,
+            BorderThickness = new Thickness(1.5),
+            CornerRadius = new CornerRadius(8),
+            Background = new SolidColorBrush(Color.FromRgb(240, 248, 255)),
+            Padding = new Thickness(16),
+            Margin = new Thickness(0, 0, 0, 16)
+        };
+
+        var cardStack = new StackPanel();
+        cardStack.Children.Add(new TextBlock
+        {
+            Text = "Active Pairing Request",
+            FontWeight = FontWeights.Bold,
+            FontSize = 14,
+            Margin = new Thickness(0, 0, 0, 8)
+        });
+
+        _codeText = new TextBlock
+        {
+            Text = "----",
+            FontSize = 36,
+            FontWeight = FontWeights.Bold,
+            Foreground = Brushes.DarkBlue,
+            Margin = new Thickness(0, 4, 0, 8)
+        };
+        cardStack.Children.Add(_codeText);
+
+        _pairInfoText = new TextBlock
+        {
+            Text = "No active pairing request. Initiate pairing from EzWinCommand on your phone.",
+            Foreground = Brushes.DimGray,
+            Margin = new Thickness(0, 0, 0, 8)
+        };
+        cardStack.Children.Add(_pairInfoText);
+
+        var btnCancelPairing = new Button
+        {
+            Content = "Cancel Request",
+            HorizontalAlignment = HorizontalAlignment.Left,
+            Padding = new Thickness(8, 4, 8, 4)
+        };
+        btnCancelPairing.Click += async (_, _) => await _vm.CancelActivePairingAsync();
+        cardStack.Children.Add(btnCancelPairing);
+
+        _activePairingCard.Child = cardStack;
+        mainPanel.Children.Add(_activePairingCard);
+
+        // 2. Paired Devices List
+        var devHeaderStack = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 8, 0, 8) };
+        devHeaderStack.Children.Add(new TextBlock
+        {
+            Text = "Paired Devices",
+            FontSize = 16,
+            FontWeight = FontWeights.SemiBold,
+            VerticalAlignment = VerticalAlignment.Center
+        });
+
+        var btnRefresh = new Button
+        {
+            Content = "Refresh",
+            Margin = new Thickness(12, 0, 0, 0),
+            Padding = new Thickness(8, 2, 8, 2)
+        };
+        btnRefresh.Click += async (_, _) => await _vm.InitializeAsync();
+        devHeaderStack.Children.Add(btnRefresh);
+
+        mainPanel.Children.Add(devHeaderStack);
+
+        _devicesListPanel = new StackPanel();
+        mainPanel.Children.Add(_devicesListPanel);
+
+        // Status block
+        _statusBlock = new TextBlock
+        {
+            Margin = new Thickness(0, 8, 0, 0),
+            Foreground = Brushes.DarkSlateGray
+        };
+        mainPanel.Children.Add(_statusBlock);
+
+        Content = new ScrollViewer { Content = mainPanel, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+
+        _vm.PairedDevices.CollectionChanged += (_, _) => RefreshDevices();
+        _vm.PropertyChanged += (_, e) =>
+        {
+            UpdatePairingCard();
+            if (e.PropertyName == nameof(_vm.StatusMessage))
+            {
+                _statusBlock.Text = _vm.StatusMessage ?? string.Empty;
+            }
+        };
+
+        UpdatePairingCard();
+        RefreshDevices();
+    }
+
+    private void UpdatePairingCard()
+    {
+        if (!string.IsNullOrWhiteSpace(_vm.CurrentPairingCode))
+        {
+            _codeText.Text = _vm.CurrentPairingCode;
+            _pairInfoText.Text = $"Device: {_vm.CurrentPairingDeviceName ?? "Phone"} | Expires: {_vm.PairingExpiresAt:T}";
+            _activePairingCard.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            _codeText.Text = "----";
+            _pairInfoText.Text = "No active pairing request. Scan QR code or search server in the Android app to pair.";
+        }
+    }
+
+    private void RefreshDevices()
+    {
+        _devicesListPanel.Children.Clear();
+        if (_vm.PairedDevices.Count == 0)
+        {
+            _devicesListPanel.Children.Add(new TextBlock
+            {
+                Text = "No paired devices yet.",
+                Foreground = Brushes.Gray,
+                Margin = new Thickness(0, 8, 0, 0)
+            });
+            return;
+        }
+
+        foreach (var dev in _vm.PairedDevices)
+        {
+            var itemBorder = new Border
+            {
+                BorderBrush = Brushes.LightGray,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(4),
+                Padding = new Thickness(8),
+                Margin = new Thickness(0, 0, 0, 6),
+                Background = Brushes.White
+            };
+
+            var row = new Grid();
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            var info = new StackPanel();
+            info.Children.Add(new TextBlock
+            {
+                Text = dev.DeviceName,
+                FontWeight = FontWeights.Bold
+            });
+            info.Children.Add(new TextBlock
+            {
+                Text = $"ID: {dev.DeviceId} | Paired: {dev.CreatedAt:g}" + (dev.LastSeenAt != default ? $" | Last Seen: {dev.LastSeenAt:g}" : ""),
+                Foreground = Brushes.DarkGray,
+                FontSize = 11
+            });
+            Grid.SetColumn(info, 0);
+            row.Children.Add(info);
+
+            var actions = new StackPanel { Orientation = Orientation.Horizontal };
+
+            var btnRename = new Button
+            {
+                Content = "Rename",
+                Margin = new Thickness(0, 0, 6, 0),
+                Padding = new Thickness(6, 2, 6, 2)
+            };
+            btnRename.Click += (_, _) =>
+            {
+                var prompt = new Window
+                {
+                    Title = "Rename Device",
+                    Width = 320,
+                    Height = 150,
+                    WindowStartupLocation = WindowStartupLocation.CenterScreen
+                };
+                var sp = new StackPanel { Margin = new Thickness(12) };
+                sp.Children.Add(new TextBlock { Text = "Enter new device name:", Margin = new Thickness(0, 0, 0, 8) });
+                var txt = new TextBox { Text = dev.DeviceName, Margin = new Thickness(0, 0, 0, 12) };
+                sp.Children.Add(txt);
+                var btnOk = new Button { Content = "OK", Padding = new Thickness(12, 4, 12, 4), HorizontalAlignment = HorizontalAlignment.Right };
+                btnOk.Click += async (_, _) =>
+                {
+                    prompt.Close();
+                    if (!string.IsNullOrWhiteSpace(txt.Text))
+                    {
+                        await _vm.RenameDeviceAsync(dev.DeviceId, txt.Text.Trim());
+                    }
+                };
+                sp.Children.Add(btnOk);
+                prompt.Content = sp;
+                prompt.ShowDialog();
+            };
+            actions.Children.Add(btnRename);
+
+            var btnRevoke = new Button
+            {
+                Content = "Revoke Access",
+                Padding = new Thickness(6, 2, 6, 2)
+            };
+            btnRevoke.Click += async (_, _) =>
+            {
+                var confirm = MessageBox.Show($"Are you sure you want to revoke access for '{dev.DeviceName}'?", "Confirm Revoke", MessageBoxButton.YesNo);
+                if (confirm == MessageBoxResult.Yes)
+                {
+                    await _vm.RevokeDeviceAsync(dev.DeviceId);
+                }
+            };
+            actions.Children.Add(btnRevoke);
+
+            Grid.SetColumn(actions, 1);
+            row.Children.Add(actions);
+
+            itemBorder.Child = row;
+            _devicesListPanel.Children.Add(itemBorder);
+        }
+    }
+}

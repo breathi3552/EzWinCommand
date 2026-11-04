@@ -1,0 +1,31 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <RootNamespace>EzWin.Desktop.Tests</RootNamespace>
+    <UseWPF>true</UseWPF>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.AspNetCore.Mvc.Testing" />
+    <PackageReference Include="Microsoft.NET.Test.Sdk" />
+    <PackageReference Include="xunit" />
+    <PackageReference Include="xunit.runner.visualstudio">
+      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+      <PrivateAssets>all</PrivateAssets>
+    </PackageReference>
+    <PackageReference Include="coverlet.collector">
+      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+      <PrivateAssets>all</PrivateAssets>
+    </PackageReference>
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\EzWin.Desktop\EzWin.Desktop.csproj" />
+    <ProjectReference Include="..\..\src\EzWin.Host\EzWin.Host.csproj" />
+    <ProjectReference Include="..\..\src\EzWin.PluginAbstractions\EzWin.PluginAbstractions.csproj" />
+    <ProjectReference Include="..\..\src\EzWin.Protocol\EzWin.Protocol.csproj" />
+    <ProjectReference Include="..\TestPlugins\TestPluginA\TestPluginA.csproj" />
+  </ItemGroup>
+</Project>

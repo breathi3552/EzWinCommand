@@ -1,0 +1,66 @@
+using System.ComponentModel;
+using System.Runtime.CompilerServices;
+using EzWin.Desktop.Clients;
+
+namespace EzWin.Desktop.ViewModels;
+
+public enum DesktopNavigationPage
+{
+    Dashboard,
+    Plugins,
+    Pairing,
+    Settings
+}
+
+public class MainWindowViewModel : INotifyPropertyChanged
+{
+    private DesktopNavigationPage _currentPage = DesktopNavigationPage.Dashboard;
+
+    public ControlDashboardViewModel Dashboard { get; }
+    public PluginManagementViewModel Plugins { get; }
+    public DevicePairingViewModel Pairing { get; }
+    public SystemSettingsViewModel Settings { get; }
+
+    public DesktopNavigationPage CurrentPage
+    {
+        get => _currentPage;
+        set { _currentPage = value; OnPropertyChanged(); }
+    }
+
+    public MainWindowViewModel(IEzWinHostClient client)
+    {
+        Dashboard = new ControlDashboardViewModel(client);
+        Plugins = new PluginManagementViewModel(client);
+        Pairing = new DevicePairingViewModel(client);
+        Settings = new SystemSettingsViewModel(client);
+    }
+
+    public async Task InitializeAsync()
+    {
+        await Dashboard.InitializeAsync();
+    }
+
+    public async Task NavigateToAsync(DesktopNavigationPage page)
+    {
+        CurrentPage = page;
+        switch (page)
+        {
+            case DesktopNavigationPage.Dashboard:
+                await Dashboard.InitializeAsync();
+                break;
+            case DesktopNavigationPage.Plugins:
+                await Plugins.InitializeAsync();
+                break;
+            case DesktopNavigationPage.Pairing:
+                await Pairing.InitializeAsync();
+                break;
+            case DesktopNavigationPage.Settings:
+                await Settings.InitializeAsync();
+                break;
+        }
+    }
+
+    public event PropertyChangedEventHandler? PropertyChanged;
+    protected void OnPropertyChanged([CallerMemberName] string? name = null)
+        => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
+}

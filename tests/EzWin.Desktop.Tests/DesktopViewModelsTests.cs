@@ -1,0 +1,279 @@
+using System.IO;
+using System.Text.Json;
+using EzWin.Desktop.Clients;
+using EzWin.Desktop.ViewModels;
+using EzWin.PluginAbstractions;
+using EzWin.Protocol;
+using Xunit;
+
+namespace EzWin.Desktop.Tests;
+
+public class DesktopViewModelsTests
+{
+    private class FakeEzWinHostClient : IEzWinHostClient
+    {
+        public bool EnableCalled { get; set; }
+        public bool DisableCalled { get; set; }
+        public bool UninstallCalled { get; set; }
+        public bool UpdateConfigCalled { get; set; }
+        public bool CancelPairingCalled { get; set; }
+        public bool RenameDeviceCalled { get; set; }
+        public bool RevokeDeviceCalled { get; set; }
+        public bool SetStartupCalled { get; set; }
+        public bool ConfigureFirewallCalled { get; set; }
+
+        public ServerIdentityResponse IdentityResult { get; set; } = new()
+        {
+            ServerId = "server-1",
+            DisplayName = "Test PC",
+            ProtocolVersion = "v3"
+        };
+
+        public CatalogResponse CatalogResult { get; set; } = new()
+        {
+            Plugins = new List<PluginCatalogItemDto>
+            {
+                new()
+                {
+                    Id = "test.plugin-a",
+                    Name = "Test Plugin A",
+                    Version = "1.0.0"
+                }
+            }
+        };
+
+        public StateSnapshotResponse StateResult { get; set; } = new()
+        {
+            Revision = 1,
+            States = new Dictionary<string, object>
+            {
+                ["test.plugin-a"] = JsonSerializer.SerializeToElement(new { status = "active" })
+            }
+        };
+
+        public AdminPluginListResponse AdminPluginsResult { get; set; } = new()
+        {
+            Plugins = new List<AdminPluginItemDto>
+            {
+                new() { Id = "test.plugin-a", Name = "Plugin A", IsEnabled = true, Status = "Ready" }
+            }
+        };
+
+        public AdminPairingListResponse PairingRequestsResult { get; set; } = new()
+        {
+            Requests = new List<AdminPairingRequestDto>
+            {
+                new()
+                {
+                    PairingId = "pair-1",
+                    Code = "4321",
+                    DeviceName = "Pixel 8",
+                    Status = "Pending",
+                    ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(5)
+                }
+            }
+        };
+
+        public DeviceListResponse DevicesResult { get; set; } = new()
+        {
+            Devices = new List<DeviceDto>
+            {
+                new() { DeviceId = "dev-1", DeviceName = "Living Room Phone", CreatedAt = DateTimeOffset.UtcNow }
+            }
+        };
+
+        public StartupStatusDto StartupResult { get; set; } = new() { IsEnabled = false };
+        public FirewallStatusDto FirewallResult { get; set; } = new() { TcpRuleConfigured = false, MdnsRuleConfigured = false, Port = 8080 };
+
+        public Task<ServerIdentityResponse> GetIdentityAsync(CancellationToken ct = default) => Task.FromResult(IdentityResult);
+        public Task<CatalogResponse> GetCatalogAsync(CancellationToken ct = default) => Task.FromResult(CatalogResult);
+        public Task<StateSnapshotResponse> GetStateAsync(CancellationToken ct = default) => Task.FromResult(StateResult);
+
+        public Task<CommandResult> ExecuteCommandAsync(string pluginId, string commandId, object? args = null, CancellationToken ct = default)
+            => Task.FromResult(CommandResult.Ok());
+
+        public Task<AdminPluginListResponse> GetAdminPluginsAsync(CancellationToken ct = default) => Task.FromResult(AdminPluginsResult);
+
+        public Task<PluginLifecycleResponse> EnablePluginAsync(string pluginId, CancellationToken ct = default)
+        {
+            EnableCalled = true;
+            return Task.FromResult(new PluginLifecycleResponse { PluginId = pluginId, IsEnabled = true, Status = "Ready" });
+        }
+
+        public Task<PluginLifecycleResponse> DisablePluginAsync(string pluginId, CancellationToken ct = default)
+        {
+            DisableCalled = true;
+            return Task.FromResult(new PluginLifecycleResponse { PluginId = pluginId, IsEnabled = false, Status = "Disabled" });
+        }
+
+        public Task<PluginUninstallResponse> UninstallPluginAsync(string pluginId, CancellationToken ct = default)
+        {
+            UninstallCalled = true;
+            return Task.FromResult(new PluginUninstallResponse { PluginId = pluginId, Success = true });
+        }
+
+        public Task<string> GetPluginConfigJsonAsync(string pluginId, CancellationToken ct = default) => Task.FromResult("{\"test\": 123}");
+
+        public Task<bool> UpdatePluginConfigAsync(string pluginId, string configJson, CancellationToken ct = default)
+        {
+            UpdateConfigCalled = true;
+            return Task.FromResult(true);
+        }
+
+        public Task<PluginImportResponse> ImportPluginAsync(Stream packageStream, string fileName = "plugin.ezplugin", CancellationToken ct = default)
+            => Task.FromResult(new PluginImportResponse { PluginId = "imported.plugin", Success = true });
+
+        public Task<AdminPairingListResponse> GetPairingRequestsAsync(CancellationToken ct = default) => Task.FromResult(PairingRequestsResult);
+
+        public Task<bool> CancelPairingRequestAsync(string pairingId, CancellationToken ct = default)
+        {
+            CancelPairingCalled = true;
+            return Task.FromResult(true);
+        }
+
+        public Task<DeviceListResponse> GetDevicesAsync(CancellationToken ct = default) => Task.FromResult(DevicesResult);
+
+        public Task<DeviceDto> UpdateDeviceNameAsync(string deviceId, string deviceName, CancellationToken ct = default)
+        {
+            RenameDeviceCalled = true;
+            return Task.FromResult(new DeviceDto { DeviceId = deviceId, DeviceName = deviceName });
+        }
+
+        public Task<bool> RevokeDeviceAsync(string deviceId, CancellationToken ct = default)
+        {
+            RevokeDeviceCalled = true;
+            return Task.FromResult(true);
+        }
+
+        public Task<StartupStatusDto> GetStartupStatusAsync(CancellationToken ct = default) => Task.FromResult(StartupResult);
+
+        public Task<StartupStatusDto> SetStartupStatusAsync(bool enabled, CancellationToken ct = default)
+        {
+            SetStartupCalled = true;
+            StartupResult = new StartupStatusDto { IsEnabled = enabled };
+            return Task.FromResult(StartupResult);
+        }
+
+        public Task<FirewallStatusDto> GetFirewallStatusAsync(int? port = null, CancellationToken ct = default) => Task.FromResult(FirewallResult);
+
+        public Task<FirewallConfigureResponse> ConfigureFirewallAsync(FirewallConfigureRequest request, CancellationToken ct = default)
+        {
+            ConfigureFirewallCalled = true;
+            return Task.FromResult(new FirewallConfigureResponse
+            {
+                AllSucceeded = true,
+                Results = new List<FirewallRuleResultDto>
+                {
+                    new() { RuleName = "TCP", Success = true }
+                }
+            });
+        }
+
+        public Task StartEventStreamAsync(Func<string, string, Task> onEventReceived, CancellationToken ct = default) => Task.CompletedTask;
+    }
+
+    private class FakeFileSystemLauncher : IFileSystemLauncher
+    {
+        public bool OpenDirectoryCalled { get; private set; }
+
+        public bool OpenDirectory(string directoryPath)
+        {
+            OpenDirectoryCalled = true;
+            return true;
+        }
+    }
+
+    [Fact]
+    public async Task ControlDashboardViewModel_LoadsCatalogAndState_BuildsCards()
+    {
+        var client = new FakeEzWinHostClient();
+        var vm = new ControlDashboardViewModel(client);
+
+        await vm.InitializeAsync();
+
+        Assert.Single(vm.Cards);
+        Assert.Equal("test.plugin-a", vm.Cards[0].PluginId);
+        Assert.Equal("Test Plugin A", vm.Cards[0].PluginName);
+    }
+
+    [Fact]
+    public async Task PluginManagementViewModel_Operations_WorkAsExpected()
+    {
+        var client = new FakeEzWinHostClient();
+        var fsLauncher = new FakeFileSystemLauncher();
+        var vm = new PluginManagementViewModel(client, fsLauncher);
+
+        await vm.InitializeAsync();
+
+        Assert.Single(vm.Plugins);
+        Assert.Equal("test.plugin-a", vm.Plugins[0].Id);
+
+        // Toggle disable
+        await vm.TogglePluginEnableAsync("test.plugin-a", false);
+        Assert.True(client.DisableCalled);
+
+        // Toggle enable
+        await vm.TogglePluginEnableAsync("test.plugin-a", true);
+        Assert.True(client.EnableCalled);
+
+        // Open directory
+        vm.OpenPluginsDirectory();
+        Assert.True(fsLauncher.OpenDirectoryCalled);
+
+        // Config edit
+        await vm.LoadPluginConfigAsync("test.plugin-a");
+        Assert.Equal("{\"test\": 123}", vm.CurrentConfigJson);
+
+        await vm.SavePluginConfigAsync("test.plugin-a", "{\"test\": 456}");
+        Assert.True(client.UpdateConfigCalled);
+
+        // Uninstall
+        await vm.UninstallPluginAsync("test.plugin-a");
+        Assert.True(client.UninstallCalled);
+    }
+
+    [Fact]
+    public async Task DevicePairingViewModel_DisplaysActivePairingCode_AndManagesDevices()
+    {
+        var client = new FakeEzWinHostClient();
+        var vm = new DevicePairingViewModel(client);
+
+        await vm.InitializeAsync();
+
+        Assert.Equal("4321", vm.CurrentPairingCode);
+        Assert.Equal("Pixel 8", vm.CurrentPairingDeviceName);
+        Assert.Single(vm.PairedDevices);
+        Assert.Equal("Living Room Phone", vm.PairedDevices[0].DeviceName);
+
+        // Rename
+        await vm.RenameDeviceAsync("dev-1", "Master Bedroom Phone");
+        Assert.True(client.RenameDeviceCalled);
+
+        // Revoke
+        await vm.RevokeDeviceAsync("dev-1");
+        Assert.True(client.RevokeDeviceCalled);
+
+        // Cancel active pairing
+        await vm.CancelActivePairingAsync();
+        Assert.True(client.CancelPairingCalled);
+    }
+
+    [Fact]
+    public async Task SystemSettingsViewModel_ControlsStartupAndFirewall()
+    {
+        var client = new FakeEzWinHostClient();
+        var vm = new SystemSettingsViewModel(client);
+
+        await vm.InitializeAsync();
+
+        Assert.False(vm.IsStartupEnabled);
+        Assert.False(vm.TcpFirewallConfigured);
+
+        await vm.SetStartupAsync(true);
+        Assert.True(client.SetStartupCalled);
+        Assert.True(vm.IsStartupEnabled);
+
+        await vm.ConfigureFirewallAsync();
+        Assert.True(client.ConfigureFirewallCalled);
+    }
+}

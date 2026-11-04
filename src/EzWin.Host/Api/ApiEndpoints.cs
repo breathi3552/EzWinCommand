@@ -1,6 +1,7 @@
 using EzWin.Host.Auth;
 using EzWin.Host.Devices;
 using EzWin.Host.Execution;
+using EzWin.Host.Hosting;
 using EzWin.Host.Identity;
 using EzWin.Host.Plugins;
 using EzWin.Host.Resources;
@@ -319,6 +320,33 @@ public static class ApiEndpoints
             {
                 return Results.Json(new { message = ex.Message }, statusCode: StatusCodes.Status500InternalServerError);
             }
+        });
+
+        // System Settings
+        var systemGroup = adminGroup.MapGroup("/system");
+
+        systemGroup.MapGet("/startup", (IStartupRegistrationService startupService) =>
+        {
+            var status = startupService.GetStatus();
+            return Results.Ok(status);
+        });
+
+        systemGroup.MapPost("/startup", (StartupUpdateRequest req, IStartupRegistrationService startupService) =>
+        {
+            var status = startupService.SetStartup(req.Enabled);
+            return Results.Ok(status);
+        });
+
+        systemGroup.MapGet("/firewall", async (IFirewallRuleService firewallService, [FromQuery] int? port, CancellationToken ct) =>
+        {
+            var status = await firewallService.GetStatusAsync(port, ct);
+            return Results.Ok(status);
+        });
+
+        systemGroup.MapPost("/firewall", async (FirewallConfigureRequest req, IFirewallRuleService firewallService, CancellationToken ct) =>
+        {
+            var result = await firewallService.ConfigureRulesAsync(req ?? new FirewallConfigureRequest(), ct);
+            return Results.Ok(result);
         });
 
         return endpoints;

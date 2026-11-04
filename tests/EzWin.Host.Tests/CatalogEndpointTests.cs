@@ -44,7 +44,8 @@ public class EzWinHostFixture : WebApplicationFactory<Program>
             {
                 ["Plugins:Directory"] = PluginsDirectory,
                 ["Plugins:DataDirectory"] = _tempDataDir,
-                ["Mdns:Enabled"] = "false"
+                ["Mdns:Enabled"] = "false",
+                ["Hosting:DisableSingleInstanceCheck"] = "true"
             });
         });
     }

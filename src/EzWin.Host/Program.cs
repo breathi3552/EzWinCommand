@@ -3,6 +3,7 @@ using EzWin.Host.Auth;
 using EzWin.Host.Devices;
 using EzWin.Host.Discovery;
 using EzWin.Host.Execution;
+using EzWin.Host.Hosting;
 using EzWin.Host.Identity;
 using EzWin.Host.Plugins;
 using EzWin.Host.Resources;
@@ -27,7 +28,29 @@ builder.Services.AddSingleton<PluginManager>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<PluginManager>());
 builder.Services.AddSingleton<ICommandDispatcher, CommandDispatcher>();
 
+builder.Services.AddSingleton<ISingleInstanceGuard, SingleInstanceGuard>();
+builder.Services.AddSingleton<IRegistryAccessor, WindowsRegistryAccessor>();
+builder.Services.AddSingleton<IStartupRegistrationService, StartupRegistrationService>();
+builder.Services.AddSingleton<IProcessRunner, DefaultProcessRunner>();
+builder.Services.AddSingleton<IFirewallRuleService, FirewallRuleService>();
+builder.Services.AddSingleton<IDesktopProcessLauncher, DefaultDesktopProcessLauncher>();
+builder.Services.AddSingleton<ISystemTrayHost, SystemTrayHost>();
+builder.Services.AddHostedService(sp => (SystemTrayHost)sp.GetRequiredService<ISystemTrayHost>());
+
 var app = builder.Build();
+
+var isTestProcess = System.Diagnostics.Process.GetCurrentProcess().ProcessName.Contains("testhost", StringComparison.OrdinalIgnoreCase);
+var singleInstanceEnabled = app.Configuration.GetValue<bool>("Hosting:SingleInstance", !isTestProcess);
+if (singleInstanceEnabled)
+{
+    var guard = app.Services.GetRequiredService<ISingleInstanceGuard>();
+    if (!guard.TryAcquire())
+    {
+        var logger = app.Services.GetRequiredService<ILogger<Program>>();
+        logger.LogWarning("EzWin.Host is already running in this user session. Exiting.");
+        return;
+    }
+}
 
 app.UseMiddleware<EzWinAuthMiddleware>();
 

@@ -51,6 +51,6 @@ labels: [wayfinder:map]
 | [06](tickets/06-plugin-media-playback.md) | 媒体播放控制插件（`ezwin.media-playback`） | done | 01, 02 |
 | [07](tickets/07-plugin-oled-screen-saver.md) | OLED 循环护屏插件（`ezwin.oled-screen-saver`） | done | 01, 02 |
 | [08](tickets/08-plugin-app-launcher-and-esports-mode.md) | 应用启动插件（`ezwin.application-launcher`）与电竞模式插件（`ezwin.esports-mode`） | done | 03, 05 |
-| [09](tickets/09-windows-host-shell-and-winui-desktop.md) | Windows 常驻后台宿主壳与 WinUI 3 桌面管理端 | ready-for-agent | 03, 04 |
+| [09](tickets/09-windows-host-shell-and-winui-desktop.md) | Windows 常驻后台宿主壳与 WinUI 3 桌面管理端 | done | 03, 04 |
 | [10](tickets/10-mobile-expo-connection-and-pairing.md) | Android 客户端（Expo）：局域网发现、配对建连、安全存储与断线恢复 | ready-for-agent | 02, 04 |
 | [11](tickets/11-mobile-expo-declarative-ui-renderer.md) | Android 客户端（Expo）：11 个通用声明式 UI 组件渲染引擎与全插件遥控面板 | ready-for-agent | 10 |
