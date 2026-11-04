@@ -1,0 +1,8 @@
+{
+  "id": "ezwin.esports-mode",
+  "version": "1.0.0",
+  "name": "电竞模式",
+  "description": "自动化电竞环境一键切换复合插件（音频切换、YY进房、Steam/CS2启动与退出清理）",
+  "entryAssembly": "EzWin.Plugin.EsportsMode.dll",
+  "minHostVersion": "1.0.0"
+}

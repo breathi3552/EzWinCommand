@@ -205,7 +205,9 @@ public class AudioDevicePlugin : IPlugin
             }
 
             var currentState = _backend.GetCurrentState();
-            var targetDevice = currentState.OutputDevices.FirstOrDefault(d => d.Id == endpointId);
+            var targetDevice = currentState.OutputDevices.FirstOrDefault(d =>
+                string.Equals(d.Id, endpointId, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(d.Name, endpointId, StringComparison.OrdinalIgnoreCase));
             if (targetDevice == null)
             {
                 return CommandResult.Fail($"Output device '{endpointId}' was not found.", "DEVICE_NOT_FOUND");
@@ -222,10 +224,10 @@ public class AudioDevicePlugin : IPlugin
                 ? new[] { AudioRole.Console, AudioRole.Multimedia, AudioRole.Communications }
                 : new[] { AudioRole.Console, AudioRole.Multimedia };
 
-            _backend.SetDefaultEndpoint(endpointId, roles);
+            _backend.SetDefaultEndpoint(targetDevice.Id, roles);
             PublishCurrentState();
 
-            return CommandResult.Ok(new { endpointId, roleScope });
+            return CommandResult.Ok(new { endpointId = targetDevice.Id, roleScope });
         }
         catch (System.Text.Json.JsonException)
         {
@@ -256,7 +258,9 @@ public class AudioDevicePlugin : IPlugin
             }
 
             var currentState = _backend.GetCurrentState();
-            var targetDevice = currentState.InputDevices.FirstOrDefault(d => d.Id == endpointId);
+            var targetDevice = currentState.InputDevices.FirstOrDefault(d =>
+                string.Equals(d.Id, endpointId, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(d.Name, endpointId, StringComparison.OrdinalIgnoreCase));
             if (targetDevice == null)
             {
                 return CommandResult.Fail($"Input device '{endpointId}' was not found.", "DEVICE_NOT_FOUND");
@@ -264,10 +268,10 @@ public class AudioDevicePlugin : IPlugin
 
             AudioRole[] roles = new[] { AudioRole.Console, AudioRole.Multimedia, AudioRole.Communications };
 
-            _backend.SetDefaultEndpoint(endpointId, roles);
+            _backend.SetDefaultEndpoint(targetDevice.Id, roles);
             PublishCurrentState();
 
-            return CommandResult.Ok(new { endpointId });
+            return CommandResult.Ok(new { endpointId = targetDevice.Id });
         }
         catch (System.Text.Json.JsonException)
         {

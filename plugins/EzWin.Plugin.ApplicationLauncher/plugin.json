@@ -1,0 +1,8 @@
+{
+  "id": "ezwin.application-launcher",
+  "version": "1.0.0",
+  "name": "应用启动与进程控制",
+  "description": "Windows 本机应用白名单启动、URI 协议唤起及受控进程管理插件",
+  "entryAssembly": "EzWin.Plugin.ApplicationLauncher.dll",
+  "minHostVersion": "1.0.0"
+}

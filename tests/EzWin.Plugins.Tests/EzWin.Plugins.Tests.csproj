@@ -26,5 +26,7 @@
     <ProjectReference Include="..\..\plugins\EzWin.Plugin.AudioDevice\EzWin.Plugin.AudioDevice.csproj" />
     <ProjectReference Include="..\..\plugins\EzWin.Plugin.MediaPlayback\EzWin.Plugin.MediaPlayback.csproj" />
     <ProjectReference Include="..\..\plugins\EzWin.Plugin.OledScreenSaver\EzWin.Plugin.OledScreenSaver.csproj" />
+    <ProjectReference Include="..\..\plugins\EzWin.Plugin.ApplicationLauncher\EzWin.Plugin.ApplicationLauncher.csproj" />
+    <ProjectReference Include="..\..\plugins\EzWin.Plugin.EsportsMode\EzWin.Plugin.EsportsMode.csproj" />
   </ItemGroup>
 </Project>

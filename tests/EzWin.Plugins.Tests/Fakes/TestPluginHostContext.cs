@@ -10,6 +10,8 @@ public class TestPluginHostContext : IPluginHostContext
     public List<object> PublishedStates { get; } = new();
     public List<string> ReportedFaults { get; } = new();
     public List<(byte[] Bytes, string ContentType, string Hash)> RegisteredResources { get; } = new();
+    public List<(string PluginId, string CommandId, string? ArgsJson)> InvocationHistory { get; } = new();
+    public Func<string, string, string?, Task<CommandResult>>? InvokeHandler { get; set; }
 
     public void PublishState(object state)
     {
@@ -37,6 +39,11 @@ public class TestPluginHostContext : IPluginHostContext
         string? argsJson,
         CancellationToken cancellationToken = default)
     {
+        InvocationHistory.Add((targetPluginId, commandId, argsJson));
+        if (InvokeHandler != null)
+        {
+            return InvokeHandler(targetPluginId, commandId, argsJson);
+        }
         return Task.FromResult(CommandResult.Ok());
     }
 }
