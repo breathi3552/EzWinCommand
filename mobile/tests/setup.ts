@@ -9,6 +9,8 @@ vi.mock("react-native", () => ({
   ScrollView: "ScrollView",
   Modal: "Modal",
   ActivityIndicator: "ActivityIndicator",
+  Image: "Image",
+  Switch: "Switch",
   StyleSheet: {
     create: (styles: any) => styles,
   },

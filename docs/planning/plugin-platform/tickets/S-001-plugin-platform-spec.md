@@ -1,7 +1,7 @@
 ---
 id: S-001
 type: Spec
-status: ready
+status: done
 labels: [ready-for-agent]
 parent: ../map.md
 ---

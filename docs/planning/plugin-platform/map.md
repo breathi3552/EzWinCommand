@@ -31,7 +31,7 @@ labels: [wayfinder:map]
 | [D-002](tickets/D-002-plugin-package-and-lifecycle.md) | Grilling / HITL | 插件包规范与服务端的动态生命周期管理 | done | D-001 |
 | [D-003](tickets/D-003-declarative-ui-protocol.md) | Grilling / HITL | 声明式动态 UI 协议与通用组件模型 | done | D-001, D-002 |
 | [D-004](tickets/D-004-first-batch-plugins.md) | Grilling / HITL | 首批插件拆包与业务边界 | done | D-001, D-002, D-003 |
-| [S-001](tickets/S-001-plugin-platform-spec.md) | Spec / AFK | 平台完整架构与实现规范（Spec） | ready (`ready-for-agent`) | D-001 ~ D-004 |
+| [S-001](tickets/S-001-plugin-platform-spec.md) | Spec / AFK | 平台完整架构与实现规范（Spec） | done | D-001 ~ D-004 |
 
 ## 已完成的技术事实核验
 
@@ -53,4 +53,4 @@ labels: [wayfinder:map]
 | [08](tickets/08-plugin-app-launcher-and-esports-mode.md) | 应用启动插件（`ezwin.application-launcher`）与电竞模式插件（`ezwin.esports-mode`） | done | 03, 05 |
 | [09](tickets/09-windows-host-shell-and-winui-desktop.md) | Windows 常驻后台宿主壳与 WinUI 3 桌面管理端 | done | 03, 04 |
 | [10](tickets/10-mobile-expo-connection-and-pairing.md) | Android 客户端（Expo）：局域网发现、配对建连、安全存储与断线恢复 | done | 02, 04 |
-| [11](tickets/11-mobile-expo-declarative-ui-renderer.md) | Android 客户端（Expo）：11 个通用声明式 UI 组件渲染引擎与全插件遥控面板 | ready-for-agent | 10 |
+| [11](tickets/11-mobile-expo-declarative-ui-renderer.md) | Android 客户端（Expo）：11 个通用声明式 UI 组件渲染引擎与全插件遥控面板 | done | 10 |
