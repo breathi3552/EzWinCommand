@@ -9,6 +9,7 @@ public class TestPluginHostContext : IPluginHostContext
     public ILogger Logger { get; } = NullLogger.Instance;
     public List<object> PublishedStates { get; } = new();
     public List<string> ReportedFaults { get; } = new();
+    public List<(byte[] Bytes, string ContentType, string Hash)> RegisteredResources { get; } = new();
 
     public void PublishState(object state)
     {
@@ -22,7 +23,13 @@ public class TestPluginHostContext : IPluginHostContext
         ReportedFaults.Add(message);
     }
 
-    public string RegisterResource(byte[] content, string contentType) => "dummy-resource-id";
+    public string RegisterResource(byte[] content, string contentType)
+    {
+        using var sha256 = System.Security.Cryptography.SHA256.Create();
+        var hash = Convert.ToHexString(sha256.ComputeHash(content)).ToLowerInvariant();
+        RegisteredResources.Add((content, contentType, hash));
+        return hash;
+    }
 
     public Task<CommandResult> InvokeCommandAsync(
         string targetPluginId,

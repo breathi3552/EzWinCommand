@@ -1,0 +1,8 @@
+{
+  "id": "ezwin.media-playback",
+  "version": "1.0.0",
+  "name": "媒体播放控制",
+  "description": "Windows 系统媒体会话监听与播放控制插件",
+  "entryAssembly": "EzWin.Plugin.MediaPlayback.dll",
+  "minHostVersion": "1.0.0"
+}
