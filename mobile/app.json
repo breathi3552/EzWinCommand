@@ -1,0 +1,17 @@
+{
+  "expo": {
+    "name": "EzWinCommand",
+    "slug": "ezwincommand",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "automatic",
+    "android": {
+      "package": "com.ezwincommand.mobile",
+      "permissions": [
+        "android.permission.INTERNET",
+        "android.permission.ACCESS_NETWORK_STATE",
+        "android.permission.CHANGE_WIFI_MULTICAST_STATE"
+      ]
+    }
+  }
+}
