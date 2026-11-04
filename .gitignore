@@ -1,60 +1,45 @@
-# Python
-__pycache__/
-*.py[cod]
-*.egg-info/
-dist/
-build/
-.venv/
-venv/
-
-# 环境变量（包含敏感信息）
-.env
-
-# IDE
-.vscode/
+# 编辑器与 IDE
 .idea/
+.vscode/
+.vs/
+.pi/
 *.swp
 *.swo
+*.user
+*.suo
 
-# OS
+# 本地构建产物与开发运行目录
+artifacts/
+[Bb]in/
+[Oo]bj/
+TestResults/
+dist/
+build/
+**/build/
+coverage/
+
+# React Native / Expo
+node_modules/
+.expo/
+.gradle/
+.kotlin/
+web-build/
+*.tsbuildinfo
+
+# 本机环境、凭据与临时文件
+.env
+.env.*
+!.env.example
+*.local.env
+local.properties
+*.keystore
+*.jks
+*.pfx
+*.p12
+.archify/
+.scratch/
+*.log
+
+# 操作系统
 Thumbs.db
 .DS_Store
-
-
-# 本地配置（首次运行自动创建，不纳入版本控制）
-EzWinCommand-server/config.local.env
-# 本机 Server 身份（包含私钥）
-EzWinCommand-server/agent/server_identity.json
-# OMP 项目入口与可复用工具源码纳入版本控制；本机配置与运行产物保持忽略
-.omp/*
-!.omp/AGENTS.md
-!.omp/kotlin-lsp-proxy.py
-.agent/
-.omp-temp-agent/
-
-# 当前产品与长期测试资料纳入版本控制；历史过程资料仅保留在本机
-docs/*
-!docs/README.md
-!docs/changelog.md
-!docs/product/
-!docs/product/**
-!docs/adr/
-!docs/adr/**
-!docs/tests/
-!docs/tests/**
-!docs/versions/
-!docs/versions/**
-!docs/agents/
-!docs/agents/**
-
-
-# 设备鉴权数据（运行时生成，包含本机配对 Key）
-**/agent/devices.json
-**/agent/plugins.json
-**/agent/command_tasks.json
-
-# 本地发布打包产物
-EzWinCommand-v*.zip
-icon-candidates/
-# 测试产物
-test_screenshots/

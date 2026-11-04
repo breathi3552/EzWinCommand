@@ -1,15 +1,14 @@
-# Triage labels
+# 分诊标签
 
-Engineering skills 使用五个 canonical triage role。本文件将这些 role 映射到仓库 issue tracker 的实际标签字符串。
+本地工单与后续 GitHub Issues 使用相同词汇：
 
-| mattpocock/skills 中的标签 | Tracker 中的标签 | 含义 |
-| --- | --- | --- |
-| `needs-triage` | `needs-triage` | 等待 maintainer 评估 issue |
-| `needs-info` | `needs-info` | 等待 reporter 补充信息 |
-| `ready-for-agent` | `ready-for-agent` | 规格完整，可交由 AFK agent 处理 |
-| `ready-for-human` | `ready-for-human` | 需要人工实现 |
-| `wontfix` | `wontfix` | 不会处理 |
+| 标签 | 含义 |
+|---|---|
+| `needs-triage` | 尚未完成分诊 |
+| `needs-info` | 缺少推进所需信息 |
+| `ready-for-agent` | Agent 可自主推进 |
+| `ready-for-human` | 需要用户参与或决策 |
+| `wontfix` | 已决定不处理 |
 
-当 skill 提及某个 role（例如“应用 AFK-ready triage label”）时，使用表中对应的 tracker 标签。
-
-如果 tracker 的标签命名发生变化，应修改右侧映射列。
+标签不代替工单状态、依赖关系和操作授权。
+当前仅配置词汇，不创建 GitHub 标签。

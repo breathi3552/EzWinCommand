@@ -1,110 +1,33 @@
-# EzWinCommand v0.2
+# EzWinCommand
 
-## 安装与启动
+插件驱动的局域网 Windows 自动化与远端控制平台。
 
-### 1. 准备环境
+## 架构概览
 
-要求：
+- **服务端内核（`src/EzWin.Host`）**：基于 .NET 8+ 的用户会话常驻后台进程（含轻量系统托盘），负责插件隔离加载（`AssemblyLoadContext`）、全局状态缓存与单条 SSE 实时广播、统一命令调度、局域网 mDNS 发现及设备配对鉴权。
+- **插件体系（`plugins/*`）**：仅依赖极薄的 `EzWin.PluginAbstractions` 契约库，支持放入目录自动发现加载、独立启停、配置热更新与跨插件能力调用（`InvokeCommandAsync`）。
+  - 首批内置插件：`MediaPlayback`（媒体播放控制）、`AudioDevice`（音量与音频设备）、`OledScreenSaver`（OLED 循环护屏）、`ApplicationLauncher`（应用启动与进程控制）、`EsportsMode`（电竞模式）。
+- **桌面管理端（`src/EzWin.Desktop`）**：按需启动的独立 WinUI 3 进程（关闭窗口即退出进程，后台零 UI 内存占用），负责插件管理、本机配置、4 位配对码审批及桌面快捷控制。
+- **Android 客户端（`mobile/`）**：基于 React Native + Expo（Development Build），内置 11 个通用声明式 UI 组件（`Section / Row / Column` + `Text / Image / Progress / Button / Input / Switch / Select / Slider`），根据插件描述动态生成控制界面，新增插件无需重新打包 App。
 
-- Windows 10/11
-- Python 3.13
-
-解压发布包后，在 `EzWinCommand-server` 目录打开命令行，执行：
-
-```bat
-python -m venv .venv
-.venv\Scripts\activate
-pip install -r requirements.txt
-```
-
-### 2. 启动 Server
-
-返回发布包根目录，双击：
+## 仓库目录结构
 
 ```text
-run-admin.bat
+EzWinCommand/
+├── src/                               # 平台核心底座 (PluginAbstractions, Protocol, Host, Desktop)
+├── plugins/                           # 独立插件项目 (MediaPlayback, AudioDevice, OledScreenSaver, ...)
+├── mobile/                            # Android 客户端 (React Native + Expo)
+├── tests/                             # .NET 单元与契约测试
+├── artifacts/                         # 本地编译输出与开发期插件挂载目录 (Git 忽略)
+└── docs/                              # 架构规格与规划文档
 ```
 
-首次启动建议允许 Windows 防火墙和 UAC 请求。
+## 核心文档
 
-不需要查看控制台时，可以双击：
+- [平台完整架构规格](docs/architecture.md)
+- [架构决策地图与工单归档](docs/planning/plugin-platform/map.md)
+- [功能与迁移基线清单](docs/feature-inventory.md)
 
-```text
-run-admin_no_console.bat
-```
+## 许可证
 
-### 3. 打开管理页面
-
-在运行 Server 的电脑上打开：
-
-```text
-http://localhost:8080
-```
-
-### 4. 安装 Android App
-
-在 Android 手机上安装：
-
-```text
-android/app-release.apk
-```
-
-如果系统阻止安装，请允许当前浏览器或文件管理器安装未知来源应用。
-
-### 5. 连接手机
-
-确认手机和运行 Server 的电脑连接到同一个局域网。
-
-在 Android App 中输入电脑的局域网地址，例如：
-
-```text
-http://192.168.1.10:8080
-```
-
-然后：
-
-1. 在电脑管理页面点击“生成配对码”；
-2. 在 Android App 输入页面显示的 4 位配对码；
-3. 输入设备名称；
-4. 完成配对。
-
-### 6. 手机无法连接时
-
-按顺序检查：
-
-1. 电脑能否打开 `http://localhost:8080/ping`；
-2. 手机和电脑是否连接同一个局域网；
-3. App 中填写的是否为电脑局域网 IP；
-4. Windows 防火墙是否允许 TCP 8080。
-
-## 开机启动（可选）
-
-双击：
-
-```text
-install-startup.bat
-```
-
-卸载开机启动：
-
-```text
-uninstall-startup.bat
-```
-
-## 配置文件
-
-首次启动后，Server 会生成本机配置文件：
-
-```text
-EzWinCommand-server/config.local.env
-```
-
-不要删除或分享以下运行后生成的文件：
-
-```text
-EzWinCommand-server/config.local.env
-EzWinCommand-server/agent/devices.json
-EzWinCommand-server/agent/server_identity.json
-```
-
-本项目适合在可信局域网中使用，不建议直接暴露到公网。
+[MIT](LICENSE)

@@ -1,34 +1,30 @@
-# Issue tracker：GitHub
+# 任务追踪
 
-本仓库的 issue 与 PRD 存放在 GitHub Issues。读取与写入优先使用 OMP 的 GitHub 资源和工具，不把本机 `gh` CLI 当作前提。
+## 当前阶段：本地 Markdown
 
-## OMP 接口
+重构分支合入前，架构讨论、调研、原型、实现和验收工单统一存放于 `docs/planning/`，纳入 Git。
 
-- 读取 issue：`issue://<number>`；需要完整讨论时保留 comments。
-- 读取 PR：`pr://<number>`；diff 使用 `pr://<number>/diff`。
-- 列出近期 issue 或 PR：分别读取 `issue://`、`pr://`，按 state、label、author 等参数过滤。
-- 搜索 issue、PR、commit 或代码，以及创建 PR、checkout、push、观察 Actions：使用 `xd://github` 对应 operation。
-- 当前 `xd://github` 不提供 issue 评论、标签、关闭或创建 issue 的写 operation。遇到这些操作时，使用可用的 GitHub MCP/CLI；执行写操作前明确列出将发生的远程变更。
+每个主题使用独立目录：
 
-仓库为 `breathi3552/EzWinCommand`。裸编号 `#42` 可能是 issue 或 PR；先读取 `pr://42`，不存在时再读取 `issue://42`。
+- `map.md`：目标、已有决策、未决问题及工单索引。
+- `tickets/`：决策与实施工单。
+- `research/`：可复核的调研结论。
 
-## Pull Request 作为 triage 入口
+决策工单记录：问题、类型、HITL/AFK、状态、前置依赖、备选方案、结论、验收条件和证据。
 
-**PRs as a request surface: no.**
+架构讨论逐项推进；独立事实调研可以并行。
+宏观架构阶段沿用已有共识，聚焦模块职责、依赖、运行形态和协议的实质取舍。先给整体方案与推荐理由，不将既有共识或常识性行为重新包装成选择题。异常场景留待后续详细设计。
+决策工单与实施工单分开，未决选型不能视为实施依据。
+本阶段不创建或更新远程工单。
 
-设为 `yes` 后，`skill://triage` 才把外部 PR 纳入发现队列；显式指定的 PR 始终可以审查。外部 PR 指 author association 为 `CONTRIBUTOR`、`FIRST_TIME_CONTRIBUTOR` 或 `NONE`，不包括 `OWNER`、`MEMBER` 或 `COLLABORATOR` 的进行中工作。
+## 后续阶段：GitHub Issues
 
-## Skill 约定
+重构合入后，经确认切换活动追踪器至 `breathi3552/EzWinCommand` 的 GitHub Issues。
 
-- “publish to the issue tracker”：创建 GitHub issue。
-- “fetch the relevant ticket”：读取 issue 正文、labels 和完整 comments。
-- `skill://to-spec` 与 `skill://to-tickets` 发布前，先展示将创建的远程对象；用户批准方案不等于授权额外的 commit 或 push。
+本地历史工单保留为归档，不自动批量上传。
+切换时更新本文件和活动地图入口。
 
-## Wayfinding
+## 操作授权
 
-`skill://wayfinder` 使用一个带 `wayfinder:map` 标签的 issue 作为 map，以 child issues 表示 decision tickets：
-
-- 优先使用 GitHub sub-issues 与 native issue dependencies。
-- 若仓库未启用相应能力，在 map task list 与 child 正文的 `Part of` / `Blocked by` 字段中保留关系。
-- Frontier 是没有 open blocker 且无人领取的第一个 open child。
-- Claim、comment、close、依赖关系和 label 都是远程写操作；执行前说明具体对象和变更。
+本地文件纳入 Git 不等于自动 commit 或 push。
+远程工单、标签及依赖关系的写操作，执行前说明具体变更。
