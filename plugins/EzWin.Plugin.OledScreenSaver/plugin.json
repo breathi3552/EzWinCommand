@@ -1,0 +1,8 @@
+{
+  "id": "ezwin.oled-screen-saver",
+  "version": "1.0.0",
+  "name": "OLED 循环护屏",
+  "description": "OLED 循环护屏与显示器电源控制插件",
+  "entryAssembly": "EzWin.Plugin.OledScreenSaver.dll",
+  "minHostVersion": "1.0.0"
+}
