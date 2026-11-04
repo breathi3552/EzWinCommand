@@ -1,0 +1,23 @@
+<Project>
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <AnalysisLevel>latest</AnalysisLevel>
+  </PropertyGroup>
+
+  <!-- 插件自动投递规则：当项目标记 IsPluginProject=true 且指定 PluginId 时，编译后自动复制到 artifacts/dev-plugins/<PluginId>/ -->
+  <Target Name="DeployPluginToDevArtifacts" AfterTargets="Build" Condition="'$(IsPluginProject)' == 'true' and '$(PluginId)' != ''">
+    <PropertyGroup>
+      <PluginDeployDir>$(MSBuildThisFileDirectory)artifacts\dev-plugins\$(PluginId)\</PluginDeployDir>
+    </PropertyGroup>
+    <ItemGroup>
+      <PluginOutputFiles Include="$(TargetDir)**\*.*" />
+    </ItemGroup>
+    <Copy SourceFiles="@(PluginOutputFiles)"
+          DestinationFiles="@(PluginOutputFiles->'$(PluginDeployDir)%(RecursiveDir)%(Filename)%(Extension)')"
+          SkipUnchangedFiles="true" />
+    <Message Importance="high" Text="[EzWin] Auto-deployed plugin '$(PluginId)' to $(PluginDeployDir)" />
+  </Target>
+</Project>

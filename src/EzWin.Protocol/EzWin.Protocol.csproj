@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>EzWin.Protocol</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\EzWin.PluginAbstractions\EzWin.PluginAbstractions.csproj" />
+  </ItemGroup>
+</Project>

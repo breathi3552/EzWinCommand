@@ -1,0 +1,8 @@
+{
+  "id": "test.plugin-a",
+  "version": "1.0.0",
+  "name": "Test Plugin A",
+  "description": "A test plugin exposing commands and all 11 declarative UI nodes",
+  "entryAssembly": "TestPluginA.dll",
+  "minHostVersion": "1.0.0"
+}
