@@ -1,6 +1,8 @@
 using System.Collections.Concurrent;
 using System.Reflection;
 using EzWin.Host.Execution;
+using EzWin.Host.Resources;
+using EzWin.Host.State;
 using EzWin.PluginAbstractions;
 using EzWin.Protocol;
 using Microsoft.Extensions.DependencyInjection;
@@ -14,22 +16,26 @@ public class PluginManager : IHostedService
 {
     private readonly PluginOptions _options;
     private readonly IServiceProvider _serviceProvider;
+    private readonly IStateHub _stateHub;
+    private readonly IResourceStore _resourceStore;
     private readonly ILoggerFactory _loggerFactory;
     private readonly ILogger<PluginManager> _logger;
 
     private readonly ConcurrentDictionary<string, PluginInstance> _plugins = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, string> _configs = new(StringComparer.OrdinalIgnoreCase);
-    private readonly ConcurrentDictionary<string, (byte[] Content, string ContentType)> _resources = new();
-    private readonly ConcurrentDictionary<string, object> _states = new(StringComparer.OrdinalIgnoreCase);
 
     public PluginManager(
         IOptions<PluginOptions> options,
         IServiceProvider serviceProvider,
+        IStateHub stateHub,
+        IResourceStore resourceStore,
         ILoggerFactory loggerFactory,
         ILogger<PluginManager> logger)
     {
         _options = options.Value;
         _serviceProvider = serviceProvider;
+        _stateHub = stateHub;
+        _resourceStore = resourceStore;
         _loggerFactory = loggerFactory;
         _logger = logger;
     }
@@ -55,6 +61,8 @@ public class PluginManager : IHostedService
                 _logger.LogError(ex, "Failed to load plugin '{PluginId}' from '{PluginDir}'", manifest.Id, pluginDir);
             }
         }
+
+        _stateHub.NotifyCatalogChanged();
     }
 
     public async Task StopAsync(CancellationToken cancellationToken)
@@ -94,7 +102,7 @@ public class PluginManager : IHostedService
         }
 
         var plugin = (IPlugin)Activator.CreateInstance(pluginType)!;
-        var hostContext = new PluginHostContext(manifest.Id, this, _loggerFactory);
+        var hostContext = new PluginHostContext(manifest.Id, this, _stateHub, _resourceStore, _loggerFactory);
 
         await plugin.InitializeAsync(hostContext, cancellationToken);
         var descriptor = plugin.Describe();
@@ -162,29 +170,14 @@ public class PluginManager : IHostedService
         return dispatcher.DispatchAsync(targetPluginId, commandId, argsJson, cancellationToken);
     }
 
-    public void HandlePluginStatePublished(string pluginId, object state)
+    public void NotifyCatalogChanged()
     {
-        _states[pluginId] = state;
-        _logger.LogDebug("Plugin '{PluginId}' published new state", pluginId);
+        _stateHub.NotifyCatalogChanged();
     }
 
     public string? GetPluginConfigJson(string pluginId)
     {
         _configs.TryGetValue(pluginId, out var config);
         return config;
-    }
-
-    public void StoreResource(string hash, byte[] content, string contentType)
-    {
-        _resources[hash] = (content, contentType);
-    }
-
-    public (byte[] Content, string ContentType)? GetResource(string hash)
-    {
-        if (_resources.TryGetValue(hash, out var res))
-        {
-            return res;
-        }
-        return null;
     }
 }

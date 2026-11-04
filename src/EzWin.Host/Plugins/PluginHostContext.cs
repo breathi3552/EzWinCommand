@@ -1,4 +1,5 @@
-using System.Security.Cryptography;
+using EzWin.Host.Resources;
+using EzWin.Host.State;
 using EzWin.PluginAbstractions;
 using Microsoft.Extensions.Logging;
 
@@ -8,12 +9,21 @@ public class PluginHostContext : IPluginHostContext
 {
     private readonly string _pluginId;
     private readonly PluginManager _pluginManager;
+    private readonly IStateHub _stateHub;
+    private readonly IResourceStore _resourceStore;
     private readonly ILogger _logger;
 
-    public PluginHostContext(string pluginId, PluginManager pluginManager, ILoggerFactory loggerFactory)
+    public PluginHostContext(
+        string pluginId,
+        PluginManager pluginManager,
+        IStateHub stateHub,
+        IResourceStore resourceStore,
+        ILoggerFactory loggerFactory)
     {
         _pluginId = pluginId;
         _pluginManager = pluginManager;
+        _stateHub = stateHub;
+        _resourceStore = resourceStore;
         _logger = loggerFactory.CreateLogger($"Plugin.{pluginId}");
     }
 
@@ -21,7 +31,7 @@ public class PluginHostContext : IPluginHostContext
 
     public void PublishState(object state)
     {
-        _pluginManager.HandlePluginStatePublished(_pluginId, state);
+        _stateHub.PublishState(_pluginId, state);
     }
 
     public string? GetConfigJson()
@@ -36,9 +46,7 @@ public class PluginHostContext : IPluginHostContext
 
     public string RegisterResource(byte[] content, string contentType)
     {
-        var hash = Convert.ToHexString(SHA256.HashData(content)).ToLowerInvariant();
-        _pluginManager.StoreResource(hash, content, contentType);
-        return hash;
+        return _resourceStore.Register(content, contentType);
     }
 
     public Task<CommandResult> InvokeCommandAsync(

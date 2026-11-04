@@ -30,6 +30,13 @@ public class PluginB : IPlugin
                     }
                     """,
                     TimeoutSeconds = 5
+                },
+                new()
+                {
+                    Id = "publish_state",
+                    Title = "Publish State",
+                    Description = "Publishes new state to the host",
+                    TimeoutSeconds = 5
                 }
             }
         };
@@ -39,6 +46,11 @@ public class PluginB : IPlugin
     {
         _context = hostContext;
         _context.Logger.LogInformation("TestPluginB initialized");
+        _context.PublishState(new Dictionary<string, object>
+        {
+            ["plugin"] = "b",
+            ["initialized"] = true
+        });
         return Task.CompletedTask;
     }
 
@@ -55,6 +67,14 @@ public class PluginB : IPlugin
             var a = doc.RootElement.GetProperty("a").GetDouble();
             var b = doc.RootElement.GetProperty("b").GetDouble();
             return Task.FromResult(CommandResult.Ok(new { sum = a + b }));
+        }
+
+        if (commandId == "publish_state")
+        {
+            if (_context == null) return Task.FromResult(CommandResult.Fail("Context is null"));
+            var dict = JsonSerializer.Deserialize<Dictionary<string, object>>(argsJson ?? "{}");
+            _context.PublishState(dict ?? new Dictionary<string, object>());
+            return Task.FromResult(CommandResult.Ok());
         }
 
         return Task.FromResult(CommandResult.Fail($"Unknown command '{commandId}'", "UNKNOWN_COMMAND"));

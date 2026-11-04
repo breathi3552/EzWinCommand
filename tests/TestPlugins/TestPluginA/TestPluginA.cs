@@ -54,6 +54,20 @@ public class PluginA : IPlugin
                     Title = "Timeout Test",
                     Description = "Command that times out",
                     TimeoutSeconds = 1
+                },
+                new()
+                {
+                    Id = "publish_state",
+                    Title = "Publish State",
+                    Description = "Publishes new state to the host",
+                    TimeoutSeconds = 5
+                },
+                new()
+                {
+                    Id = "register_resource",
+                    Title = "Register Resource",
+                    Description = "Registers a binary resource with the host",
+                    TimeoutSeconds = 5
                 }
             },
             Ui = new UiDescriptor
@@ -106,6 +120,11 @@ public class PluginA : IPlugin
     {
         _context = hostContext;
         _context.Logger.LogInformation("TestPluginA initialized");
+        _context.PublishState(new Dictionary<string, object>
+        {
+            ["status"] = "ready",
+            ["initialCount"] = 0
+        });
         return Task.CompletedTask;
     }
 
@@ -158,6 +177,23 @@ public class PluginA : IPlugin
             case "timeout_test":
                 await Task.Delay(3000, cancellationToken);
                 return CommandResult.Ok("Finished after delay");
+
+            case "publish_state":
+                if (_context == null) return CommandResult.Fail("Context is null");
+                var dict = JsonSerializer.Deserialize<Dictionary<string, object>>(argsJson ?? "{}");
+                _context.PublishState(dict ?? new Dictionary<string, object>());
+                return CommandResult.Ok();
+
+            case "register_resource":
+                if (_context == null) return CommandResult.Fail("Context is null");
+                using (var doc = JsonDocument.Parse(argsJson ?? "{}"))
+                {
+                    var contentStr = doc.RootElement.GetProperty("content").GetString() ?? "";
+                    var contentType = doc.RootElement.TryGetProperty("contentType", out var ct) ? ct.GetString()! : "text/plain";
+                    var bytes = System.Text.Encoding.UTF8.GetBytes(contentStr);
+                    var hash = _context.RegisterResource(bytes, contentType);
+                    return CommandResult.Ok(new { hash });
+                }
 
             default:
                 return CommandResult.Fail($"Unknown command '{commandId}'", "UNKNOWN_COMMAND");
