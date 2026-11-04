@@ -16,4 +16,8 @@ public interface IStateHub
     void RemovePluginState(string pluginId);
 
     Task SubscribeAsync(HttpResponse response, long? since, CancellationToken cancellationToken);
+
+    Task SubscribeAsync(HttpResponse response, long? since, string? deviceId, CancellationToken cancellationToken);
+
+    void DisconnectDevice(string deviceId);
 }

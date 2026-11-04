@@ -46,7 +46,7 @@ labels: [wayfinder:map]
 | [01](tickets/01-plugin-contract-and-host-command-loop.md) | 插件契约与宿主最小加载及命令执行闭环 | done | 无 |
 | [02](tickets/02-state-snapshot-sse-and-resources.md) | 全局实时状态快照、单条多路复用 SSE 事件流与二进制资源托管 | done | 01 |
 | [03](tickets/03-plugin-dynamic-lifecycle-and-config.md) | 插件动态生命周期与本机配置持久化管理 | done | 01, 02 |
-| [04](tickets/04-identity-mdns-pairing-and-auth.md) | 电脑身份、局域网 mDNS 广播、4 位码配对与每设备独立凭据鉴权 | ready-for-agent | 01, 02 |
+| [04](tickets/04-identity-mdns-pairing-and-auth.md) | 电脑身份、局域网 mDNS 广播、4 位码配对与每设备独立凭据鉴权 | done | 01, 02 |
 | [05](tickets/05-plugin-audio-device.md) | 音量与音频设备插件（`ezwin.audio-device`） | ready-for-agent | 01, 02 |
 | [06](tickets/06-plugin-media-playback.md) | 媒体播放控制插件（`ezwin.media-playback`） | ready-for-agent | 01, 02 |
 | [07](tickets/07-plugin-oled-screen-saver.md) | OLED 循环护屏插件（`ezwin.oled-screen-saver`） | ready-for-agent | 01, 02 |

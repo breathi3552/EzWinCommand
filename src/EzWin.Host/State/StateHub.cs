@@ -22,6 +22,7 @@ public class StateHub : IStateHub
     private const int MaxReplaySize = 128;
 
     private readonly ConcurrentDictionary<Channel<SseMessage>, byte> _subscribers = new();
+    private readonly ConcurrentDictionary<string, ConcurrentDictionary<CancellationTokenSource, byte>> _deviceCtsMap = new(StringComparer.OrdinalIgnoreCase);
 
     public record SseMessage(string Event, object? Data, string? Id = null);
 
@@ -100,8 +101,41 @@ public class StateHub : IStateHub
         }
     }
 
-    public async Task SubscribeAsync(HttpResponse response, long? since, CancellationToken cancellationToken)
+    public Task SubscribeAsync(HttpResponse response, long? since, CancellationToken cancellationToken)
     {
+        return SubscribeAsync(response, since, null, cancellationToken);
+    }
+
+    public void DisconnectDevice(string deviceId)
+    {
+        if (string.IsNullOrWhiteSpace(deviceId)) return;
+
+        if (_deviceCtsMap.TryRemove(deviceId, out var ctsMap))
+        {
+            _logger.LogInformation("Disconnecting all active SSE streams for device '{DeviceId}'", deviceId);
+            foreach (var cts in ctsMap.Keys)
+            {
+                try
+                {
+                    cts.Cancel();
+                }
+                catch (ObjectDisposedException) { }
+            }
+        }
+    }
+
+    public async Task SubscribeAsync(HttpResponse response, long? since, string? deviceId, CancellationToken cancellationToken)
+    {
+        using var disconnectCts = new CancellationTokenSource();
+        using var effectiveCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, disconnectCts.Token);
+        var effectiveToken = effectiveCts.Token;
+
+        if (!string.IsNullOrWhiteSpace(deviceId))
+        {
+            var ctsMap = _deviceCtsMap.GetOrAdd(deviceId, _ => new ConcurrentDictionary<CancellationTokenSource, byte>());
+            ctsMap.TryAdd(disconnectCts, 0);
+        }
+
         var channel = Channel.CreateUnbounded<SseMessage>(new UnboundedChannelOptions
         {
             SingleReader = true,
@@ -126,12 +160,12 @@ public class StateHub : IStateHub
 
         try
         {
-            await response.Body.FlushAsync(cancellationToken);
+            await response.Body.FlushAsync(effectiveToken);
 
-            while (!cancellationToken.IsCancellationRequested)
+            while (!effectiveToken.IsCancellationRequested)
             {
                 using var timeoutCts = new CancellationTokenSource(_heartbeatInterval);
-                using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeoutCts.Token);
+                using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(effectiveToken, timeoutCts.Token);
 
                 try
                 {
@@ -140,13 +174,13 @@ public class StateHub : IStateHub
 
                     while (channel.Reader.TryRead(out var msg))
                     {
-                        await WriteSseMessageAsync(response, msg, cancellationToken);
+                        await WriteSseMessageAsync(response, msg, effectiveToken);
                     }
                 }
-                catch (OperationCanceledException) when (timeoutCts.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+                catch (OperationCanceledException) when (timeoutCts.IsCancellationRequested && !effectiveToken.IsCancellationRequested)
                 {
-                    await response.WriteAsync(": keep-alive\n\n", Encoding.UTF8, cancellationToken);
-                    await response.Body.FlushAsync(cancellationToken);
+                    await response.WriteAsync(": keep-alive\n\n", Encoding.UTF8, effectiveToken);
+                    await response.Body.FlushAsync(effectiveToken);
                 }
             }
         }
@@ -158,6 +192,15 @@ public class StateHub : IStateHub
         {
             _subscribers.TryRemove(channel, out _);
             channel.Writer.TryComplete();
+
+            if (!string.IsNullOrWhiteSpace(deviceId) && _deviceCtsMap.TryGetValue(deviceId, out var ctsMap))
+            {
+                ctsMap.TryRemove(disconnectCts, out _);
+                if (ctsMap.IsEmpty)
+                {
+                    _deviceCtsMap.TryRemove(deviceId, out _);
+                }
+            }
         }
     }
 

@@ -33,15 +33,29 @@ public class EzWinHostFixture : WebApplicationFactory<Program>
         throw new DirectoryNotFoundException("Could not find 'artifacts/dev-plugins' directory.");
     }
 
+    private readonly string _tempDataDir = Path.Combine(Path.GetTempPath(), "EzWinFixture_" + Guid.NewGuid().ToString("N"));
+
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
+        Directory.CreateDirectory(_tempDataDir);
         builder.ConfigureAppConfiguration((_, config) =>
         {
             config.AddInMemoryCollection(new Dictionary<string, string?>
             {
-                ["Plugins:Directory"] = PluginsDirectory
+                ["Plugins:Directory"] = PluginsDirectory,
+                ["Plugins:DataDirectory"] = _tempDataDir,
+                ["Mdns:Enabled"] = "false"
             });
         });
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        base.Dispose(disposing);
+        if (disposing && Directory.Exists(_tempDataDir))
+        {
+            try { Directory.Delete(_tempDataDir, true); } catch { }
+        }
     }
 }
 

@@ -1,7 +1,11 @@
+using EzWin.Host.Auth;
+using EzWin.Host.Devices;
 using EzWin.Host.Execution;
+using EzWin.Host.Identity;
 using EzWin.Host.Plugins;
 using EzWin.Host.Resources;
 using EzWin.Host.State;
+using EzWin.Protocol;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -14,6 +18,122 @@ public static class ApiEndpoints
     public static IEndpointRouteBuilder MapEzWinApi(this IEndpointRouteBuilder endpoints)
     {
         var group = endpoints.MapGroup("/api/v3");
+
+        // Identity (Public)
+        group.MapGet("/identity", (IServerIdentityStore identityStore) =>
+        {
+            var id = identityStore.Identity;
+            return Results.Ok(new ServerIdentityResponse
+            {
+                ServerId = id.ServerId,
+                DisplayName = id.DisplayName,
+                ProtocolVersion = id.ProtocolVersion
+            });
+        });
+
+        // Pairing (Public)
+        var pairingGroup = group.MapGroup("/pairing");
+
+        pairingGroup.MapPost("/request", (PairingRequest req, IPairingManager pairingManager) =>
+        {
+            var response = pairingManager.CreateRequest(req?.DeviceName ?? string.Empty);
+            return Results.Ok(response);
+        });
+
+        pairingGroup.MapPost("/complete", (PairingCompleteRequest req, IPairingManager pairingManager) =>
+        {
+            if (req == null || string.IsNullOrWhiteSpace(req.PairingId) || string.IsNullOrWhiteSpace(req.Code))
+            {
+                return Results.BadRequest(new { message = "Invalid pairing payload." });
+            }
+
+            var result = pairingManager.CompletePairing(req.PairingId, req.ServerId, req.Code);
+            return result.Status switch
+            {
+                PairingCompletionStatus.Success => Results.Ok(new PairingCompleteResponse
+                {
+                    DeviceId = result.DeviceId!,
+                    DeviceKey = result.DeviceKey!,
+                    ServerId = result.ServerId!,
+                    ProtocolVersion = "v3"
+                }),
+                PairingCompletionStatus.LockedOut => Results.Json(new
+                {
+                    message = result.ErrorMessage,
+                    failedAttempts = result.FailedAttempts,
+                    lockedUntil = result.LockedUntil
+                }, statusCode: StatusCodes.Status429TooManyRequests),
+                PairingCompletionStatus.NotFound => Results.NotFound(new { message = result.ErrorMessage }),
+                PairingCompletionStatus.Cancelled => Results.BadRequest(new { message = result.ErrorMessage }),
+                PairingCompletionStatus.Expired => Results.BadRequest(new { message = result.ErrorMessage }),
+                PairingCompletionStatus.ServerIdMismatch => Results.BadRequest(new { message = result.ErrorMessage }),
+                PairingCompletionStatus.CodeMismatch => Results.BadRequest(new
+                {
+                    message = result.ErrorMessage,
+                    failedAttempts = result.FailedAttempts
+                }),
+                _ => Results.BadRequest(new { message = result.ErrorMessage })
+            };
+        });
+
+        // Devices Management
+        var devicesGroup = group.MapGroup("/devices");
+
+        devicesGroup.MapGet("/", (HttpContext context, IDeviceStore deviceStore) =>
+        {
+            var isLoopback = context.Items.TryGetValue(EzWinAuthMiddleware.IsLoopbackItemKey, out var lb) && (bool)lb!;
+            var currentDeviceId = context.Items.TryGetValue(EzWinAuthMiddleware.CurrentDeviceIdItemKey, out var cdId) ? (string?)cdId : null;
+
+            var records = deviceStore.GetAll();
+            var dtos = records.Select(r => new DeviceDto
+            {
+                DeviceId = r.DeviceId,
+                DeviceName = r.DeviceName,
+                CreatedAt = r.CreatedAt,
+                LastSeenAt = r.LastSeenAt,
+                IsCurrent = !isLoopback && currentDeviceId != null && string.Equals(r.DeviceId, currentDeviceId, StringComparison.OrdinalIgnoreCase)
+            }).ToList();
+
+            return Results.Ok(new DeviceListResponse { Devices = dtos });
+        });
+
+        devicesGroup.MapPut("/{deviceId}", (string deviceId, UpdateDeviceRequest req, IDeviceStore deviceStore) =>
+        {
+            if (string.IsNullOrWhiteSpace(req?.DeviceName))
+            {
+                return Results.BadRequest(new { message = "Device name cannot be empty." });
+            }
+
+            var updated = deviceStore.UpdateDeviceName(deviceId, req.DeviceName);
+            if (!updated)
+            {
+                return Results.NotFound(new { message = $"Device '{deviceId}' not found." });
+            }
+
+            var record = deviceStore.FindById(deviceId);
+            return Results.Ok(new DeviceDto
+            {
+                DeviceId = record!.DeviceId,
+                DeviceName = record.DeviceName,
+                CreatedAt = record.CreatedAt,
+                LastSeenAt = record.LastSeenAt,
+                IsCurrent = false
+            });
+        });
+
+        devicesGroup.MapDelete("/{deviceId}", (string deviceId, IDeviceStore deviceStore, IStateHub stateHub) =>
+        {
+            var removed = deviceStore.RemoveDevice(deviceId);
+            if (!removed)
+            {
+                return Results.NotFound(new { message = $"Device '{deviceId}' not found." });
+            }
+
+            // Invalidate all active SSE connections for this device immediately
+            stateHub.DisconnectDevice(deviceId);
+
+            return Results.Ok(new { success = true });
+        });
 
         group.MapGet("/catalog", (PluginManager pluginManager) =>
         {
@@ -41,11 +161,15 @@ public static class ApiEndpoints
                 }
             }
 
+            var deviceId = context.Items.TryGetValue(EzWinAuthMiddleware.CurrentDeviceIdItemKey, out var devId)
+                ? (string?)devId
+                : null;
+
             context.Response.Headers.ContentType = "text/event-stream";
             context.Response.Headers.CacheControl = "no-cache";
             context.Response.Headers["X-Accel-Buffering"] = "no";
 
-            await stateHub.SubscribeAsync(context.Response, since, cancellationToken);
+            await stateHub.SubscribeAsync(context.Response, since, deviceId, cancellationToken);
         });
 
         group.MapGet("/resources/{hash}", (string hash, IResourceStore resourceStore, HttpContext context) =>
@@ -87,6 +211,22 @@ public static class ApiEndpoints
         });
 
         var adminGroup = group.MapGroup("/admin");
+
+        adminGroup.MapGet("/pairing/requests", (IPairingManager pairingManager) =>
+        {
+            var requests = pairingManager.GetAdminRequests();
+            return Results.Ok(new AdminPairingListResponse { Requests = requests.ToList() });
+        });
+
+        adminGroup.MapPost("/pairing/requests/{pairingId}/cancel", (string pairingId, IPairingManager pairingManager) =>
+        {
+            var success = pairingManager.CancelRequest(pairingId);
+            if (!success)
+            {
+                return Results.NotFound(new { message = "Pairing request not found or cannot be cancelled." });
+            }
+            return Results.Ok(new { success = true });
+        });
 
         adminGroup.MapGet("/plugins", (PluginManager pluginManager) =>
         {
