@@ -44,6 +44,18 @@ public class SystemTrayHostTests
     }
 
     [Fact]
+    public void OpenDesktopManagement_InvokesLauncher()
+    {
+        var lifetime = new FakeHostApplicationLifetime();
+        var launcher = new FakeDesktopProcessLauncher();
+        var trayHost = new SystemTrayHost(lifetime, launcher, NullLogger<SystemTrayHost>.Instance, enableNativeTray: false);
+
+        trayHost.OpenDesktopManagement();
+
+        Assert.True(launcher.LaunchCalled);
+    }
+
+    [Fact]
     public void RequestExit_InvokesLifetimeStop()
     {
         var lifetime = new FakeHostApplicationLifetime();
@@ -51,6 +63,18 @@ public class SystemTrayHostTests
         var trayHost = new SystemTrayHost(lifetime, launcher, NullLogger<SystemTrayHost>.Instance, enableNativeTray: false);
 
         trayHost.RequestExit();
+
+        Assert.True(lifetime.StopRequested);
+    }
+
+    [Fact]
+    public void RequestShutdown_InvokesLifetimeStop()
+    {
+        var lifetime = new FakeHostApplicationLifetime();
+        var launcher = new FakeDesktopProcessLauncher();
+        var trayHost = new SystemTrayHost(lifetime, launcher, NullLogger<SystemTrayHost>.Instance, enableNativeTray: false);
+
+        trayHost.RequestShutdown();
 
         Assert.True(lifetime.StopRequested);
     }
@@ -64,5 +88,18 @@ public class SystemTrayHostTests
         var trayHost = new SystemTrayHost(lifetime, launcher, NullLogger<SystemTrayHost>.Instance, enableNativeTray: false);
 
         Assert.False(trayHost.IsInitialized);
+    }
+
+    [Fact]
+    public async Task StartAsync_WhenDisabled_RemainsUninitializedSafely()
+    {
+        var lifetime = new FakeHostApplicationLifetime();
+        var launcher = new FakeDesktopProcessLauncher();
+        using var trayHost = new SystemTrayHost(lifetime, launcher, NullLogger<SystemTrayHost>.Instance, enableNativeTray: false);
+
+        await trayHost.StartAsync(CancellationToken.None);
+        Assert.False(trayHost.IsInitialized);
+
+        await trayHost.StopAsync(CancellationToken.None);
     }
 }

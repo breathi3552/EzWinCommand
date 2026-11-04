@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { SafeAreaView, StatusBar, StyleSheet } from "react-native";
 import { MdnsDiscoveryClient } from "./src/discovery/mdnsDiscoveryClient";
+import { createNativeMdnsScannerAdapter } from "./src/discovery/nativeMdnsAdapter";
 import { ConnectionController } from "./src/screens/ConnectionController";
 import { ConnectionScreen } from "./src/screens/ConnectionScreen";
 import { ControlDashboardController } from "./src/screens/ControlDashboardController";
@@ -30,9 +31,7 @@ export const App: React.FC<AppProps> = ({
     () =>
       propDiscoveryClient ??
       new MdnsDiscoveryClient({
-        scannerAdapter: {
-          startScan: () => () => {},
-        },
+        scannerAdapter: createNativeMdnsScannerAdapter(),
       }),
     [propDiscoveryClient]
   );

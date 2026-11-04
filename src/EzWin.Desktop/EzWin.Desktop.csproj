@@ -4,6 +4,7 @@
     <TargetFramework>net8.0-windows</TargetFramework>
     <RootNamespace>EzWin.Desktop</RootNamespace>
     <UseWPF>true</UseWPF>
+    <Description>EzWinCommand 桌面管理端：基于纯 CLI .NET 8 SDK 的纯代码声明式桌面宿主，承载与移动端对称的 11 组件 DeclarativeUiEngine、四大管理 ViewModel 与单目录非打包按需启动。</Description>
   </PropertyGroup>
 
   <ItemGroup>

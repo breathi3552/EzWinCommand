@@ -34,7 +34,16 @@ builder.Services.AddSingleton<IStartupRegistrationService, StartupRegistrationSe
 builder.Services.AddSingleton<IProcessRunner, DefaultProcessRunner>();
 builder.Services.AddSingleton<IFirewallRuleService, FirewallRuleService>();
 builder.Services.AddSingleton<IDesktopProcessLauncher, DefaultDesktopProcessLauncher>();
-builder.Services.AddSingleton<ISystemTrayHost, SystemTrayHost>();
+builder.Services.AddSingleton<ISystemTrayHost>(sp =>
+{
+    var config = sp.GetRequiredService<IConfiguration>();
+    var lifetime = sp.GetRequiredService<IHostApplicationLifetime>();
+    var launcher = sp.GetService<IDesktopProcessLauncher>();
+    var logger = sp.GetService<ILogger<SystemTrayHost>>();
+    var isTest = System.Diagnostics.Process.GetCurrentProcess().ProcessName.Contains("testhost", StringComparison.OrdinalIgnoreCase);
+    var enableTray = config.GetValue<bool>("Hosting:EnableNativeTray", !isTest);
+    return new SystemTrayHost(lifetime, launcher, logger, enableTray);
+});
 builder.Services.AddHostedService(sp => (SystemTrayHost)sp.GetRequiredService<ISystemTrayHost>());
 
 var app = builder.Build();
