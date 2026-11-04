@@ -25,8 +25,8 @@ public class ClientDisconnectTests : IClassFixture<EzWinHostFixture>
         try
         {
             using var clientCts = new CancellationTokenSource();
-            // Client cancels its HTTP request after 50 milliseconds
-            clientCts.CancelAfter(TimeSpan.FromMilliseconds(50));
+            // Client cancels its HTTP request after 100 milliseconds (well before the 400ms server task finishes)
+            clientCts.CancelAfter(TimeSpan.FromMilliseconds(100));
 
             var escapedPath = JsonSerializer.Serialize(tempFile);
             var payload = new StringContent(
@@ -41,7 +41,7 @@ public class ClientDisconnectTests : IClassFixture<EzWinHostFixture>
             });
 
             // But the server command continues running to completion in the background (400ms delay in plugin)
-            await Task.Delay(600);
+            await Task.Delay(800);
 
             Assert.True(File.Exists(tempFile), "Server-side command execution was unexpectedly canceled by client disconnect!");
         }

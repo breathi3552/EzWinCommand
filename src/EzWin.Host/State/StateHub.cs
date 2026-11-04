@@ -91,6 +91,15 @@ public class StateHub : IStateHub
         Broadcast(new SseMessage("catalog_changed", new CatalogChangedEvent()));
     }
 
+    public void RemovePluginState(string pluginId)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(pluginId);
+        lock (_stateLock)
+        {
+            _states.Remove(pluginId);
+        }
+    }
+
     public async Task SubscribeAsync(HttpResponse response, long? since, CancellationToken cancellationToken)
     {
         var channel = Channel.CreateUnbounded<SseMessage>(new UnboundedChannelOptions

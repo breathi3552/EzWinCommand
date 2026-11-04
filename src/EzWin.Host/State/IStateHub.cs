@@ -13,5 +13,7 @@ public interface IStateHub
 
     void NotifyCatalogChanged();
 
+    void RemovePluginState(string pluginId);
+
     Task SubscribeAsync(HttpResponse response, long? since, CancellationToken cancellationToken);
 }

@@ -86,6 +86,101 @@ public static class ApiEndpoints
             };
         });
 
+        var adminGroup = group.MapGroup("/admin");
+
+        adminGroup.MapGet("/plugins", (PluginManager pluginManager) =>
+        {
+            var result = pluginManager.GetAdminPlugins();
+            return Results.Ok(result);
+        });
+
+        adminGroup.MapPost("/plugins/{pluginId}/enable", async (string pluginId, PluginManager pluginManager) =>
+        {
+            var result = await pluginManager.EnablePluginAsync(pluginId);
+            if (result.Status == "NotFound") return Results.NotFound(result);
+            return Results.Ok(result);
+        });
+
+        adminGroup.MapPost("/plugins/{pluginId}/disable", async (string pluginId, PluginManager pluginManager) =>
+        {
+            var result = await pluginManager.DisablePluginAsync(pluginId);
+            if (result.Status == "NotFound") return Results.NotFound(result);
+            return Results.Ok(result);
+        });
+
+        adminGroup.MapPost("/plugins/{pluginId}/uninstall", async (string pluginId, PluginManager pluginManager) =>
+        {
+            var result = await pluginManager.UninstallPluginAsync(pluginId);
+            if (!result.Success && result.Message?.Contains("not found", StringComparison.OrdinalIgnoreCase) == true)
+            {
+                return Results.NotFound(result);
+            }
+            return Results.Ok(result);
+        });
+
+        adminGroup.MapGet("/plugins/{pluginId}/config", (string pluginId, PluginManager pluginManager) =>
+        {
+            var plugin = pluginManager.GetPlugin(pluginId);
+            if (plugin == null)
+            {
+                return Results.NotFound(new { message = $"Plugin '{pluginId}' not found." });
+            }
+
+            var configJson = pluginManager.GetPluginConfigJson(pluginId);
+            return Results.Content(string.IsNullOrWhiteSpace(configJson) ? "{}" : configJson, "application/json");
+        });
+
+        adminGroup.MapPut("/plugins/{pluginId}/config", async (string pluginId, HttpRequest request, PluginManager pluginManager) =>
+        {
+            using var reader = new StreamReader(request.Body);
+            var body = await reader.ReadToEndAsync();
+            if (string.IsNullOrWhiteSpace(body))
+            {
+                body = "{}";
+            }
+
+            var (success, errorMessage, statusCode) = await pluginManager.UpdatePluginConfigAsync(pluginId, body);
+            if (!success)
+            {
+                return Results.Json(new { message = errorMessage }, statusCode: statusCode);
+            }
+
+            return Results.Ok(new { success = true });
+        });
+
+        adminGroup.MapPost("/plugins/import", async (HttpRequest request, PluginManager pluginManager) =>
+        {
+            try
+            {
+                Stream stream;
+                if (request.HasFormContentType)
+                {
+                    var form = await request.ReadFormAsync();
+                    var file = form.Files.FirstOrDefault();
+                    if (file == null)
+                    {
+                        return Results.BadRequest(new { message = "No file provided in form data." });
+                    }
+                    stream = file.OpenReadStream();
+                }
+                else
+                {
+                    stream = request.Body;
+                }
+
+                var result = await pluginManager.ImportPluginPackageAsync(stream);
+                return Results.Ok(result);
+            }
+            catch (InvalidDataException ex)
+            {
+                return Results.BadRequest(new { message = ex.Message });
+            }
+            catch (Exception ex)
+            {
+                return Results.Json(new { message = ex.Message }, statusCode: StatusCodes.Status500InternalServerError);
+            }
+        });
+
         return endpoints;
     }
 }

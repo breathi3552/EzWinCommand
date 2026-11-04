@@ -15,8 +15,25 @@ public class PluginA : IPlugin
     {
         return new PluginDescriptor
         {
+            ConfigSchema = """
+            {
+              "type": "object",
+              "properties": {
+                "serverUrl": { "type": "string" },
+                "intervalSeconds": { "type": "integer", "minimum": 1 }
+              },
+              "required": ["serverUrl"]
+            }
+            """,
             Commands = new List<CommandDescriptor>
             {
+                new()
+                {
+                    Id = "get_config",
+                    Title = "Get Host Config",
+                    Description = "Returns the config from IPluginHostContext",
+                    TimeoutSeconds = 5
+                },
                 new()
                 {
                     Id = "echo",
@@ -138,6 +155,9 @@ public class PluginA : IPlugin
         ExecutionCount++;
         switch (commandId)
         {
+            case "get_config":
+                return CommandResult.Ok(new { config = _context?.GetConfigJson() });
+
             case "echo":
                 using (var doc = JsonDocument.Parse(argsJson ?? "{}"))
                 {
