@@ -22,6 +22,34 @@ public static class HostStoragePaths
             : Path.Combine(DefaultRoot, "plugins");
     }
 
+    public static string ResolveBundledPluginsDirectory(PluginOptions? pluginOptions)
+    {
+        if (!string.IsNullOrWhiteSpace(pluginOptions?.BundledDirectory))
+        {
+            return pluginOptions.BundledDirectory;
+        }
+
+        var appBaseDir = Path.Combine(AppContext.BaseDirectory, "bundled-plugins");
+        if (Directory.Exists(appBaseDir))
+        {
+            return appBaseDir;
+        }
+
+        var current = new DirectoryInfo(AppContext.BaseDirectory);
+        while (current != null)
+        {
+            var target = Path.Combine(current.FullName, "artifacts", "bundled-plugins");
+            if (Directory.Exists(target))
+            {
+                return target;
+            }
+            current = current.Parent;
+        }
+
+        return appBaseDir;
+    }
+
+
     public static string ResolveConfigDirectory(PluginOptions? pluginOptions)
     {
         return Path.Combine(ResolveDataDirectory(pluginOptions), "config");

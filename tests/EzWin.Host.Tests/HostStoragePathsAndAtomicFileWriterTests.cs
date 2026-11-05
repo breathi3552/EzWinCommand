@@ -65,6 +65,23 @@ public class HostStoragePathsAndAtomicFileWriterTests : IDisposable
     }
 
     [Fact]
+    public void HostStoragePaths_ResolveBundledPluginsDirectory_WhenConfigured_ReturnsConfiguredPath()
+    {
+        var customBundled = Path.Combine(_tempTestDir, "custom_bundled");
+        var resolved = HostStoragePaths.ResolveBundledPluginsDirectory(new PluginOptions { BundledDirectory = customBundled });
+        Assert.Equal(customBundled, resolved);
+    }
+
+    [Fact]
+    public void HostStoragePaths_ResolveBundledPluginsDirectory_WhenDefault_ReturnsValidDirectory()
+    {
+        var resolved = HostStoragePaths.ResolveBundledPluginsDirectory(null);
+        Assert.False(string.IsNullOrWhiteSpace(resolved));
+        Assert.EndsWith("bundled-plugins", resolved, StringComparison.OrdinalIgnoreCase);
+    }
+
+
+    [Fact]
     public void HostStoragePaths_ResolveConfigDirectory_ReturnsSubdirOfDataDirectory()
     {
         var customData = Path.Combine(_tempTestDir, "custom_data");

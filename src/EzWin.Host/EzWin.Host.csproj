@@ -7,7 +7,31 @@
   <ItemGroup>
     <ProjectReference Include="..\EzWin.PluginAbstractions\EzWin.PluginAbstractions.csproj" />
     <ProjectReference Include="..\EzWin.Protocol\EzWin.Protocol.csproj" />
+    <ProjectReference Include="..\..\plugins\EzWin.Plugin.AudioDevice\EzWin.Plugin.AudioDevice.csproj" ReferenceOutputAssembly="false" />
+    <ProjectReference Include="..\..\plugins\EzWin.Plugin.MediaPlayback\EzWin.Plugin.MediaPlayback.csproj" ReferenceOutputAssembly="false" />
+    <ProjectReference Include="..\..\plugins\EzWin.Plugin.OledScreenSaver\EzWin.Plugin.OledScreenSaver.csproj" ReferenceOutputAssembly="false" />
+    <ProjectReference Include="..\..\plugins\EzWin.Plugin.ApplicationLauncher\EzWin.Plugin.ApplicationLauncher.csproj" ReferenceOutputAssembly="false" />
+    <ProjectReference Include="..\..\plugins\EzWin.Plugin.EsportsMode\EzWin.Plugin.EsportsMode.csproj" ReferenceOutputAssembly="false" />
   </ItemGroup>
+
+  <Target Name="CopyBundledPluginsToOutput" AfterTargets="Build;Publish">
+    <PropertyGroup>
+      <BundledSourceDir>$(MSBuildThisFileDirectory)..\..\artifacts\bundled-plugins\</BundledSourceDir>
+      <BundledDestDir>$(TargetDir)bundled-plugins\</BundledDestDir>
+      <BundledPublishDestDir>$(PublishDir)bundled-plugins\</BundledPublishDestDir>
+    </PropertyGroup>
+    <ItemGroup>
+      <BundledPluginFiles Include="$(BundledSourceDir)**\*.*" />
+    </ItemGroup>
+    <Copy SourceFiles="@(BundledPluginFiles)"
+          DestinationFiles="@(BundledPluginFiles->'$(BundledDestDir)%(RecursiveDir)%(Filename)%(Extension)')"
+          SkipUnchangedFiles="true"
+          Condition="Exists('$(BundledSourceDir)')" />
+    <Copy SourceFiles="@(BundledPluginFiles)"
+          DestinationFiles="@(BundledPluginFiles->'$(BundledPublishDestDir)%(RecursiveDir)%(Filename)%(Extension)')"
+          SkipUnchangedFiles="true"
+          Condition="'$(PublishDir)' != '' and Exists('$(BundledSourceDir)')" />
+  </Target>
 
   <ItemGroup>
     <PackageReference Include="JsonSchema.Net" />

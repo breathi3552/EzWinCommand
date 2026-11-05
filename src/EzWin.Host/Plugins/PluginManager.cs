@@ -57,6 +57,65 @@ public class PluginManager : IHostedService
 
     public string GetPluginsDirectory() => HostStoragePaths.ResolvePluginsDirectory(_options);
 
+    public string GetBundledPluginsDirectory() => HostStoragePaths.ResolveBundledPluginsDirectory(_options);
+
+    public bool ShouldIncludeBundledPlugins()
+    {
+        if (_options.IncludeBundledPlugins.HasValue)
+        {
+            return _options.IncludeBundledPlugins.Value;
+        }
+
+        if (!string.IsNullOrWhiteSpace(_options.BundledDirectory))
+        {
+            return true;
+        }
+
+        return string.IsNullOrWhiteSpace(_options.Directory);
+    }
+
+    public List<(string PluginDir, PluginManifest Manifest)> DiscoverPlugins()
+    {
+        var userDir = GetPluginsDirectory();
+        Directory.CreateDirectory(userDir);
+        var userPlugins = PluginPackageScanner.Scan(userDir);
+
+        if (!ShouldIncludeBundledPlugins())
+        {
+            return userPlugins;
+        }
+
+        var bundledDir = GetBundledPluginsDirectory();
+        var bundledPlugins = Directory.Exists(bundledDir)
+            ? PluginPackageScanner.Scan(bundledDir)
+            : new List<(string PluginDir, PluginManifest Manifest)>();
+
+        var discovered = new List<(string PluginDir, PluginManifest Manifest)>(userPlugins);
+        var seenIds = new HashSet<string>(userPlugins.Select(p => p.Manifest.Id), StringComparer.OrdinalIgnoreCase);
+
+        foreach (var bundled in bundledPlugins)
+        {
+            if (bundled.Manifest.Id.StartsWith("test.", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            if (seenIds.Add(bundled.Manifest.Id))
+            {
+                discovered.Add(bundled);
+            }
+            else
+            {
+                _logger.LogInformation(
+                    "Plugin '{PluginId}' found in user directory '{UserDir}', skipping bundled version at '{BundledDir}'",
+                    bundled.Manifest.Id, userDir, bundled.PluginDir);
+            }
+        }
+
+        return discovered;
+    }
+
+
     public string GetConfigDirectory() => HostStoragePaths.ResolveConfigDirectory(_options);
     public string GetHostConfigPath() => Path.Combine(GetConfigDirectory(), "host.json");
     public string GetPluginConfigPath(string pluginId) => Path.Combine(GetConfigDirectory(), $"{pluginId}.json");
@@ -107,7 +166,7 @@ public class PluginManager : IHostedService
         var hostConfig = LoadHostConfig();
         var disabledSet = new HashSet<string>(hostConfig.DisabledPlugins, StringComparer.OrdinalIgnoreCase);
 
-        var discovered = PluginPackageScanner.Scan(scanDir);
+        var discovered = DiscoverPlugins();
         _logger.LogInformation("Found {Count} candidate plugin packages", discovered.Count);
 
         foreach (var (pluginDir, manifest) in discovered)
@@ -171,8 +230,7 @@ public class PluginManager : IHostedService
 
     private async Task ScanAndLoadNewPluginsAsync()
     {
-        var scanDir = GetPluginsDirectory();
-        var discovered = PluginPackageScanner.Scan(scanDir);
+        var discovered = DiscoverPlugins();
         var newLoaded = false;
         var hostConfig = LoadHostConfig();
         var disabledSet = new HashSet<string>(hostConfig.DisabledPlugins, StringComparer.OrdinalIgnoreCase);

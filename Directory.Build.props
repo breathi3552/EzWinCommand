@@ -11,6 +11,8 @@
   <Target Name="DeployPluginToDevArtifacts" AfterTargets="Build" Condition="'$(IsPluginProject)' == 'true' and '$(PluginId)' != ''">
     <PropertyGroup>
       <PluginDeployDir>$(MSBuildThisFileDirectory)artifacts\dev-plugins\$(PluginId)\</PluginDeployDir>
+      <BundledPluginDeployDir>$(MSBuildThisFileDirectory)artifacts\bundled-plugins\$(PluginId)\</BundledPluginDeployDir>
+      <IsOfficialPlugin Condition="!$(PluginId.StartsWith('test.')) and $([System.Text.RegularExpressions.Regex]::IsMatch('$(MSBuildProjectDirectory)', '[\\/]plugins[\\/]'))">true</IsOfficialPlugin>
     </PropertyGroup>
     <ItemGroup>
       <PluginOutputFiles Include="$(TargetDir)**\*.*" />
@@ -19,5 +21,12 @@
           DestinationFiles="@(PluginOutputFiles->'$(PluginDeployDir)%(RecursiveDir)%(Filename)%(Extension)')"
           SkipUnchangedFiles="true" />
     <Message Importance="high" Text="[EzWin] Auto-deployed plugin '$(PluginId)' to $(PluginDeployDir)" />
+
+    <!-- 针对 plugins/ 目录下的官方插件，额外复制到 artifacts/bundled-plugins/<PluginId>/（严禁测试插件） -->
+    <Copy SourceFiles="@(PluginOutputFiles)"
+          DestinationFiles="@(PluginOutputFiles->'$(BundledPluginDeployDir)%(RecursiveDir)%(Filename)%(Extension)')"
+          SkipUnchangedFiles="true"
+          Condition="'$(IsOfficialPlugin)' == 'true'" />
+    <Message Importance="high" Text="[EzWin] Auto-deployed bundled official plugin '$(PluginId)' to $(BundledPluginDeployDir)" Condition="'$(IsOfficialPlugin)' == 'true'" />
   </Target>
 </Project>
