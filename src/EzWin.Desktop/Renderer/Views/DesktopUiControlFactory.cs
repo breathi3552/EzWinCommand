@@ -1,3 +1,4 @@
+using Windows.UI;
 using Microsoft.UI;
 using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
@@ -164,32 +165,79 @@ public static class DesktopUiControlFactory
 
     private static UIElement CreateWinUiImage(ImageElementModel model)
     {
-        var image = new Image
+        double dimension = model.Size?.ToLowerInvariant() switch
         {
-            Width = 64,
-            Height = 64,
+            "sm" => 40,
+            "lg" => 96,
+            _ => 64
+        };
+
+        var border = new Border
+        {
+            Width = dimension,
+            Height = dimension,
+            CornerRadius = new CornerRadius(model.Rounded ? dimension / 2 : 8),
+            Background = new SolidColorBrush(Color.FromArgb(255, 0xF1, 0xF5, 0xF9)),
             Margin = new Thickness(4)
         };
 
-        if (Uri.TryCreate(model.ResolvedSource, UriKind.Absolute, out var uri))
+        var grid = new Grid();
+
+        var placeholder = new TextBlock
+        {
+            Text = model.PlaceholderSymbol,
+            FontSize = 24,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+            Visibility = model.HasValidImageUri ? Visibility.Collapsed : Visibility.Visible
+        };
+
+        var image = new Image
+        {
+            Width = dimension,
+            Height = dimension,
+            Stretch = Stretch.UniformToFill,
+            Visibility = model.HasValidImageUri ? Visibility.Visible : Visibility.Collapsed
+        };
+
+        if (model.HasValidImageUri && Uri.TryCreate(model.ResolvedSource, UriKind.Absolute, out var uri))
         {
             image.Source = new BitmapImage(uri);
         }
 
+        grid.Children.Add(placeholder);
+        grid.Children.Add(image);
+        border.Child = grid;
+
+        void UpdateVisual()
+        {
+            placeholder.Text = model.PlaceholderSymbol;
+            if (model.HasValidImageUri && Uri.TryCreate(model.ResolvedSource, UriKind.Absolute, out var updatedUri))
+            {
+                image.Source = new BitmapImage(updatedUri);
+                image.Visibility = Visibility.Visible;
+                placeholder.Visibility = Visibility.Collapsed;
+            }
+            else
+            {
+                image.Source = null;
+                image.Visibility = Visibility.Collapsed;
+                placeholder.Visibility = Visibility.Visible;
+            }
+        }
+
         model.PropertyChanged += (_, e) =>
         {
-            if (e.PropertyName == nameof(model.ResolvedSource))
+            if (e.PropertyName == nameof(model.ResolvedSource) ||
+                e.PropertyName == nameof(model.HasValidImageUri) ||
+                e.PropertyName == nameof(model.PlaceholderSymbol) ||
+                e.PropertyName == nameof(model.Icon))
             {
-                image.DispatcherQueue?.TryEnqueue(() =>
-                {
-                    if (Uri.TryCreate(model.ResolvedSource, UriKind.Absolute, out var updatedUri))
-                    {
-                        image.Source = new BitmapImage(updatedUri);
-                    }
-                });
+                border.DispatcherQueue?.TryEnqueue(UpdateVisual);
             }
         };
-        return image;
+
+        return border;
     }
 
     private static UIElement CreateWinUiProgress(ProgressElementModel model)
@@ -215,7 +263,7 @@ public static class DesktopUiControlFactory
     {
         var btn = new Button
         {
-            Content = model.Label ?? "Action",
+            Content = model.DisplayContent,
             IsEnabled = model.IsEnabled && !model.IsLoading,
             Margin = new Thickness(4),
             Padding = new Thickness(8, 4, 8, 4)
@@ -226,21 +274,8 @@ public static class DesktopUiControlFactory
         {
             btn.DispatcherQueue?.TryEnqueue(() =>
             {
-                if (model.IsLoading)
-                {
-                    btn.Content = "Loading...";
-                    btn.IsEnabled = false;
-                }
-                else if (model.IsConfirming)
-                {
-                    btn.Content = model.ConfirmText ?? "Confirm?";
-                    btn.IsEnabled = true;
-                }
-                else
-                {
-                    btn.Content = model.Label ?? "Action";
-                    btn.IsEnabled = model.IsEnabled;
-                }
+                btn.Content = model.DisplayContent;
+                btn.IsEnabled = model.IsEnabled && !model.IsLoading;
             });
         };
         return btn;

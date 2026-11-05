@@ -34,6 +34,7 @@ public class ImageElementModel : UiElementModel
 {
     private string? _rawSource;
     private string? _resolvedSource;
+    private string? _icon;
 
     public string? RawSource
     {
@@ -44,10 +45,28 @@ public class ImageElementModel : UiElementModel
     public string? ResolvedSource
     {
         get => _resolvedSource;
-        set { _resolvedSource = value; OnPropertyChanged(); }
+        set
+        {
+            _resolvedSource = value;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(HasValidImageUri));
+        }
     }
 
-    public string? Icon { get; set; }
+    public string? Icon
+    {
+        get => _icon;
+        set
+        {
+            _icon = value;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(PlaceholderSymbol));
+        }
+    }
+
+    public string PlaceholderSymbol => SemanticIconMapper.FormatSymbol(Icon ?? "music", "🖼️");
+    public bool HasValidImageUri => Uri.TryCreate(ResolvedSource, UriKind.Absolute, out _);
+
     public string? Size { get; set; }
     public bool Rounded { get; set; }
     public string BaseUrl { get; set; } = string.Empty;

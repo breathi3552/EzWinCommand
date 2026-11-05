@@ -84,7 +84,7 @@ public class DeclarativeUiEngine
             case ButtonNode btn:
                 return new ButtonElementModel
                 {
-                    Id = btn.Id, PluginId = pluginId, Label = btn.Label, Icon = btn.Icon, Variant = btn.Variant,
+                    Id = btn.Id, PluginId = pluginId, Label = btn.Label, Icon = btn.Icon, RawIconBinding = btn.Icon, Variant = btn.Variant,
                     ConfirmText = btn.ConfirmText, Command = btn.Command, ExplicitArgs = btn.Args, Field = btn.Field, Executor = executor
                 };
             case InputNode inp:

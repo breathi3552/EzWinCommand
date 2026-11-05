@@ -11,11 +11,99 @@ public class ButtonElementModel : UiElementModel
     private bool _isLoading;
     private bool _isEnabled = true;
     private bool _isConfirming;
+    private string? _label;
+    private string? _icon;
+    private string? _rawIconBinding;
+    private string? _resolvedIcon;
+    private string? _confirmText;
 
-    public string? Label { get; set; }
-    public string? Icon { get; set; }
+    public string? Label
+    {
+        get => _label;
+        set
+        {
+            _label = value;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(DisplayContent));
+        }
+    }
+
+    public string? Icon
+    {
+        get => _icon;
+        set
+        {
+            _icon = value;
+            if (string.IsNullOrWhiteSpace(_rawIconBinding))
+            {
+                _rawIconBinding = value;
+            }
+            if (!string.IsNullOrWhiteSpace(value) && !value.StartsWith("$state"))
+            {
+                _resolvedIcon = value;
+            }
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(DisplayContent));
+        }
+    }
+
+    public string? RawIconBinding
+    {
+        get => _rawIconBinding;
+        set
+        {
+            _rawIconBinding = value;
+            if (!string.IsNullOrWhiteSpace(value) && !value.StartsWith("$state"))
+            {
+                _resolvedIcon = value;
+            }
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(DisplayContent));
+        }
+    }
+
+    public string? ResolvedIcon
+    {
+        get => _resolvedIcon ?? (!string.IsNullOrWhiteSpace(Icon) && !Icon.StartsWith("$state") ? Icon : null);
+        private set
+        {
+            _resolvedIcon = value;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(DisplayContent));
+        }
+    }
+
+    public string DisplayContent
+    {
+        get
+        {
+            if (IsLoading) return "Loading...";
+            if (IsConfirming) return ConfirmText ?? "Confirm?";
+
+            var symbol = SemanticIconMapper.FormatSymbol(ResolvedIcon);
+            bool hasSymbol = !string.IsNullOrWhiteSpace(symbol);
+            bool hasLabel = !string.IsNullOrWhiteSpace(Label);
+
+            if (hasSymbol && hasLabel) return $"{symbol} {Label}";
+            if (hasSymbol) return symbol;
+            if (hasLabel) return Label!;
+            return "Action";
+        }
+    }
+
     public string? Variant { get; set; }
-    public string? ConfirmText { get; set; }
+
+    public string? ConfirmText
+    {
+        get => _confirmText;
+        set
+        {
+            _confirmText = value;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(DisplayContent));
+        }
+    }
+
     public string? Command { get; set; }
     public object? ExplicitArgs { get; set; }
     public string? Field { get; set; }
@@ -25,7 +113,12 @@ public class ButtonElementModel : UiElementModel
     public bool IsLoading
     {
         get => _isLoading;
-        set { _isLoading = value; OnPropertyChanged(); }
+        set
+        {
+            _isLoading = value;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(DisplayContent));
+        }
     }
 
     public bool IsEnabled
@@ -37,10 +130,23 @@ public class ButtonElementModel : UiElementModel
     public bool IsConfirming
     {
         get => _isConfirming;
-        set { _isConfirming = value; OnPropertyChanged(); }
+        set
+        {
+            _isConfirming = value;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(DisplayContent));
+        }
     }
 
-    public override void RefreshFromState(JsonElement stateRoot, string hostBaseUrl = "") { }
+    public override void RefreshFromState(JsonElement stateRoot, string hostBaseUrl = "")
+    {
+        if (!string.IsNullOrWhiteSpace(RawIconBinding))
+        {
+            ResolvedIcon = StatePathResolver.ResolveString(RawIconBinding, stateRoot);
+            OnPropertyChanged(nameof(ResolvedIcon));
+            OnPropertyChanged(nameof(DisplayContent));
+        }
+    }
 
     public override DesktopUiControlDescriptor DescribeControl() =>
         new(typeof(Button), nameof(Button), "Action", this);

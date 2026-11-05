@@ -616,4 +616,159 @@ public class DeclarativeUiEngineTests
         Assert.Equal("Unknown", desc.Category);
         Assert.Same(unknown, desc.SourceModel);
     }
+
+    [Fact]
+    public void Button_WithOnlyIcon_DisplayContentIsSemanticSymbolNotAction()
+    {
+        var node = new ButtonNode
+        {
+            Icon = "skip-prev"
+        };
+
+        var engine = new DeclarativeUiEngine();
+        var model = (ButtonElementModel)engine.BuildElement(
+            node,
+            "test.plugin",
+            JsonDocument.Parse("{}").RootElement,
+            (_, _, _) => Task.FromResult(CommandResult.Ok()));
+
+        Assert.Equal("⏮", model.DisplayContent);
+        Assert.NotEqual("Action", model.DisplayContent);
+    }
+
+    [Fact]
+    public void Button_WithDynamicStateIcon_UpdatesDisplayContentOnStateChange()
+    {
+        var node = new ButtonNode
+        {
+            Icon = "$state.playPauseIcon"
+        };
+
+        var engine = new DeclarativeUiEngine();
+        var statePlaying = JsonDocument.Parse("{\"playPauseIcon\":\"play\"}").RootElement;
+        var model = (ButtonElementModel)engine.BuildElement(
+            node,
+            "test.plugin",
+            statePlaying,
+            (_, _, _) => Task.FromResult(CommandResult.Ok()));
+
+        Assert.Equal("▶", model.DisplayContent);
+
+        var statePaused = JsonDocument.Parse("{\"playPauseIcon\":\"pause\"}").RootElement;
+        engine.RefreshElement(model, statePaused);
+
+        Assert.Equal("⏸", model.DisplayContent);
+    }
+
+    [Fact]
+    public void Button_WithIconAndLabel_CombinesSymbolAndLabel()
+    {
+        var node = new ButtonNode
+        {
+            Icon = "shield-moon",
+            Label = "进入护屏"
+        };
+
+        var engine = new DeclarativeUiEngine();
+        var model = (ButtonElementModel)engine.BuildElement(
+            node,
+            "test.plugin",
+            JsonDocument.Parse("{}").RootElement,
+            (_, _, _) => Task.FromResult(CommandResult.Ok()));
+
+        Assert.Equal("🌙 进入护屏", model.DisplayContent);
+    }
+
+    [Fact]
+    public void Image_WithEmptySourceAndIcon_HasValidImageUriFalseAndReturnsPlaceholderSymbol()
+    {
+        var node = new ImageNode
+        {
+            Source = null,
+            Icon = "music"
+        };
+
+        var engine = new DeclarativeUiEngine();
+        var model = (ImageElementModel)engine.BuildElement(
+            node,
+            "test.plugin",
+            JsonDocument.Parse("{}").RootElement,
+            (_, _, _) => Task.FromResult(CommandResult.Ok()));
+
+        Assert.False(model.HasValidImageUri);
+        Assert.Equal("🎵", model.PlaceholderSymbol);
+    }
+
+    [Theory]
+    [InlineData("play", "▶")]
+    [InlineData("pause", "⏸")]
+    [InlineData("skip-prev", "⏮")]
+    [InlineData("previous", "⏮")]
+    [InlineData("skip-next", "⏭")]
+    [InlineData("next", "⏭")]
+    [InlineData("shield-moon", "🌙")]
+    [InlineData("display", "🌙")]
+    [InlineData("moon", "🌙")]
+    [InlineData("rocket", "🚀")]
+    [InlineData("launch", "🚀")]
+    [InlineData("esports", "🎮")]
+    [InlineData("gamepad", "🎮")]
+    [InlineData("volume", "🔊")]
+    [InlineData("audio", "🔊")]
+    [InlineData("speaker", "🔊")]
+    [InlineData("music", "🎵")]
+    [InlineData("media", "🎵")]
+    [InlineData("image", "🖼️")]
+    [InlineData("photo", "🖼️")]
+    [InlineData("custom-tag", "[custom-tag]")]
+    public void SemanticIconMapper_MapsAllStandardSemanticIcons(string input, string expected)
+    {
+        Assert.Equal(expected, SemanticIconMapper.FormatSymbol(input));
+    }
+
+    [Fact]
+    public void SemanticIconMapper_StateExpression_ReturnsFallback()
+    {
+        Assert.Equal("default", SemanticIconMapper.FormatSymbol("$state.icon", "default"));
+        Assert.Equal(string.Empty, SemanticIconMapper.FormatSymbol(null));
+        Assert.Equal(string.Empty, SemanticIconMapper.FormatSymbol("   "));
+    }
+
+    [Fact]
+    public void Button_DisplayContent_HandlesLoadingConfirmingAndFallbackMatrix()
+    {
+        // 1. 无 Icon 无 Label -> "Action"
+        var btnEmpty = new ButtonElementModel();
+        Assert.Equal("Action", btnEmpty.DisplayContent);
+
+        // 2. 仅 Label -> Label
+        var btnLabel = new ButtonElementModel { Label = "Start" };
+        Assert.Equal("Start", btnLabel.DisplayContent);
+
+        // 3. IsLoading 优先
+        btnLabel.IsLoading = true;
+        Assert.Equal("Loading...", btnLabel.DisplayContent);
+
+        // 4. IsConfirming
+        btnLabel.IsLoading = false;
+        btnLabel.IsConfirming = true;
+        Assert.Equal("Confirm?", btnLabel.DisplayContent);
+
+        btnLabel.ConfirmText = "Are you sure?";
+        Assert.Equal("Are you sure?", btnLabel.DisplayContent);
+    }
+
+    [Fact]
+    public void Image_HasValidImageUri_RespondsToSourceChanges()
+    {
+        var model = new ImageElementModel { Icon = "photo" };
+        Assert.False(model.HasValidImageUri);
+        Assert.Equal("🖼️", model.PlaceholderSymbol);
+
+        model.ResolvedSource = "https://example.com/cover.png";
+        Assert.True(model.HasValidImageUri);
+
+        model.ResolvedSource = "";
+        Assert.False(model.HasValidImageUri);
+    }
 }
