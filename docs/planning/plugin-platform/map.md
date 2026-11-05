@@ -60,6 +60,6 @@ labels: [wayfinder:map]
 | 编号 | 切片名称 | 状态 | 依赖 |
 |---|---|---|---|
 | [12](tickets/12-security-whitelist-and-storage-unification.md) | [P0] 应用启动严格白名单收敛与宿主存储路径/原子写统一 | done | 03, 04, 08 |
-| [13](tickets/13-plugin-lifecycle-host-auto-restart.md) | [P1] 已加载插件覆盖更新与卸载宿主秒级自重启闭环 | ready-for-agent | 03, 09, 12 |
+| [13](tickets/13-plugin-lifecycle-host-auto-restart.md) | [P1] 已加载插件覆盖更新与卸载宿主秒级自重启闭环 | done | 03, 09, 12 |
 | [14](tickets/14-desktop-declarative-ui-engine-modularization.md) | [P2] 桌面端声明式 UI 渲染引擎模块化拆分与多态重构 | ready-for-agent | 09, 13 |
 | [15](tickets/15-adr-evolution-chain-and-spec-alignment.md) | [P3] 恢复 ADR 0001–0004 演进链并新增 ADR 0005–0006 | ready-for-agent | 09, 14 |

@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Runtime.CompilerServices;
 using EzWin.Desktop.Clients;
+using EzWin.Desktop.Hosting;
 using EzWin.Protocol;
 
 namespace EzWin.Desktop.ViewModels;
@@ -43,6 +44,7 @@ public class PluginManagementViewModel : INotifyPropertyChanged
 {
     private readonly IEzWinHostClient _client;
     private readonly IFileSystemLauncher _fsLauncher;
+    private readonly Func<CancellationToken, Task<bool>>? _waitForHostRestartAsync;
     private bool _isLoading;
     private AdminPluginItemDto? _selectedPlugin;
     private string _currentConfigJson = "{}";
@@ -74,11 +76,29 @@ public class PluginManagementViewModel : INotifyPropertyChanged
         set { _statusMessage = value; OnPropertyChanged(); }
     }
 
-    public PluginManagementViewModel(IEzWinHostClient client, IFileSystemLauncher? fsLauncher = null)
+    public PluginManagementViewModel(
+        IEzWinHostClient client,
+        IFileSystemLauncher? fsLauncher = null,
+        Func<CancellationToken, Task<bool>>? waitForHostRestartAsync = null,
+        HostProcessSupervisor? supervisor = null)
     {
         _client = client;
         _fsLauncher = fsLauncher ?? new DefaultFileSystemLauncher();
+        if (waitForHostRestartAsync != null)
+        {
+            _waitForHostRestartAsync = waitForHostRestartAsync;
+        }
+        else if (supervisor != null)
+        {
+            _waitForHostRestartAsync = async ct =>
+            {
+                await supervisor.EnsureHostRunningAsync(ct: ct);
+                return true;
+            };
+        }
     }
+
+    public Task RefreshAsync() => InitializeAsync();
 
     public async Task InitializeAsync()
     {
@@ -128,7 +148,22 @@ public class PluginManagementViewModel : INotifyPropertyChanged
             StatusMessage = res.RestartRequired
                 ? $"Plugin '{pluginId}' marked for deletion. It will be removed when EzWinCommand restarts."
                 : $"Plugin '{pluginId}' uninstalled.";
-            await InitializeAsync();
+
+            if (res.RestartRequired && _waitForHostRestartAsync != null)
+            {
+                StatusMessage = $"Plugin '{pluginId}' marked for deletion. Waiting for host to restart...";
+                try
+                {
+                    await _waitForHostRestartAsync(CancellationToken.None);
+                    StatusMessage = $"Plugin '{pluginId}' uninstalled and host restarted.";
+                }
+                catch (Exception ex)
+                {
+                    StatusMessage = $"Host restart wait failed: {ex.Message}";
+                }
+            }
+
+            await RefreshAsync();
         }
         finally
         {
@@ -148,7 +183,21 @@ public class PluginManagementViewModel : INotifyPropertyChanged
                     : $"Plugin '{res.PluginId}' imported and ready.")
                 : $"Import failed: {res.Message}";
 
-            await InitializeAsync();
+            if (res.Success && res.RestartRequired && _waitForHostRestartAsync != null)
+            {
+                StatusMessage = $"Plugin '{res.PluginId}' staged for update. Waiting for host to restart...";
+                try
+                {
+                    await _waitForHostRestartAsync(CancellationToken.None);
+                    StatusMessage = $"Plugin '{res.PluginId}' updated and host restarted.";
+                }
+                catch (Exception ex)
+                {
+                    StatusMessage = $"Host restart wait failed: {ex.Message}";
+                }
+            }
+
+            await RefreshAsync();
             return res.Success;
         }
         finally

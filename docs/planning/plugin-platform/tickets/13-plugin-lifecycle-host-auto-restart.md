@@ -1,8 +1,8 @@
 # 13 — [P1] 已加载插件覆盖更新（Staging）与卸载（Pending-Delete）宿主秒级自重启闭环
 
 - **类型：** Implementation Ticket (Code Review Remediation — P1)
-- **角色标签：** `status:ready`, `area:host-lifecycle`
-- **状态：** ready-for-agent
+- **角色标签：** `status:done`, `area:host-lifecycle`
+- **状态：** done
 - **依赖：** 03, 09, 12
 
 ## 1. 背景与问题定义
@@ -25,7 +25,23 @@
 
 ## 3. 验收标准（Acceptance Criteria）
 
-- [ ] 已加载插件导入新版 `.ezplugin` 写入 `.staging` 时，除返回 `RestartRequired = true` 外，自动触发 `IHostRestartCoordinator.ScheduleRestart`。
-- [ ] 已加载插件执行卸载写入 `.pending-delete` 时，自动触发 `IHostRestartCoordinator.ScheduleRestart`。
-- [ ] 提供 `POST /api/v3/admin/system/restart` 接口并有集成测试覆盖。
-- [ ] 桌面端 `PluginManagementViewModel` 在覆盖更新或卸载返回 `RestartRequired = true` 时能自动等待宿主恢复并刷新列表。
+- [x] 已加载插件导入新版 `.ezplugin` 写入 `.staging` 时，除返回 `RestartRequired = true` 外，自动触发 `IHostRestartCoordinator.ScheduleRestart`。
+- [x] 已加载插件执行卸载写入 `.pending-delete` 时，自动触发 `IHostRestartCoordinator.ScheduleRestart`。
+- [x] 提供 `POST /api/v3/admin/system/restart` 接口并有集成测试覆盖。
+- [x] 桌面端 `PluginManagementViewModel` 在覆盖更新或卸载返回 `RestartRequired = true` 时能自动等待宿主恢复并刷新列表。
+
+## 4. 交付物与验证证据
+
+1. **核心组件**：
+   - `src/EzWin.Host/Hosting/IHostRestartCoordinator.cs` 与 `HostRestartCoordinator.cs`：实现宿主秒级自重启协调器，支持调度状态追踪、配置化派生控制以及在 `WebApplicationFactory` 测试环境下安全抑制进程派生与停机。
+   - `src/EzWin.Host/Plugins/PluginManager.cs`：在 `ImportPluginPackageAsync`（已加载插件 Staging 更新）与 `UninstallPluginAsync`（已加载插件 Pending-Delete 卸载）返回 `RestartRequired = true` 时自动调度重启。
+   - `src/EzWin.Host/Api/ApiEndpoints.cs`：暴露 `POST /api/v3/admin/system/restart` 与 `GET /api/v3/admin/system/restart`，并兼容 `DELETE /api/v3/admin/plugins/{pluginId}`。
+   - `src/EzWin.Protocol/SystemDto.cs`：新增 `HostRestartRequest`、`HostRestartResponse` 与 `HostRestartStatusResponse` DTO。
+   - `src/EzWin.Desktop/Clients/EzWinHostClient.cs`：增加 `RestartHostAsync` 与 `GetRestartStatusAsync`。
+   - `src/EzWin.Desktop/ViewModels/PluginManagementViewModel.cs`：支持注入可选的宿主恢复等待委托（或通过 `HostProcessSupervisor`），在覆盖更新或卸载收到 `RestartRequired = true` 时自动等待宿主重启恢复并重新调用 `RefreshAsync` 刷新插件列表。
+2. **测试覆盖**：
+   - `tests/EzWin.Host.Tests/HostingTests/HostRestartCoordinatorTests.cs`：验证协调器调度状态记录、多重触发、安全拦截与停机回调。
+   - `tests/EzWin.Host.Tests/HostingTests/SystemRestartEndpointTests.cs`：验证重启 API 请求与状态查询。
+   - `tests/EzWin.Host.Tests/PluginRestartLifecycleTests.cs`：验证新插件导入不触发重启、覆盖更新 Staging 自动触发重启、已加载插件卸载自动触发重启。
+   - `tests/EzWin.Desktop.Tests/DesktopViewModelsTests.cs`：验证桌面端 ViewModel 在收到 `RestartRequired = true` 时自动执行宿主恢复等待并刷新列表。
+   - 全套测试（206 个测试用例）全部通过。

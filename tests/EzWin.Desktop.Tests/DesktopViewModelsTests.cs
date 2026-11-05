@@ -1,6 +1,7 @@
 using System.IO;
 using System.Text.Json;
 using EzWin.Desktop.Clients;
+using EzWin.Desktop.Hosting;
 using EzWin.Desktop.ViewModels;
 using EzWin.PluginAbstractions;
 using EzWin.Protocol;
@@ -21,6 +22,13 @@ public class DesktopViewModelsTests
         public bool RevokeDeviceCalled { get; set; }
         public bool SetStartupCalled { get; set; }
         public bool ConfigureFirewallCalled { get; set; }
+        public bool RestartHostCalled { get; set; }
+        public int GetAdminPluginsCallCount { get; set; }
+
+        public PluginUninstallResponse UninstallResult { get; set; } = new() { PluginId = "test.plugin-a", Success = true, RestartRequired = false };
+        public PluginImportResponse ImportResult { get; set; } = new() { PluginId = "imported.plugin", Success = true, RestartRequired = false };
+        public HostRestartResponse RestartResult { get; set; } = new() { Scheduled = true, Reason = "test" };
+        public HostRestartStatusResponse RestartStatusResult { get; set; } = new() { IsRestartScheduled = false };
 
         public ServerIdentityResponse IdentityResult { get; set; } = new()
         {
@@ -92,7 +100,11 @@ public class DesktopViewModelsTests
         public Task<CommandResult> ExecuteCommandAsync(string pluginId, string commandId, object? args = null, CancellationToken ct = default)
             => Task.FromResult(CommandResult.Ok());
 
-        public Task<AdminPluginListResponse> GetAdminPluginsAsync(CancellationToken ct = default) => Task.FromResult(AdminPluginsResult);
+        public Task<AdminPluginListResponse> GetAdminPluginsAsync(CancellationToken ct = default)
+        {
+            GetAdminPluginsCallCount++;
+            return Task.FromResult(AdminPluginsResult);
+        }
 
         public Task<PluginLifecycleResponse> EnablePluginAsync(string pluginId, CancellationToken ct = default)
         {
@@ -109,7 +121,7 @@ public class DesktopViewModelsTests
         public Task<PluginUninstallResponse> UninstallPluginAsync(string pluginId, CancellationToken ct = default)
         {
             UninstallCalled = true;
-            return Task.FromResult(new PluginUninstallResponse { PluginId = pluginId, Success = true });
+            return Task.FromResult(UninstallResult);
         }
 
         public Task<string> GetPluginConfigJsonAsync(string pluginId, CancellationToken ct = default) => Task.FromResult("{\"test\": 123}");
@@ -121,7 +133,7 @@ public class DesktopViewModelsTests
         }
 
         public Task<PluginImportResponse> ImportPluginAsync(Stream packageStream, string fileName = "plugin.ezplugin", CancellationToken ct = default)
-            => Task.FromResult(new PluginImportResponse { PluginId = "imported.plugin", Success = true });
+            => Task.FromResult(ImportResult);
 
         public Task<AdminPairingListResponse> GetPairingRequestsAsync(CancellationToken ct = default) => Task.FromResult(PairingRequestsResult);
 
@@ -168,6 +180,15 @@ public class DesktopViewModelsTests
                 }
             });
         }
+
+        public Task<HostRestartResponse> RestartHostAsync(string? reason = null, CancellationToken ct = default)
+        {
+            RestartHostCalled = true;
+            return Task.FromResult(RestartResult);
+        }
+
+        public Task<HostRestartStatusResponse> GetRestartStatusAsync(CancellationToken ct = default)
+            => Task.FromResult(RestartStatusResult);
 
         public Task StartEventStreamAsync(Func<string, string, Task> onEventReceived, CancellationToken ct = default) => Task.CompletedTask;
     }
@@ -276,4 +297,102 @@ public class DesktopViewModelsTests
         await vm.ConfigureFirewallAsync();
         Assert.True(client.ConfigureFirewallCalled);
     }
+
+    [Fact]
+    public async Task PluginManagementViewModel_WhenRestartRequiredOnImport_WaitsForRestartAndRefreshes()
+    {
+        var client = new FakeEzWinHostClient();
+        client.ImportResult = new PluginImportResponse
+        {
+            PluginId = "test.plugin-b",
+            Success = true,
+            RestartRequired = true,
+            Message = "Plugin update staged. Host restart is required to apply."
+        };
+
+        var waitCalled = false;
+        var vm = new PluginManagementViewModel(
+            client,
+            waitForHostRestartAsync: ct =>
+            {
+                waitCalled = true;
+                return Task.FromResult(true);
+            });
+
+        using var ms = new MemoryStream(new byte[] { 1, 2, 3 });
+        var success = await vm.ImportPluginAsync(ms, "test.plugin-b.ezplugin");
+
+        Assert.True(success);
+        Assert.True(waitCalled);
+        Assert.True(client.GetAdminPluginsCallCount >= 1);
+        Assert.Contains("updated and host restarted", vm.StatusMessage);
+    }
+
+    [Fact]
+    public async Task PluginManagementViewModel_WhenRestartRequiredOnUninstall_WaitsForRestartAndRefreshes()
+    {
+        var client = new FakeEzWinHostClient();
+        client.UninstallResult = new PluginUninstallResponse
+        {
+            PluginId = "test.plugin-a",
+            Success = true,
+            RestartRequired = true,
+            Message = "Plugin marked for uninstall. Host restart is required to physically remove files."
+        };
+
+        var waitCalled = false;
+        var vm = new PluginManagementViewModel(
+            client,
+            waitForHostRestartAsync: ct =>
+            {
+                waitCalled = true;
+                return Task.FromResult(true);
+            });
+
+        await vm.UninstallPluginAsync("test.plugin-a");
+
+        Assert.True(waitCalled);
+        Assert.True(client.GetAdminPluginsCallCount >= 1);
+        Assert.Contains("uninstalled and host restarted", vm.StatusMessage);
+    }
+
+    [Fact]
+    public async Task PluginManagementViewModel_WhenSupervisorProvided_WaitsForHostRunningOnRestartRequired()
+    {
+        var client = new FakeEzWinHostClient();
+        client.UninstallResult = new PluginUninstallResponse
+        {
+            PluginId = "test.plugin-a",
+            Success = true,
+            RestartRequired = true
+        };
+
+        var probeCalled = false;
+        var mockProbe = new MockProbe(() => probeCalled = true);
+        var supervisor = new HostProcessSupervisor(probe: mockProbe);
+
+        var vm = new PluginManagementViewModel(client, supervisor: supervisor);
+
+        await vm.UninstallPluginAsync("test.plugin-a");
+
+        Assert.True(probeCalled);
+        Assert.True(client.GetAdminPluginsCallCount >= 1);
+    }
+
+    private class MockProbe : IHostProbe
+    {
+        private readonly Action _onProbe;
+
+        public MockProbe(Action onProbe)
+        {
+            _onProbe = onProbe;
+        }
+
+        public Task<bool> IsHostOnlineAsync(string baseAddress, CancellationToken ct = default)
+        {
+            _onProbe();
+            return Task.FromResult(true);
+        }
+    }
 }
+

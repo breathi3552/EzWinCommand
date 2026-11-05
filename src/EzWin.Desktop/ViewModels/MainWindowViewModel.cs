@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Runtime.CompilerServices;
 using EzWin.Desktop.Clients;
+using EzWin.Desktop.Hosting;
 
 namespace EzWin.Desktop.ViewModels;
 
@@ -27,10 +28,10 @@ public class MainWindowViewModel : INotifyPropertyChanged
         set { _currentPage = value; OnPropertyChanged(); }
     }
 
-    public MainWindowViewModel(IEzWinHostClient client)
+    public MainWindowViewModel(IEzWinHostClient client, HostProcessSupervisor? supervisor = null)
     {
         Dashboard = new ControlDashboardViewModel(client);
-        Plugins = new PluginManagementViewModel(client);
+        Plugins = new PluginManagementViewModel(client, supervisor: supervisor);
         Pairing = new DevicePairingViewModel(client);
         Settings = new SystemSettingsViewModel(client);
     }

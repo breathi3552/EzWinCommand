@@ -4,6 +4,7 @@ using System.Reflection;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using EzWin.Host.Execution;
+using EzWin.Host.Hosting;
 using EzWin.Host.Resources;
 using EzWin.Host.State;
 using EzWin.Host.Storage;
@@ -26,6 +27,7 @@ public class PluginManager : IHostedService
     private readonly IResourceStore _resourceStore;
     private readonly ILoggerFactory _loggerFactory;
     private readonly ILogger<PluginManager> _logger;
+    private readonly IHostRestartCoordinator? _restartCoordinator;
 
     private readonly ConcurrentDictionary<string, PluginInstance> _plugins = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, string> _configs = new(StringComparer.OrdinalIgnoreCase);
@@ -39,7 +41,8 @@ public class PluginManager : IHostedService
         IStateHub stateHub,
         IResourceStore resourceStore,
         ILoggerFactory loggerFactory,
-        ILogger<PluginManager> logger)
+        ILogger<PluginManager> logger,
+        IHostRestartCoordinator? restartCoordinator = null)
     {
         _options = options.Value;
         _serviceProvider = serviceProvider;
@@ -47,6 +50,7 @@ public class PluginManager : IHostedService
         _resourceStore = resourceStore;
         _loggerFactory = loggerFactory;
         _logger = logger;
+        _restartCoordinator = restartCoordinator;
     }
 
     public string GetDataDirectory() => HostStoragePaths.ResolveDataDirectory(_options);
@@ -479,6 +483,8 @@ public class PluginManager : IHostedService
             instance.IsPendingDelete = true;
         }
 
+        _restartCoordinator?.ScheduleRestart($"Plugin '{pluginId}' marked for uninstall");
+
         return Task.FromResult(new PluginUninstallResponse
         {
             PluginId = pluginId,
@@ -703,6 +709,8 @@ public class PluginManager : IHostedService
                 {
                     existingInstance.HasStagingUpdate = true;
                 }
+
+                _restartCoordinator?.ScheduleRestart($"Plugin '{manifest.Id}' staged for update");
 
                 return new PluginImportResponse
                 {

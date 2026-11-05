@@ -259,6 +259,16 @@ public static class ApiEndpoints
             return Results.Ok(result);
         });
 
+        adminGroup.MapDelete("/plugins/{pluginId}", async (string pluginId, PluginManager pluginManager) =>
+        {
+            var result = await pluginManager.UninstallPluginAsync(pluginId);
+            if (!result.Success && result.Message?.Contains("not found", StringComparison.OrdinalIgnoreCase) == true)
+            {
+                return Results.NotFound(result);
+            }
+            return Results.Ok(result);
+        });
+
         adminGroup.MapGet("/plugins/{pluginId}/config", (string pluginId, PluginManager pluginManager) =>
         {
             var plugin = pluginManager.GetPlugin(pluginId);
@@ -347,6 +357,44 @@ public static class ApiEndpoints
         {
             var result = await firewallService.ConfigureRulesAsync(req ?? new FirewallConfigureRequest(), ct);
             return Results.Ok(result);
+        });
+
+        systemGroup.MapPost("/restart", async (HttpRequest request, IHostRestartCoordinator coordinator) =>
+        {
+            HostRestartRequest? req = null;
+            if (request.ContentLength > 0 && request.HasJsonContentType())
+            {
+                try
+                {
+                    req = await request.ReadFromJsonAsync<HostRestartRequest>();
+                }
+                catch
+                {
+                    // Ignore malformed JSON and proceed with default reason
+                }
+            }
+
+            var reason = !string.IsNullOrWhiteSpace(req?.Reason) ? req.Reason : "Manual restart via admin API";
+            var delay = req?.DelayMs.HasValue == true ? TimeSpan.FromMilliseconds(req.DelayMs.Value) : (TimeSpan?)null;
+
+            coordinator.ScheduleRestart(reason, delay);
+
+            return Results.Ok(new HostRestartResponse
+            {
+                Scheduled = coordinator.IsRestartScheduled,
+                Reason = reason,
+                RestartCount = coordinator.RestartCount
+            });
+        });
+
+        systemGroup.MapGet("/restart", (IHostRestartCoordinator coordinator) =>
+        {
+            return Results.Ok(new HostRestartStatusResponse
+            {
+                IsRestartScheduled = coordinator.IsRestartScheduled,
+                LastRestartReason = coordinator.LastRestartReason,
+                RestartCount = coordinator.RestartCount
+            });
         });
 
         return endpoints;

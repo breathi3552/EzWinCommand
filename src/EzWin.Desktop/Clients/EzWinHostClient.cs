@@ -34,6 +34,8 @@ public interface IEzWinHostClient
     Task<StartupStatusDto> SetStartupStatusAsync(bool enabled, CancellationToken ct = default);
     Task<FirewallStatusDto> GetFirewallStatusAsync(int? port = null, CancellationToken ct = default);
     Task<FirewallConfigureResponse> ConfigureFirewallAsync(FirewallConfigureRequest request, CancellationToken ct = default);
+    Task<HostRestartResponse> RestartHostAsync(string? reason = null, CancellationToken ct = default);
+    Task<HostRestartStatusResponse> GetRestartStatusAsync(CancellationToken ct = default);
 
     Task StartEventStreamAsync(Func<string, string, Task> onEventReceived, CancellationToken ct = default);
 }
@@ -236,6 +238,23 @@ public class EzWinHostClient : IEzWinHostClient, IDisposable
         response.EnsureSuccessStatusCode();
         var result = await response.Content.ReadFromJsonAsync<FirewallConfigureResponse>(cancellationToken: ct);
         return result ?? new FirewallConfigureResponse();
+    }
+
+    public async Task<HostRestartResponse> RestartHostAsync(string? reason = null, CancellationToken ct = default)
+    {
+        var content = JsonContent.Create(new HostRestartRequest { Reason = reason });
+        var response = await _http.PostAsync("api/v3/admin/system/restart", content, ct);
+        response.EnsureSuccessStatusCode();
+        var result = await response.Content.ReadFromJsonAsync<HostRestartResponse>(cancellationToken: ct);
+        return result ?? new HostRestartResponse { Scheduled = true, Reason = reason ?? string.Empty };
+    }
+
+    public async Task<HostRestartStatusResponse> GetRestartStatusAsync(CancellationToken ct = default)
+    {
+        var response = await _http.GetAsync("api/v3/admin/system/restart", ct);
+        response.EnsureSuccessStatusCode();
+        var result = await response.Content.ReadFromJsonAsync<HostRestartStatusResponse>(cancellationToken: ct);
+        return result ?? new HostRestartStatusResponse();
     }
 
     public async Task StartEventStreamAsync(Func<string, string, Task> onEventReceived, CancellationToken ct = default)

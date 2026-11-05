@@ -24,6 +24,7 @@ builder.Services.AddSingleton<IPairingManager, PairingManager>();
 builder.Services.AddSingleton<IMdnsAdvertiser, MdnsAdvertiser>();
 builder.Services.AddHostedService(sp => (MdnsAdvertiser)sp.GetRequiredService<IMdnsAdvertiser>());
 
+builder.Services.AddSingleton<IHostRestartCoordinator, HostRestartCoordinator>();
 builder.Services.AddSingleton<PluginManager>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<PluginManager>());
 builder.Services.AddSingleton<ICommandDispatcher, CommandDispatcher>();

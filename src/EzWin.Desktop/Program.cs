@@ -19,10 +19,10 @@ public static class Program
     [STAThread]
     public static void Main(string[] args)
     {
+        var supervisor = new HostProcessSupervisor();
         try
         {
             // 1. Ensure background host is running (silent auto-launch if needed)
-            var supervisor = new HostProcessSupervisor();
             supervisor.EnsureHostRunningAsync().GetAwaiter().GetResult();
         }
         catch (Exception ex)
@@ -33,7 +33,7 @@ public static class Program
         // 2. Initialize WPF application and client
         var app = new Application { ShutdownMode = ShutdownMode.OnMainWindowClose };
         var client = new EzWinHostClient();
-        var mainVm = new MainWindowViewModel(client);
+        var mainVm = new MainWindowViewModel(client, supervisor);
         var mainWindow = new MainWindow(mainVm);
 
         app.Run(mainWindow);

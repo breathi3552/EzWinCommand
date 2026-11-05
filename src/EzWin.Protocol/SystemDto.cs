@@ -64,3 +64,37 @@ public class FirewallConfigureResponse
     [JsonPropertyName("allSucceeded")]
     public bool AllSucceeded { get; set; }
 }
+
+public class HostRestartRequest
+{
+    [JsonPropertyName("reason")]
+    public string? Reason { get; set; }
+
+    [JsonPropertyName("delayMs")]
+    public int? DelayMs { get; set; }
+}
+
+public class HostRestartResponse
+{
+    [JsonPropertyName("scheduled")]
+    public bool Scheduled { get; set; }
+
+    [JsonPropertyName("reason")]
+    public string Reason { get; set; } = string.Empty;
+
+    [JsonPropertyName("restartCount")]
+    public int RestartCount { get; set; }
+}
+
+public class HostRestartStatusResponse
+{
+    [JsonPropertyName("isRestartScheduled")]
+    public bool IsRestartScheduled { get; set; }
+
+    [JsonPropertyName("lastRestartReason")]
+    public string? LastRestartReason { get; set; }
+
+    [JsonPropertyName("restartCount")]
+    public int RestartCount { get; set; }
+}
+
