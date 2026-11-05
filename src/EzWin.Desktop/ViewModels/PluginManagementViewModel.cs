@@ -3,6 +3,8 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Runtime.CompilerServices;
+using System.Text.Encodings.Web;
+using System.Text.Json;
 using EzWin.Desktop.Clients;
 using EzWin.Desktop.Hosting;
 using EzWin.Protocol;
@@ -218,8 +220,97 @@ public class PluginManagementViewModel : INotifyPropertyChanged
         }
     }
 
-    public async Task SavePluginConfigAsync(string pluginId, string configJson)
+    private static readonly JsonSerializerOptions IndentedJsonOptions = new()
     {
+        WriteIndented = true,
+        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+    };
+
+    public void ApplyDefaultConfigTemplate()
+    {
+        var pluginId = SelectedPlugin?.Id;
+        CurrentConfigJson = pluginId switch
+        {
+            "ezwin.application-launcher" => JsonSerializer.Serialize(new
+            {
+                entries = new object[]
+                {
+                    new
+                    {
+                        id = "notepad",
+                        name = "Windows 记事本",
+                        executablePath = Path.Combine(Environment.SystemDirectory, "notepad.exe"),
+                        processName = "notepad"
+                    },
+                    new
+                    {
+                        id = "calc",
+                        name = "Windows 计算器",
+                        executablePath = Path.Combine(Environment.SystemDirectory, "calc.exe"),
+                        processName = "CalculatorApp"
+                    },
+                    new
+                    {
+                        id = "steam",
+                        name = "Steam 客户端",
+                        executablePath = @"C:\Program Files (x86)\Steam\steam.exe",
+                        uri = "steam://open/main",
+                        processName = "steam"
+                    }
+                }
+            }, IndentedJsonOptions),
+
+            "ezwin.esports-mode" => JsonSerializer.Serialize(new
+            {
+                targetVolume = 50,
+                enableOledProtection = true,
+                steamEntryId = "steam",
+                audioOutputEndpointId = "",
+                yyRoomId = "123456",
+                gameAppId = "730",
+                gameLaunchArgs = "-perfectworld",
+                gameProcessName = "cs2",
+                yyProcessName = "YY",
+                enterAudioDevice = "",
+                exitAudioDevice = ""
+            }, IndentedJsonOptions),
+
+            "ezwin.oled-screen-saver" => JsonSerializer.Serialize(new
+            {
+                idleTimeoutMinutes = 10,
+                intervalMinutes = 60,
+                durationSeconds = 60
+            }, IndentedJsonOptions),
+
+            "ezwin.audio-device" => JsonSerializer.Serialize(new
+            {
+                preferredOutputDevice = "",
+                preferredInputDevice = ""
+            }, IndentedJsonOptions),
+
+            "ezwin.media-playback" => JsonSerializer.Serialize(new
+            {
+                enableCoverCache = true
+            }, IndentedJsonOptions),
+
+            _ => "{\n}"
+        };
+
+        StatusMessage = "Default configuration template applied. Click Save to persist.";
+    }
+
+    public async Task<bool> SavePluginConfigAsync(string pluginId, string configJson)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(configJson);
+        }
+        catch (JsonException ex)
+        {
+            StatusMessage = $"Invalid JSON format: {ex.Message}";
+            return false;
+        }
+
         IsLoading = true;
         try
         {
@@ -229,6 +320,12 @@ public class PluginManagementViewModel : INotifyPropertyChanged
             {
                 CurrentConfigJson = configJson;
             }
+            return success;
+        }
+        catch (Exception ex)
+        {
+            StatusMessage = $"Failed to save configuration: {ex.Message}";
+            return false;
         }
         finally
         {

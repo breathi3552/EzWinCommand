@@ -216,4 +216,72 @@ public class ApplicationLauncherPluginCommandTests
         Assert.False(result.Success);
         Assert.Equal("INVALID_ARGUMENTS", result.ErrorCode);
     }
+
+    [Fact]
+    public async Task Initialize_WithEmptyConfigJson_PopulatesDefaultSafeWhitelist_NotepadCalcSteam()
+    {
+        var plugin = await CreateInitializedPluginAsync("{}");
+
+        var lastState = _hostContext.PublishedStates.LastOrDefault();
+        Assert.NotNull(lastState);
+        var json = JsonSerializer.Serialize(lastState);
+        using var doc = JsonDocument.Parse(json);
+        var root = doc.RootElement;
+
+        Assert.Equal("notepad", root.GetProperty("selectedEntryId").GetString());
+
+        var entries = root.GetProperty("entries");
+        Assert.Equal(3, entries.GetArrayLength());
+
+        var notepad = entries[0];
+        Assert.Equal("notepad", notepad.GetProperty("id").GetString());
+        Assert.Equal("Windows 记事本", notepad.GetProperty("name").GetString());
+        Assert.Equal("notepad", notepad.GetProperty("value").GetString());
+        Assert.Equal("Windows 记事本", notepad.GetProperty("label").GetString());
+        Assert.Equal("notepad", notepad.GetProperty("processName").GetString());
+
+        var calc = entries[1];
+        Assert.Equal("calc", calc.GetProperty("id").GetString());
+        Assert.Equal("Windows 计算器", calc.GetProperty("name").GetString());
+        Assert.Equal("calc", calc.GetProperty("value").GetString());
+        Assert.Equal("Windows 计算器", calc.GetProperty("label").GetString());
+        Assert.Equal("CalculatorApp", calc.GetProperty("processName").GetString());
+
+        var steam = entries[2];
+        Assert.Equal("steam", steam.GetProperty("id").GetString());
+        Assert.Equal("Steam 客户端", steam.GetProperty("name").GetString());
+        Assert.Equal("steam", steam.GetProperty("value").GetString());
+        Assert.Equal("Steam 客户端", steam.GetProperty("label").GetString());
+        Assert.Equal("steam", steam.GetProperty("processName").GetString());
+
+        // Test launching all 3 defaults
+        var notepadRes = await plugin.ExecuteAsync("launch_app", """{"entryId":"notepad"}""", CancellationToken.None);
+        Assert.True(notepadRes.Success);
+
+        var calcRes = await plugin.ExecuteAsync("launch_app", """{"entryId":"calc"}""", CancellationToken.None);
+        Assert.True(calcRes.Success);
+
+        var steamRes = await plugin.ExecuteAsync("launch_app", """{"entryId":"steam"}""", CancellationToken.None);
+        Assert.True(steamRes.Success);
+    }
+
+    [Fact]
+    public async Task Initialize_WithExplicitEmptyEntries_RespectsUserConfig_AndRejectsLaunches()
+    {
+        var plugin = await CreateInitializedPluginAsync("""{"entries": []}""");
+
+        var lastState = _hostContext.PublishedStates.LastOrDefault();
+        Assert.NotNull(lastState);
+        var json = JsonSerializer.Serialize(lastState);
+        using var doc = JsonDocument.Parse(json);
+        var root = doc.RootElement;
+
+        Assert.True(root.GetProperty("selectedEntryId").ValueKind == JsonValueKind.Null ||
+                    string.IsNullOrEmpty(root.GetProperty("selectedEntryId").GetString()));
+        Assert.Equal(0, root.GetProperty("entries").GetArrayLength());
+
+        var result = await plugin.ExecuteAsync("launch_app", """{"entryId":"notepad"}""", CancellationToken.None);
+        Assert.False(result.Success);
+        Assert.Equal("ENTRY_NOT_FOUND", result.ErrorCode);
+    }
 }

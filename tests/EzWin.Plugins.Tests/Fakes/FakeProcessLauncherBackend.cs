@@ -15,7 +15,9 @@ public class FakeProcessLauncherBackend : IProcessLauncherBackend
     {
         @"C:\Program Files (x86)\Steam\steam.exe",
         @"C:\Program Files\YY\YY.exe",
-        @"C:\Windows\notepad.exe"
+        @"C:\Windows\notepad.exe",
+        Path.Combine(Environment.SystemDirectory, "notepad.exe"),
+        Path.Combine(Environment.SystemDirectory, "calc.exe")
     };
 
     public HashSet<string> RunningProcesses { get; } = new(StringComparer.OrdinalIgnoreCase);

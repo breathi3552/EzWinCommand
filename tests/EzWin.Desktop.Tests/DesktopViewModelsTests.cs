@@ -1236,6 +1236,68 @@ public class DesktopViewModelsTests
         Assert.True(client.StartEventStreamCallCount >= 2);
     }
 
+    [Fact]
+    public void PluginManagementViewModel_ApplyDefaultConfigTemplate_GeneratesValidIndentedJson_ForLauncherAndEsports()
+    {
+        var client = new FakeEzWinHostClient();
+        var vm = new PluginManagementViewModel(client);
+
+        // 1. Application launcher
+        vm.SelectedPlugin = new AdminPluginItemDto { Id = "ezwin.application-launcher", Name = "App Launcher" };
+        vm.ApplyDefaultConfigTemplate();
+
+        Assert.Equal("Default configuration template applied. Click Save to persist.", vm.StatusMessage);
+        Assert.NotNull(vm.CurrentConfigJson);
+        using (var doc = JsonDocument.Parse(vm.CurrentConfigJson))
+        {
+            var root = doc.RootElement;
+            Assert.True(root.TryGetProperty("entries", out var entries));
+            Assert.Equal(3, entries.GetArrayLength());
+            Assert.Equal("notepad", entries[0].GetProperty("id").GetString());
+            Assert.Equal("calc", entries[1].GetProperty("id").GetString());
+            Assert.Equal("steam", entries[2].GetProperty("id").GetString());
+        }
+
+        // 2. Esports mode
+        vm.SelectedPlugin = new AdminPluginItemDto { Id = "ezwin.esports-mode", Name = "Esports Mode" };
+        vm.ApplyDefaultConfigTemplate();
+
+        Assert.Equal("Default configuration template applied. Click Save to persist.", vm.StatusMessage);
+        Assert.NotNull(vm.CurrentConfigJson);
+        using (var doc = JsonDocument.Parse(vm.CurrentConfigJson))
+        {
+            var root = doc.RootElement;
+            Assert.Equal(50, root.GetProperty("targetVolume").GetInt32());
+            Assert.True(root.GetProperty("enableOledProtection").GetBoolean());
+            Assert.Equal("steam", root.GetProperty("steamEntryId").GetString());
+            Assert.True(root.TryGetProperty("audioOutputEndpointId", out _));
+        }
+
+        // 3. Other plugin generates valid fallback template
+        vm.SelectedPlugin = new AdminPluginItemDto { Id = "test.custom-plugin", Name = "Custom" };
+        vm.ApplyDefaultConfigTemplate();
+
+        Assert.Equal("Default configuration template applied. Click Save to persist.", vm.StatusMessage);
+        using (var doc = JsonDocument.Parse(vm.CurrentConfigJson))
+        {
+            Assert.Equal(JsonValueKind.Object, doc.RootElement.ValueKind);
+        }
+    }
+
+    [Fact]
+    public async Task PluginManagementViewModel_SavePluginConfigAsync_InvalidJson_BlockedAndShowsStatusMessage()
+    {
+        var client = new FakeEzWinHostClient();
+        var vm = new PluginManagementViewModel(client);
+
+        var result = await vm.SavePluginConfigAsync("ezwin.application-launcher", "{ invalid json");
+
+        Assert.False(result);
+        Assert.False(client.UpdateConfigCalled);
+        Assert.NotNull(vm.StatusMessage);
+        Assert.Contains("Invalid JSON", vm.StatusMessage);
+    }
+
     private class FailingEzWinHostClient : FakeEzWinHostClient
     {
         private readonly Exception _exception;

@@ -10,13 +10,30 @@ namespace EzWin.Plugin.ApplicationLauncher;
 public class AppLauncherConfig
 {
     [JsonPropertyName("entries")]
-    public List<AppEntryConfig> Entries { get; set; } = new()
+    public List<AppEntryConfig> Entries { get; set; } = CreateDefaultEntries();
+
+    public static List<AppEntryConfig> CreateDefaultEntries() => new()
     {
         new()
         {
+            Id = "notepad",
+            Name = "Windows 记事本",
+            ExecutablePath = Path.Combine(Environment.SystemDirectory, "notepad.exe"),
+            ProcessName = "notepad"
+        },
+        new()
+        {
+            Id = "calc",
+            Name = "Windows 计算器",
+            ExecutablePath = Path.Combine(Environment.SystemDirectory, "calc.exe"),
+            ProcessName = "CalculatorApp"
+        },
+        new()
+        {
             Id = "steam",
-            Name = "Steam",
+            Name = "Steam 客户端",
             ExecutablePath = @"C:\Program Files (x86)\Steam\steam.exe",
+            Uri = "steam://open/main",
             ProcessName = "steam"
         }
     };
@@ -31,7 +48,10 @@ public class AppEntryConfig
     public string Name { get; set; } = string.Empty;
 
     [JsonPropertyName("executablePath")]
-    public string ExecutablePath { get; set; } = string.Empty;
+    public string? ExecutablePath { get; set; }
+
+    [JsonPropertyName("uri")]
+    public string? Uri { get; set; }
 
     [JsonPropertyName("arguments")]
     public string? Arguments { get; set; }
@@ -44,6 +64,9 @@ public class AppLauncherPluginState
 {
     [JsonPropertyName("entries")]
     public List<AppEntryStatusDto> Entries { get; set; } = new();
+
+    [JsonPropertyName("selectedEntryId")]
+    public string? SelectedEntryId { get; set; }
 
     [JsonPropertyName("lastAction")]
     public string? LastAction { get; set; }
@@ -59,6 +82,12 @@ public class AppEntryStatusDto
 
     [JsonPropertyName("name")]
     public string Name { get; set; } = string.Empty;
+
+    [JsonPropertyName("value")]
+    public string Value => Id;
+
+    [JsonPropertyName("label")]
+    public string Label => Name;
 
     [JsonPropertyName("processName")]
     public string? ProcessName { get; set; }
@@ -98,10 +127,7 @@ public class ApplicationLauncherPlugin : IPlugin
 
         var entriesToRender = _config.Entries.Count > 0
             ? _config.Entries
-            : new List<AppEntryConfig>
-            {
-                new() { Id = "steam", Name = "Steam", ProcessName = "steam" }
-            };
+            : AppLauncherConfig.CreateDefaultEntries();
 
         foreach (var entry in entriesToRender)
         {
@@ -134,6 +160,36 @@ public class ApplicationLauncherPlugin : IPlugin
             });
         }
 
+        var shortcutRow = new RowNode
+        {
+            Gap = "8px",
+            Align = "center",
+            Children = new List<UiNode>
+            {
+                new SelectNode
+                {
+                    Field = "entryId",
+                    Label = "快捷启动",
+                    Value = "$state.selectedEntryId",
+                    OptionsBinding = "$state.entries"
+                },
+                new ButtonNode
+                {
+                    Label = "启动选中应用",
+                    Variant = "primary",
+                    Command = "launch_app"
+                }
+            }
+        };
+
+        var section = new SectionNode
+        {
+            Title = "已配置应用列表",
+            Collapsible = true,
+            Collapsed = true,
+            Children = actionRows
+        };
+
         return new PluginDescriptor
         {
             ConfigSchema = """
@@ -148,10 +204,11 @@ public class ApplicationLauncherPlugin : IPlugin
                                 "id": { "type": "string" },
                                 "name": { "type": "string" },
                                 "executablePath": { "type": "string" },
+                                "uri": { "type": "string" },
                                 "arguments": { "type": "string" },
                                 "processName": { "type": "string" }
                             },
-                            "required": ["id", "name", "executablePath"]
+                            "required": ["id", "name"]
                         }
                     }
                 }
@@ -214,7 +271,11 @@ public class ApplicationLauncherPlugin : IPlugin
             {
                 Root = new ColumnNode
                 {
-                    Children = actionRows
+                    Children = new List<UiNode>
+                    {
+                        shortcutRow,
+                        section
+                    }
                 }
             }
         };
@@ -223,44 +284,48 @@ public class ApplicationLauncherPlugin : IPlugin
     public Task InitializeAsync(IPluginHostContext hostContext, CancellationToken cancellationToken)
     {
         _hostContext = hostContext;
-
-        var configJson = hostContext.GetConfigJson();
-        if (!string.IsNullOrWhiteSpace(configJson))
-        {
-            try
-            {
-                var parsed = JsonSerializer.Deserialize<AppLauncherConfig>(configJson);
-                if (parsed != null) _config = parsed;
-            }
-            catch
-            {
-                // Ignore invalid initial config
-            }
-        }
-
-        RefreshState();
+        ApplyConfigJson(hostContext.GetConfigJson());
         return Task.CompletedTask;
     }
 
     public Task OnConfigChangedAsync(string configJson, CancellationToken cancellationToken)
     {
-        if (!string.IsNullOrWhiteSpace(configJson))
+        ApplyConfigJson(configJson);
+        return Task.CompletedTask;
+    }
+
+    private void ApplyConfigJson(string? configJson)
+    {
+        if (string.IsNullOrWhiteSpace(configJson))
         {
-            try
+            _config = new AppLauncherConfig { Entries = AppLauncherConfig.CreateDefaultEntries() };
+            RefreshState();
+            return;
+        }
+
+        try
+        {
+            using var doc = JsonDocument.Parse(configJson);
+            var root = doc.RootElement;
+            if (root.ValueKind == JsonValueKind.Object && !root.TryGetProperty("entries", out _))
             {
-                var parsed = JsonSerializer.Deserialize<AppLauncherConfig>(configJson);
-                if (parsed != null)
-                {
-                    _config = parsed;
-                    RefreshState();
-                }
+                _config = new AppLauncherConfig { Entries = AppLauncherConfig.CreateDefaultEntries() };
+                RefreshState();
+                return;
             }
-            catch
+
+            var parsed = JsonSerializer.Deserialize<AppLauncherConfig>(configJson);
+            if (parsed != null)
             {
-                // Ignore invalid config
+                _config = parsed;
+                _config.Entries ??= new List<AppEntryConfig>();
+                RefreshState();
             }
         }
-        return Task.CompletedTask;
+        catch
+        {
+            // Ignore invalid config
+        }
     }
 
     public async Task<CommandResult> ExecuteAsync(string commandId, string? argsJson, CancellationToken cancellationToken)
@@ -336,7 +401,24 @@ public class ApplicationLauncherPlugin : IPlugin
         var targetArguments = arguments ?? matchedEntry.Arguments;
         var targetWaitProcess = waitForProcessName ?? matchedEntry.ProcessName;
 
-        var launchResult = _backend.LaunchExecutable(targetExecutable, targetArguments);
+        ProcessLaunchResult launchResult;
+        if (!string.IsNullOrWhiteSpace(targetExecutable))
+        {
+            launchResult = _backend.LaunchExecutable(targetExecutable, targetArguments);
+            if (!launchResult.Success && !string.IsNullOrWhiteSpace(matchedEntry.Uri))
+            {
+                launchResult = _backend.OpenUri(matchedEntry.Uri);
+            }
+        }
+        else if (!string.IsNullOrWhiteSpace(matchedEntry.Uri))
+        {
+            launchResult = _backend.OpenUri(matchedEntry.Uri);
+        }
+        else
+        {
+            return CommandResult.Fail("Neither executablePath nor uri configured for entry.", "INVALID_ENTRY");
+        }
+
         if (!launchResult.Success)
         {
             _state.LastResult = launchResult.Error;
@@ -494,6 +576,12 @@ public class ApplicationLauncherPlugin : IPlugin
             ProcessName = e.ProcessName,
             IsRunning = !string.IsNullOrWhiteSpace(e.ProcessName) && _backend.IsProcessRunning(e.ProcessName)
         }).ToList();
+
+        if (string.IsNullOrWhiteSpace(_state.SelectedEntryId) ||
+            !_config.Entries.Any(e => string.Equals(e.Id, _state.SelectedEntryId, StringComparison.OrdinalIgnoreCase)))
+        {
+            _state.SelectedEntryId = _config.Entries.FirstOrDefault()?.Id;
+        }
 
         _hostContext?.PublishState(_state);
     }

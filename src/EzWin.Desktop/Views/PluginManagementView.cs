@@ -105,10 +105,24 @@ public class PluginManagementView : UserControl
         };
         configPanel.Children.Add(_configBox);
 
+        var configButtons = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Margin = new Thickness(0, 0, 0, 0)
+        };
+
+        var btnLoadDefault = new Button
+        {
+            Content = "Load Default Template",
+            Margin = new Thickness(0, 0, 8, 0),
+            Padding = new Thickness(12, 4, 12, 4)
+        };
+        btnLoadDefault.Click += (_, _) => _vm.ApplyDefaultConfigTemplate();
+        configButtons.Children.Add(btnLoadDefault);
+
         var btnSaveConfig = new Button
         {
             Content = "Save Configuration",
-            HorizontalAlignment = HorizontalAlignment.Left,
             Padding = new Thickness(12, 4, 12, 4)
         };
         btnSaveConfig.Click += async (_, _) =>
@@ -118,7 +132,9 @@ public class PluginManagementView : UserControl
                 await _vm.SavePluginConfigAsync(_vm.SelectedPlugin.Id, _configBox.Text);
             }
         };
-        configPanel.Children.Add(btnSaveConfig);
+        configButtons.Children.Add(btnSaveConfig);
+
+        configPanel.Children.Add(configButtons);
 
         Grid.SetColumn(configPanel, 1);
         centerGrid.Children.Add(configPanel);
