@@ -108,6 +108,7 @@ public class ProgressElementModel : UiElementModel
     private object? _rawVal;
     private double _resolvedValue;
     private double _max = 100.0;
+    private object? _rawMax;
     private string? _rawLabel;
     private string? _resolvedLabel;
 
@@ -117,6 +118,20 @@ public class ProgressElementModel : UiElementModel
     {
         get => _rawVal;
         set { _rawVal = value; OnPropertyChanged(); }
+    }
+
+    public object? RawMax
+    {
+        get => _rawMax;
+        set
+        {
+            _rawMax = value;
+            OnPropertyChanged();
+            if (value != null && double.TryParse(value.ToString(), out var parsed) && parsed > 0)
+            {
+                Max = parsed;
+            }
+        }
     }
 
     public double ResolvedValue
@@ -187,6 +202,19 @@ public class ProgressElementModel : UiElementModel
         else if (RawValue != null && double.TryParse(RawValue.ToString(), out var parsed))
         {
             ResolvedValue = parsed;
+        }
+
+        if (RawMax is string sm && sm.StartsWith("$state"))
+        {
+            var val = StatePathResolver.ResolveValue(sm, stateRoot);
+            if (val != null && double.TryParse(val.ToString(), out var parsed) && parsed > 0)
+            {
+                Max = parsed;
+            }
+        }
+        else if (RawMax != null && double.TryParse(RawMax.ToString(), out var parsed) && parsed > 0)
+        {
+            Max = parsed;
         }
 
         if (!string.IsNullOrEmpty(RawLabel))

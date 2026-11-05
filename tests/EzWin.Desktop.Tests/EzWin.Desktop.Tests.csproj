@@ -34,6 +34,12 @@
     <ProjectReference Include="..\..\src\EzWin.Host\EzWin.Host.csproj" />
     <ProjectReference Include="..\..\src\EzWin.PluginAbstractions\EzWin.PluginAbstractions.csproj" />
     <ProjectReference Include="..\..\src\EzWin.Protocol\EzWin.Protocol.csproj" />
+    <ProjectReference Include="..\..\plugins\EzWin.Plugin.OledScreenSaver\EzWin.Plugin.OledScreenSaver.csproj" />
     <ProjectReference Include="..\TestPlugins\TestPluginA\TestPluginA.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="..\EzWin.Plugins.Tests\Fakes\FakeOledScreenSaverBackend.cs" Link="Fakes\FakeOledScreenSaverBackend.cs" />
+    <Compile Include="..\EzWin.Plugins.Tests\Fakes\TestPluginHostContext.cs" Link="Fakes\TestPluginHostContext.cs" />
   </ItemGroup>
 </Project>

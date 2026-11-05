@@ -18,7 +18,7 @@ public class OledScreenSaverPlugin : IPlugin
     private IPluginHostContext? _hostContext;
     private string _phase = OledPhase.Idle;
     private int _remainingSeconds;
-    private int _totalSeconds;
+    private int _totalSeconds = WakeCountdownSeconds;
     private string _statusText = "未启用";
     private long _generation;
     private IOledTicker? _currentTicker;
@@ -95,7 +95,7 @@ public class OledScreenSaverPlugin : IPlugin
                         {
                             Value = "$state.remainingSeconds",
                             Max = 60.0,
-                            Label = "倒计时（秒）"
+                            Label = "护屏倒计时（秒）"
                         },
                         new RowNode
                         {
@@ -313,7 +313,7 @@ public class OledScreenSaverPlugin : IPlugin
 
                 _phase = OledPhase.ScreenOff;
                 _remainingSeconds = 0;
-                _totalSeconds = 0;
+                _totalSeconds = WakeCountdownSeconds;
                 _statusText = "显示器已关闭，等待唤醒...";
                 PublishCurrentState();
             }
@@ -407,7 +407,7 @@ public class OledScreenSaverPlugin : IPlugin
         _currentTicker = null;
         _phase = OledPhase.Idle;
         _remainingSeconds = 0;
-        _totalSeconds = 0;
+        _totalSeconds = WakeCountdownSeconds;
         _statusText = "未启用";
     }
 

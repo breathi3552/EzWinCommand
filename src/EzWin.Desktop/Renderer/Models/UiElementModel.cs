@@ -42,7 +42,10 @@ public abstract class UiContainerElementModel : UiElementModel
 
     public override void UpdateState(JsonElement state, string hostBaseUrl = "")
     {
-        RefreshFromState(state, hostBaseUrl);
+        foreach (var child in Children)
+        {
+            child.UpdateState(state, hostBaseUrl);
+        }
     }
 
     public T? FindDescendant<T>(Func<T, bool>? predicate = null) where T : UiElementModel

@@ -35,6 +35,7 @@ public class OledScreenSaverPluginStateMachineTests
         Assert.Equal(OledPhase.Idle, state.Phase);
         Assert.False(state.IsActive);
         Assert.Equal(0, state.RemainingSeconds);
+        Assert.Equal(60, state.TotalSeconds);
         Assert.Equal("未启用", state.StatusText);
         Assert.False(_backend.IsMonitoring);
     }
@@ -90,6 +91,7 @@ public class OledScreenSaverPluginStateMachineTests
         Assert.Equal(OledPhase.ScreenOff, stateFinal.Phase);
         Assert.True(stateFinal.IsActive);
         Assert.Equal(0, stateFinal.RemainingSeconds);
+        Assert.Equal(60, stateFinal.TotalSeconds);
         Assert.False(_ticker.IsRunning); // Ticker pauses during ScreenOff
     }
 
@@ -148,6 +150,7 @@ public class OledScreenSaverPluginStateMachineTests
         Assert.Equal(OledPhase.Idle, state.Phase);
         Assert.False(state.IsActive);
         Assert.Equal(0, state.RemainingSeconds);
+        Assert.Equal(60, state.TotalSeconds);
         Assert.Equal("未启用", state.StatusText);
 
         Assert.False(_backend.IsMonitoring);
@@ -389,5 +392,73 @@ public class OledScreenSaverPluginStateMachineTests
         var state = GetLatestState();
         Assert.Equal(OledPhase.Idle, state.Phase);
         Assert.NotEmpty(_hostContext.ReportedFaults);
+    }
+
+    [Fact]
+    public async Task StartProtection_TickingCountdown_SequentiallyDecrementsRemainingSeconds_ThenScreenOff_ThenWakeCountdown()
+    {
+        await _plugin.InitializeAsync(_hostContext);
+
+        // Initial idle state
+        var idleState = GetLatestState();
+        Assert.Equal(OledPhase.Idle, idleState.Phase);
+        Assert.Equal(0, idleState.RemainingSeconds);
+        Assert.Equal(60, idleState.TotalSeconds);
+        Assert.Equal("未启用", idleState.StatusText);
+
+        // Start protection
+        var startResult = await _plugin.ExecuteAsync("start_protection", null);
+        Assert.True(startResult.Success);
+
+        var startState = GetLatestState();
+        Assert.Equal(OledPhase.InitialCountdown, startState.Phase);
+        Assert.Equal(5, startState.RemainingSeconds);
+        Assert.Equal(5, startState.TotalSeconds);
+        Assert.Equal("将在 5 秒后关闭显示器", startState.StatusText);
+
+        // Tick each second from 5 down to 1
+        for (int expectedRemaining = 4; expectedRemaining >= 1; expectedRemaining--)
+        {
+            _ticker.Tick(1);
+            var tickState = GetLatestState();
+            Assert.Equal(OledPhase.InitialCountdown, tickState.Phase);
+            Assert.Equal(expectedRemaining, tickState.RemainingSeconds);
+            Assert.Equal(5, tickState.TotalSeconds);
+            Assert.Equal($"将在 {expectedRemaining} 秒后关闭显示器", tickState.StatusText);
+            Assert.Equal(expectedRemaining, _backend.LastUpdatedSeconds);
+        }
+
+        // Final tick to 0 -> ScreenOff
+        _ticker.Tick(1);
+        var offState = GetLatestState();
+        Assert.Equal(OledPhase.ScreenOff, offState.Phase);
+        Assert.Equal(0, offState.RemainingSeconds);
+        Assert.Equal(60, offState.TotalSeconds);
+        Assert.Equal("显示器已关闭，等待唤醒...", offState.StatusText);
+        Assert.Equal(1, _backend.TurnOffDisplayCallCount);
+
+        // Wake screen (e.g. mouse movement)
+        _backend.SimulateDisplayPowerOn();
+        var wakeState = GetLatestState();
+        Assert.Equal(OledPhase.WakeCountdown, wakeState.Phase);
+        Assert.Equal(60, wakeState.RemainingSeconds);
+        Assert.Equal(60, wakeState.TotalSeconds);
+        Assert.Equal("唤醒再保护倒计时 60s", wakeState.StatusText);
+
+        // Wake countdown ticks
+        _ticker.Tick(1);
+        var wakeTickState = GetLatestState();
+        Assert.Equal(OledPhase.WakeCountdown, wakeTickState.Phase);
+        Assert.Equal(59, wakeTickState.RemainingSeconds);
+        Assert.Equal(60, wakeTickState.TotalSeconds);
+        Assert.Equal("唤醒再保护倒计时 59s", wakeTickState.StatusText);
+
+        // Press physical key to return to Idle
+        _backend.SimulateKeyDown();
+        var finalIdleState = GetLatestState();
+        Assert.Equal(OledPhase.Idle, finalIdleState.Phase);
+        Assert.Equal(0, finalIdleState.RemainingSeconds);
+        Assert.Equal(60, finalIdleState.TotalSeconds);
+        Assert.Equal("未启用", finalIdleState.StatusText);
     }
 }

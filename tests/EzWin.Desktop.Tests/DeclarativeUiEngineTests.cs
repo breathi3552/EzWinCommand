@@ -1,8 +1,10 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using EzWin.Desktop.Renderer;
+using EzWin.Plugin.OledScreenSaver;
 using EzWin.PluginAbstractions;
 using EzWin.PluginAbstractions.Ui;
+using EzWin.Plugins.Tests.Fakes;
 using EzWin.Protocol;
 using Xunit;
 
@@ -927,5 +929,132 @@ public class DeclarativeUiEngineTests
         Assert.Equal("dev-2", sel.SelectedValue);
         Assert.Equal(2, sel.Options.Count);
         Assert.Equal(0, commandCalls);
+    }
+
+    [Fact]
+    public void ProgressElementModel_SupportsDynamicRawMaxBinding()
+    {
+        var model = new ProgressElementModel
+        {
+            RawValue = "$state.remainingSeconds",
+            RawMax = "$state.totalSeconds",
+            RawLabel = "$state.statusText"
+        };
+
+        var state1 = JsonSerializer.SerializeToElement(new
+        {
+            remainingSeconds = 5,
+            totalSeconds = 5,
+            statusText = "将在 5 秒后关闭显示器"
+        });
+        model.RefreshFromState(state1);
+
+        Assert.Equal(5, model.ResolvedValue);
+        Assert.Equal(5, model.Max);
+        Assert.Equal("5 / 5", model.FormattedProgressText);
+        Assert.Equal("将在 5 秒后关闭显示器", model.Label);
+
+        var state2 = JsonSerializer.SerializeToElement(new
+        {
+            remainingSeconds = 48,
+            totalSeconds = 60,
+            statusText = "唤醒再保护倒计时 48s"
+        });
+        model.RefreshFromState(state2);
+
+        Assert.Equal(48, model.ResolvedValue);
+        Assert.Equal(60, model.Max);
+        Assert.Equal("48 / 60", model.FormattedProgressText);
+        Assert.Equal("唤醒再保护倒计时 48s", model.Label);
+    }
+
+    [Fact]
+    public async Task DeclarativeUiEngine_OledScreenSaverCard_SyncsWithPerSecondTickerStateUpdates()
+    {
+        var fakeBackend = new FakeOledScreenSaverBackend();
+        var fakeTicker = new TestOledTicker();
+        var hostContext = new TestPluginHostContext();
+        var plugin = new OledScreenSaverPlugin(fakeBackend, () => fakeTicker);
+
+        await plugin.InitializeAsync(hostContext);
+        var initialDoc = JsonSerializer.SerializeToElement(hostContext.PublishedStates[^1]);
+
+        var descriptor = plugin.Describe();
+        Assert.NotNull(descriptor.Ui?.Root);
+
+        var engine = new DeclarativeUiEngine();
+        var root = (ColumnElementModel)engine.BuildElement(
+            descriptor.Ui.Root,
+            "ezwin.oled-screen-saver",
+            initialDoc,
+            (pluginId, cmdId, args) => plugin.ExecuteAsync(cmdId, args != null ? JsonSerializer.Serialize(args) : null));
+
+        var progress = root.FindDescendant<ProgressElementModel>();
+        Assert.NotNull(progress);
+        Assert.Equal("护屏倒计时（秒）", progress.Label);
+        Assert.Equal(60.0, progress.Max);
+        Assert.Equal(0, progress.ResolvedValue);
+        Assert.Equal("0 / 60", progress.FormattedProgressText);
+
+        var badge = root.FindDescendant<TextElementModel>(t => t.Variant == "badge");
+        Assert.NotNull(badge);
+        Assert.Equal("未启用", badge.ResolvedText);
+
+        var startButton = root.FindDescendant<ButtonElementModel>(b => b.Command == "start_protection");
+        Assert.NotNull(startButton);
+
+        // Click "进入护屏" via UI element model
+        await startButton.ExecuteAsync();
+
+        // State update after start: remaining 5, total 5
+        var startStateDoc = JsonSerializer.SerializeToElement(hostContext.PublishedStates[^1]);
+        root.UpdateState(startStateDoc);
+        Assert.Equal(5, progress.ResolvedValue);
+        Assert.Equal(60.0, progress.Max);
+        Assert.Equal("5 / 60", progress.FormattedProgressText);
+        Assert.Equal("将在 5 秒后关闭显示器", badge.ResolvedText);
+
+        // Per-second ticks from 4 down to 1
+        for (int s = 4; s >= 1; s--)
+        {
+            fakeTicker.Tick(1);
+            var tickDoc = JsonSerializer.SerializeToElement(hostContext.PublishedStates[^1]);
+            root.UpdateState(tickDoc);
+            Assert.Equal(s, progress.ResolvedValue);
+            Assert.Equal($"{s} / 60", progress.FormattedProgressText);
+            Assert.Equal($"将在 {s} 秒后关闭显示器", badge.ResolvedText);
+        }
+
+        // Final tick to 0 -> ScreenOff
+        fakeTicker.Tick(1);
+        var offDoc = JsonSerializer.SerializeToElement(hostContext.PublishedStates[^1]);
+        root.UpdateState(offDoc);
+        Assert.Equal(0, progress.ResolvedValue);
+        Assert.Equal("0 / 60", progress.FormattedProgressText);
+        Assert.Equal("显示器已关闭，等待唤醒...", badge.ResolvedText);
+
+        // Display wakes up -> enters WakeCountdown (60 seconds)
+        fakeBackend.SimulateDisplayPowerOn();
+        var wakeDoc = JsonSerializer.SerializeToElement(hostContext.PublishedStates[^1]);
+        root.UpdateState(wakeDoc);
+        Assert.Equal(60, progress.ResolvedValue);
+        Assert.Equal("60 / 60", progress.FormattedProgressText);
+        Assert.Equal("唤醒再保护倒计时 60s", badge.ResolvedText);
+
+        // Wake countdown ticks down
+        fakeTicker.Tick(1);
+        var wakeTickDoc = JsonSerializer.SerializeToElement(hostContext.PublishedStates[^1]);
+        root.UpdateState(wakeTickDoc);
+        Assert.Equal(59, progress.ResolvedValue);
+        Assert.Equal("59 / 60", progress.FormattedProgressText);
+        Assert.Equal("唤醒再保护倒计时 59s", badge.ResolvedText);
+
+        // Press physical key -> returns to Idle
+        fakeBackend.SimulateKeyDown();
+        var finalIdleDoc = JsonSerializer.SerializeToElement(hostContext.PublishedStates[^1]);
+        root.UpdateState(finalIdleDoc);
+        Assert.Equal(0, progress.ResolvedValue);
+        Assert.Equal("0 / 60", progress.FormattedProgressText);
+        Assert.Equal("未启用", badge.ResolvedText);
     }
 }

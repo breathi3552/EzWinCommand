@@ -40,8 +40,18 @@ public sealed class Win32OledScreenSaverBackend : IOledScreenSaverBackend
     private const uint WM_KEYDOWN = 0x0100;
     private const uint WM_SYSKEYDOWN = 0x0104;
 
+    public const string WindowTitle = "EzWin OLED 护屏倒计时";
+    public const string NoticeMessageText = "显示器即将关闭进入 OLED 护屏模式（按任意键盘按键可随时退出）";
+    public const string CancelButtonText = "取消本次护屏";
+    public static string FormatRemainingText(int seconds) => $"{seconds} 秒后关闭显示器";
+
     private const int SW_HIDE = 0;
     private const int SW_SHOW = 5;
+    private const int SW_SHOWNOACTIVATE = 4;
+    private const uint WS_EX_NOACTIVATE = 0x08000000;
+    private const uint WM_SETFONT = 0x0030;
+    private const int DEFAULT_GUI_FONT = 17;
+
     private const int BN_CLICKED = 0;
     private const int CANCEL_BUTTON_ID = 1003;
     private const int MESSAGE_CONTROL_ID = 1001;
@@ -306,20 +316,20 @@ public sealed class Win32OledScreenSaverBackend : IOledScreenSaverBackend
             IntPtr.Zero);
 
         // Create countdown popup window
-        int width = 320;
-        int height = 190;
+        int width = 420;
+        int height = 200;
         int screenWidth = GetSystemMetrics(0);
         int screenHeight = GetSystemMetrics(1);
         int x = Math.Max(0, (screenWidth - width) / 2);
         int y = Math.Max(0, (screenHeight - height) / 2);
 
         uint windowStyle = 0x80000000 | 0x00C00000 | 0x00080000; // WS_POPUP | WS_CAPTION | WS_SYSMENU
-        uint exStyle = 0x00000008 | 0x00000080; // WS_EX_TOPMOST | WS_EX_TOOLWINDOW
+        uint exStyle = 0x00000008 | 0x00000080 | WS_EX_NOACTIVATE; // WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE
 
         _countdownHwnd = CreateWindowExW(
             exStyle,
             countdownClassName,
-            "OLED 护屏",
+            WindowTitle,
             windowStyle,
             x, y, width, height,
             IntPtr.Zero,
@@ -332,9 +342,9 @@ public sealed class Win32OledScreenSaverBackend : IOledScreenSaverBackend
         _msgControlHwnd = CreateWindowExW(
             0,
             "STATIC",
-            "显示器即将关闭",
+            NoticeMessageText,
             childStyle | 0x00000001, // SS_CENTER
-            20, 18, 280, 30,
+            16, 16, 388, 48,
             _countdownHwnd,
             (IntPtr)MESSAGE_CONTROL_ID,
             _hInstance,
@@ -343,9 +353,9 @@ public sealed class Win32OledScreenSaverBackend : IOledScreenSaverBackend
         _valControlHwnd = CreateWindowExW(
             0,
             "STATIC",
-            "",
+            FormatRemainingText(0),
             childStyle | 0x00000001, // SS_CENTER
-            20, 52, 280, 55,
+            16, 68, 388, 32,
             _countdownHwnd,
             (IntPtr)VALUE_CONTROL_ID,
             _hInstance,
@@ -354,13 +364,28 @@ public sealed class Win32OledScreenSaverBackend : IOledScreenSaverBackend
         _cancelBtnHwnd = CreateWindowExW(
             0,
             "BUTTON",
-            "取消",
+            CancelButtonText,
             childStyle,
-            105, 120, 110, 32,
+            140, 115, 140, 36,
             _countdownHwnd,
             (IntPtr)CANCEL_BUTTON_ID,
             _hInstance,
             IntPtr.Zero);
+
+        try
+        {
+            IntPtr hDefaultFont = GetStockObject(DEFAULT_GUI_FONT);
+            if (hDefaultFont != IntPtr.Zero)
+            {
+                SendMessageW(_msgControlHwnd, WM_SETFONT, hDefaultFont, (IntPtr)1);
+                SendMessageW(_valControlHwnd, WM_SETFONT, hDefaultFont, (IntPtr)1);
+                SendMessageW(_cancelBtnHwnd, WM_SETFONT, hDefaultFont, (IntPtr)1);
+            }
+        }
+        catch
+        {
+            // Fall back to system default font if GDI stock object query fails
+        }
 
         _readyEvent.Set();
 
@@ -422,9 +447,9 @@ public sealed class Win32OledScreenSaverBackend : IOledScreenSaverBackend
         {
             case WM_SHOW_COUNTDOWN:
                 int seconds = Math.Max(1, (int)wParam);
-                SetWindowTextW(_msgControlHwnd, $"显示器将在 {seconds} 秒后关闭");
-                SetWindowTextW(_valControlHwnd, seconds.ToString());
-                ShowWindow(hWnd, SW_SHOW);
+                SetWindowTextW(_msgControlHwnd, NoticeMessageText);
+                SetWindowTextW(_valControlHwnd, FormatRemainingText(seconds));
+                ShowWindow(hWnd, SW_SHOWNOACTIVATE);
                 UpdateWindow(hWnd);
                 return (IntPtr)1;
 
@@ -434,7 +459,7 @@ public sealed class Win32OledScreenSaverBackend : IOledScreenSaverBackend
 
             case WM_UPDATE_COUNTDOWN:
                 int remaining = Math.Max(0, (int)wParam);
-                SetWindowTextW(_valControlHwnd, remaining.ToString());
+                SetWindowTextW(_valControlHwnd, FormatRemainingText(remaining));
                 return (IntPtr)1;
 
             case WM_COMMAND:
@@ -682,6 +707,9 @@ public sealed class Win32OledScreenSaverBackend : IOledScreenSaverBackend
 
     [DllImport("user32.dll", SetLastError = true)]
     private static extern IntPtr SendMessageW(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+
+    [DllImport("gdi32.dll", SetLastError = true)]
+    private static extern IntPtr GetStockObject(int fnObject);
 
     [DllImport("user32.dll")]
     private static extern IntPtr DefWindowProcW(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);

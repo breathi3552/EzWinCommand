@@ -39,6 +39,8 @@ public class OledScreenSaverPluginContractTests
         // 2. ProgressNode showing remaining seconds
         var progress = Assert.IsType<ProgressNode>(root.Children[1]);
         Assert.Equal("$state.remainingSeconds", progress.Value);
+        Assert.Equal(60.0, progress.Max);
+        Assert.Equal("护屏倒计时（秒）", progress.Label);
 
         // 3. ButtonNode triggering start_protection
         var buttonRow = Assert.IsType<RowNode>(root.Children[2]);
