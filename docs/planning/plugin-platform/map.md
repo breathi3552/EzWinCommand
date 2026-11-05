@@ -65,3 +65,21 @@ labels: [wayfinder:map]
 | [15](tickets/15-adr-evolution-chain-and-spec-alignment.md) | [P3] 恢复 ADR 0001–0004 演进链并新增 ADR 0005–0006 | done | 09, 14 |
 | [16](tickets/16-desktop-winui3-migration.md) | [P0 需求对齐] 将 EzWin.Desktop 完整迁移至真实 WinUI 3（Microsoft.WindowsAppSDK） | done | 09, 14, 15 |
 | [17](tickets/17-v2-review-fixes-and-alignment.md) | 第二轮审查全量收敛：桌面 Input 补完、OLED 严格键盘退出、托盘路径与索引对齐 | done | 07, 09, 14, 15, 16 |
+
+### 阶段六：运行期完成度补完与端到端实机打磨（S-002）
+
+| 工单 | 标题 | 状态 | 依赖 |
+| :--- | :--- | :--- | :--- |
+| [18](tickets/18-host-port-binding-and-lan-identity.md) | EzWin.Host 真实 Kestrel 端口绑定（0.0.0.0:8080）与 /api/v3/identity 局域网 IP/端口真实暴露 | ready-for-agent | - |
+| [19](tickets/19-bundled-official-plugins-and-dual-directory-scan.md) | 五大官方插件随包内置部署（bundled-plugins）与宿主双目录合并加载（剔除测试假插件） | ready-for-agent | 18 |
+| [20](tickets/20-desktop-winui3-bootstrap-and-async-host-probe.md) | WinUI 3 桌面端进程启动加固（XamlCheckProcessRequirements、XamlControlsResources）与非阻塞秒开主窗口 | ready-for-agent | 18 |
+| [21](tickets/21-desktop-ui-thread-creation-and-error-banner.md) | 移除桌面端静默吞异常代码（catch { VisualElement = null }）并实现命令执行错误提示横幅 | ready-for-agent | 20 |
+| [22](tickets/22-desktop-global-sse-event-stream-wiring.md) | 桌面端全局 SSE 实时事件流接入（断线自动重连、revision 快照补偿与跨页面实时分发） | ready-for-agent | 20 |
+| [23](tickets/23-desktop-device-pairing-view-realtime-and-lan-urls.md) | 桌面端“设备配对”视图补完（本机局域网连接地址展示、SSE 实时弹出 4 位配对码与倒计时） | ready-for-agent | 18, 22 |
+| [24](tickets/24-desktop-renderer-semantic-icons-and-image-placeholder.md) | 桌面端声明式 UI 渲染器——Button 与 Image 语义化图标映射及 $state 动态图标切换 | ready-for-agent | 21 |
+| [25](tickets/25-desktop-renderer-labeled-controls-and-card-layout.md) | 桌面端声明式 UI 渲染器——Slider、Select、Input、Progress 与 Section 完整标签、实时数值/单位与卡片排版 | ready-for-agent | 21 |
+| [26](tickets/26-plugin-audio-device-e2e-polish.md) | ezwin.audio-device（音频设备插件）实机声卡枚举、静音开关、主音量滑块与输出/输入切换端到端校准 | ready-for-agent | 19, 25 |
+| [27](tickets/27-plugin-media-playback-empty-state-and-artwork-e2e.md) | ezwin.media-playback（媒体播放插件）无媒体空状态优雅展示、专辑封面资源加载与动态播放/暂停按钮联动 | ready-for-agent | 19, 24 |
+| [28](tickets/28-plugin-oled-screen-saver-window-and-progress-e2e.md) | ezwin.oled-screen-saver（OLED 护屏插件）本机置顶倒计时窗口与控制面板实时倒计时进度条同步 | ready-for-agent | 19, 25 |
+| [29](tickets/29-plugin-launcher-esports-defaults-and-config-template.md) | ezwin.application-launcher 与 ezwin.esports-mode 开箱预置安全白名单及“插件管理”页默认配置模板生成 | ready-for-agent | 19, 21, 25 |
+| [30](tickets/30-mobile-expo-bootstrap-and-official-plugins-alignment.md) | 移动端 Expo 启动入口（index.js、babel.config.js）补齐与五大官方插件 11 组件渲染端到端对齐 | ready-for-agent | 18, 26, 27, 28, 29 |
