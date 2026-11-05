@@ -5,6 +5,7 @@ using System.Text.Json;
 using Microsoft.UI.Xaml;
 using EzWin.Desktop.Clients;
 using EzWin.Desktop.Renderer;
+using EzWin.PluginAbstractions;
 using EzWin.Protocol;
 
 namespace EzWin.Desktop.ViewModels;
@@ -27,6 +28,7 @@ public class ControlDashboardViewModel : INotifyPropertyChanged
     private readonly IEzWinHostClient _client;
     private readonly DeclarativeUiEngine _engine;
     private bool _isLoading;
+    private string? _lastErrorMessage;
 
     public ObservableCollection<PluginControlCardViewModel> Cards { get; } = new();
 
@@ -34,6 +36,24 @@ public class ControlDashboardViewModel : INotifyPropertyChanged
     {
         get => _isLoading;
         set { _isLoading = value; OnPropertyChanged(); }
+    }
+
+    public string? LastErrorMessage
+    {
+        get => _lastErrorMessage;
+        private set
+        {
+            _lastErrorMessage = value;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(HasError));
+        }
+    }
+
+    public bool HasError => !string.IsNullOrWhiteSpace(LastErrorMessage);
+
+    public void DismissError()
+    {
+        LastErrorMessage = null;
     }
 
     public ControlDashboardViewModel(IEzWinHostClient client, DeclarativeUiEngine? engine = null)
@@ -77,16 +97,12 @@ public class ControlDashboardViewModel : INotifyPropertyChanged
                         pluginState = JsonDocument.Parse("{}").RootElement;
                     }
 
-                    var uiModel = _engine.BuildElement(plugin.Ui.Root, plugin.Id, pluginState, (pid, cid, args) => _client.ExecuteCommandAsync(pid, cid, args));
+                    var uiModel = _engine.BuildElement(
+                        plugin.Ui.Root,
+                        plugin.Id,
+                        pluginState,
+                        (pid, cid, args) => ExecutePluginCommandAsync(pid, plugin.Name, cid, args));
                     card.UiModel = uiModel;
-                    try
-                    {
-                        card.VisualElement = DeclarativeUiEngine.CreateWinUiElement(uiModel);
-                    }
-                    catch
-                    {
-                        card.VisualElement = null;
-                    }
                 }
 
                 Cards.Add(card);
@@ -95,6 +111,28 @@ public class ControlDashboardViewModel : INotifyPropertyChanged
         finally
         {
             IsLoading = false;
+        }
+    }
+
+    internal async Task<CommandResult> ExecutePluginCommandAsync(string pluginId, string pluginName, string commandId, object? args)
+    {
+        try
+        {
+            var result = await _client.ExecuteCommandAsync(pluginId, commandId, args);
+            if (result == null || !result.Success)
+            {
+                var detail = result?.ErrorMessage ?? result?.ErrorCode ?? "未知错误";
+                LastErrorMessage = $"[{pluginName}] 命令 '{commandId}' 执行失败：{detail}";
+                return result ?? CommandResult.Fail(detail, "UNKNOWN_ERROR");
+            }
+
+            LastErrorMessage = null;
+            return result;
+        }
+        catch (Exception ex)
+        {
+            LastErrorMessage = $"[{pluginName}] 命令 '{commandId}' 请求异常：{ex.Message}";
+            return CommandResult.Fail(ex.Message, "CLIENT_ERROR");
         }
     }
 

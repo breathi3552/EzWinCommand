@@ -1,8 +1,10 @@
+using Windows.UI;
 using Microsoft.UI;
 using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
+using EzWin.Desktop.Renderer;
 using EzWin.Desktop.ViewModels;
 
 namespace EzWin.Desktop.Views;
@@ -10,14 +12,16 @@ namespace EzWin.Desktop.Views;
 public class ControlDashboardView : UserControl
 {
     private readonly ControlDashboardViewModel _vm;
-    private readonly StackPanel _cardsPanel;
+    private readonly Border _errorBanner;
+    private readonly TextBlock _errorText;
+    private readonly StackPanel _cardsContainer;
 
     public ControlDashboardView(ControlDashboardViewModel vm)
     {
         _vm = vm;
 
         var scroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
-        _cardsPanel = new StackPanel { Margin = new Thickness(16) };
+        var rootPanel = new StackPanel { Margin = new Thickness(16) };
 
         var header = new TextBlock
         {
@@ -26,25 +30,98 @@ public class ControlDashboardView : UserControl
             FontWeight = FontWeights.SemiBold,
             Margin = new Thickness(0, 0, 0, 16)
         };
-        _cardsPanel.Children.Add(header);
+        rootPanel.Children.Add(header);
 
-        scroll.Content = _cardsPanel;
+        // Error banner
+        var bannerGrid = new Grid
+        {
+            ColumnDefinitions =
+            {
+                new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) },
+                new ColumnDefinition { Width = GridLength.Auto }
+            }
+        };
+
+        _errorText = new TextBlock
+        {
+            TextWrapping = TextWrapping.Wrap,
+            Foreground = new SolidColorBrush(Color.FromArgb(255, 153, 27, 27)), // #991B1B
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 12, 0)
+        };
+        Grid.SetColumn(_errorText, 0);
+        bannerGrid.Children.Add(_errorText);
+
+        var dismissBtn = new Button
+        {
+            Content = "Dismiss",
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        dismissBtn.Click += (_, _) => _vm.DismissError();
+        Grid.SetColumn(dismissBtn, 1);
+        bannerGrid.Children.Add(dismissBtn);
+
+        _errorBanner = new Border
+        {
+            Background = new SolidColorBrush(Color.FromArgb(255, 254, 242, 242)), // #FEF2F2
+            BorderBrush = new SolidColorBrush(Color.FromArgb(255, 239, 68, 68)),    // #EF4444
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(6),
+            Padding = new Thickness(12),
+            Margin = new Thickness(0, 0, 0, 16),
+            Visibility = Visibility.Collapsed,
+            Child = bannerGrid
+        };
+        rootPanel.Children.Add(_errorBanner);
+
+        _cardsContainer = new StackPanel();
+        rootPanel.Children.Add(_cardsContainer);
+
+        scroll.Content = rootPanel;
         Content = scroll;
+
+        UpdateErrorBanner();
+
+        _vm.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName is nameof(_vm.HasError) or nameof(_vm.LastErrorMessage))
+            {
+                if (DispatcherQueue != null)
+                {
+                    DispatcherQueue.TryEnqueue(UpdateErrorBanner);
+                }
+                else
+                {
+                    UpdateErrorBanner();
+                }
+            }
+        };
 
         _vm.Cards.CollectionChanged += (_, _) => RefreshCards();
         RefreshCards();
     }
 
+    private void UpdateErrorBanner()
+    {
+        if (_vm.HasError)
+        {
+            _errorText.Text = _vm.LastErrorMessage ?? string.Empty;
+            _errorBanner.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            _errorBanner.Visibility = Visibility.Collapsed;
+            _errorText.Text = string.Empty;
+        }
+    }
+
     private void RefreshCards()
     {
-        while (_cardsPanel.Children.Count > 1)
-        {
-            _cardsPanel.Children.RemoveAt(1);
-        }
+        _cardsContainer.Children.Clear();
 
         if (_vm.Cards.Count == 0)
         {
-            _cardsPanel.Children.Add(new TextBlock
+            _cardsContainer.Children.Add(new TextBlock
             {
                 Text = "No active plugins loaded. Enable plugins in the Plugin Management tab.",
                 Foreground = new SolidColorBrush(Colors.Gray),
@@ -75,13 +152,22 @@ public class ControlDashboardView : UserControl
             };
             cardStack.Children.Add(title);
 
+            if (card.VisualElement == null && card.UiModel != null)
+            {
+                card.VisualElement = DeclarativeUiEngine.CreateWinUiElement(card.UiModel);
+            }
+
             if (card.VisualElement != null)
             {
+                if (card.VisualElement is FrameworkElement fe && fe.Parent is Panel p)
+                {
+                    p.Children.Remove(fe);
+                }
                 cardStack.Children.Add(card.VisualElement);
             }
 
             cardBorder.Child = cardStack;
-            _cardsPanel.Children.Add(cardBorder);
+            _cardsContainer.Children.Add(cardBorder);
         }
     }
 }

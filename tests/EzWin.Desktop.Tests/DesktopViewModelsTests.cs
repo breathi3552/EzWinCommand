@@ -94,13 +94,26 @@ public class DesktopViewModelsTests
 
         public StartupStatusDto StartupResult { get; set; } = new() { IsEnabled = false };
         public FirewallStatusDto FirewallResult { get; set; } = new() { TcpRuleConfigured = false, MdnsRuleConfigured = false, Port = 8080 };
+        public CommandResult ExecuteCommandResult { get; set; } = CommandResult.Ok();
+        public Exception? ExecuteCommandException { get; set; }
+        public Func<string, string, object?, Task<CommandResult>>? ExecuteCommandCallback { get; set; }
 
         public Task<ServerIdentityResponse> GetIdentityAsync(CancellationToken ct = default) => Task.FromResult(IdentityResult);
         public virtual Task<CatalogResponse> GetCatalogAsync(CancellationToken ct = default) => Task.FromResult(CatalogResult);
         public Task<StateSnapshotResponse> GetStateAsync(CancellationToken ct = default) => Task.FromResult(StateResult);
 
         public Task<CommandResult> ExecuteCommandAsync(string pluginId, string commandId, object? args = null, CancellationToken ct = default)
-            => Task.FromResult(CommandResult.Ok());
+        {
+            if (ExecuteCommandException != null)
+            {
+                throw ExecuteCommandException;
+            }
+            if (ExecuteCommandCallback != null)
+            {
+                return ExecuteCommandCallback(pluginId, commandId, args);
+            }
+            return Task.FromResult(ExecuteCommandResult);
+        }
 
         public Task<AdminPluginListResponse> GetAdminPluginsAsync(CancellationToken ct = default)
         {
@@ -261,6 +274,145 @@ public class DesktopViewModelsTests
         var section = (SectionElementModel)card.UiModel;
         Assert.True(section.Collapsible);
         Assert.Equal("Main Section", section.Title);
+        Assert.Null(card.VisualElement);
+    }
+
+    [Fact]
+    public async Task ControlDashboardViewModel_ExecuteCommandFailure_SetsHasErrorAndLastErrorMessage()
+    {
+        var client = new FakeEzWinHostClient
+        {
+            CatalogResult = new CatalogResponse
+            {
+                Plugins = new List<PluginCatalogItemDto>
+                {
+                    new()
+                    {
+                        Id = "ezwin.application-launcher",
+                        Name = "应用启动器",
+                        Version = "1.0.0",
+                        Ui = new UiDescriptor
+                        {
+                            Root = new SectionNode
+                            {
+                                Title = "App Launcher",
+                                Children = new List<UiNode>
+                                {
+                                    new ButtonNode
+                                    {
+                                        Id = "btn-launch",
+                                        Label = "Launch",
+                                        Command = "launch",
+                                        Args = new { app = "steam" }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            ExecuteCommandResult = CommandResult.Fail("Steam 未安装", "ENTRY_NOT_FOUND")
+        };
+
+        var vm = new ControlDashboardViewModel(client);
+        await vm.InitializeAsync();
+
+        Assert.False(vm.HasError);
+        Assert.Null(vm.LastErrorMessage);
+
+        var card = vm.Cards[0];
+        var section = Assert.IsType<SectionElementModel>(card.UiModel);
+        var button = Assert.IsType<ButtonElementModel>(section.Children[0]);
+
+        // Act: Execute failing command
+        await button.ExecuteAsync();
+
+        // Assert: HasError is true and LastErrorMessage contains details
+        Assert.True(vm.HasError);
+        Assert.NotNull(vm.LastErrorMessage);
+        Assert.Contains("应用启动器", vm.LastErrorMessage);
+        Assert.Contains("launch", vm.LastErrorMessage);
+        Assert.Contains("Steam 未安装", vm.LastErrorMessage);
+
+        // Act: Dismiss error
+        vm.DismissError();
+        Assert.False(vm.HasError);
+        Assert.Null(vm.LastErrorMessage);
+
+        // Track PropertyChanged notifications
+        var changedProps = new List<string>();
+        vm.PropertyChanged += (_, e) => changedProps.Add(e.PropertyName!);
+
+        // Set failure again to test automatic clearing on subsequent success
+        client.ExecuteCommandResult = CommandResult.Fail("Steam 未安装", "ENTRY_NOT_FOUND");
+        await button.ExecuteAsync();
+        Assert.True(vm.HasError);
+        Assert.Contains(nameof(vm.LastErrorMessage), changedProps);
+        Assert.Contains(nameof(vm.HasError), changedProps);
+
+        // Act: Next command succeeds, previous error is automatically cleared
+        changedProps.Clear();
+        client.ExecuteCommandResult = CommandResult.Ok();
+        await button.ExecuteAsync();
+        Assert.False(vm.HasError);
+        Assert.Null(vm.LastErrorMessage);
+        Assert.Contains(nameof(vm.LastErrorMessage), changedProps);
+        Assert.Contains(nameof(vm.HasError), changedProps);
+    }
+
+    [Fact]
+    public async Task ControlDashboardViewModel_ExecuteCommandException_SetsHasErrorAndCapturesException()
+    {
+        var client = new FakeEzWinHostClient
+        {
+            CatalogResult = new CatalogResponse
+            {
+                Plugins = new List<PluginCatalogItemDto>
+                {
+                    new()
+                    {
+                        Id = "ezwin.application-launcher",
+                        Name = "应用启动器",
+                        Version = "1.0.0",
+                        Ui = new UiDescriptor
+                        {
+                            Root = new SectionNode
+                            {
+                                Title = "App Launcher",
+                                Children = new List<UiNode>
+                                {
+                                    new ButtonNode
+                                    {
+                                        Id = "btn-launch",
+                                        Label = "Launch",
+                                        Command = "launch"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            ExecuteCommandException = new HttpRequestException("Network failure to host")
+        };
+
+        var vm = new ControlDashboardViewModel(client);
+        await vm.InitializeAsync();
+
+        var card = vm.Cards[0];
+        var section = Assert.IsType<SectionElementModel>(card.UiModel);
+        var button = Assert.IsType<ButtonElementModel>(section.Children[0]);
+
+        // Act: Execute throwing command
+        await button.ExecuteAsync();
+
+        // Assert: HasError is true and LastErrorMessage captures exception
+        Assert.True(vm.HasError);
+        Assert.NotNull(vm.LastErrorMessage);
+        Assert.Contains("应用启动器", vm.LastErrorMessage);
+        Assert.Contains("launch", vm.LastErrorMessage);
+        Assert.Contains("Network failure to host", vm.LastErrorMessage);
+        Assert.Contains("请求异常", vm.LastErrorMessage);
     }
 
     [Fact]
