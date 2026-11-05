@@ -63,3 +63,4 @@ labels: [wayfinder:map]
 | [13](tickets/13-plugin-lifecycle-host-auto-restart.md) | [P1] 已加载插件覆盖更新与卸载宿主秒级自重启闭环 | done | 03, 09, 12 |
 | [14](tickets/14-desktop-declarative-ui-engine-modularization.md) | [P2] 桌面端声明式 UI 渲染引擎模块化拆分与多态重构 | done | 09, 13 |
 | [15](tickets/15-adr-evolution-chain-and-spec-alignment.md) | [P3] 恢复 ADR 0001–0004 演进链并新增 ADR 0005–0006 | done | 09, 14 |
+| [16](tickets/16-desktop-winui3-migration.md) | [P0 需求对齐] 将 EzWin.Desktop 完整迁移至真实 WinUI 3（Microsoft.WindowsAppSDK） | done | 09, 14, 15 |

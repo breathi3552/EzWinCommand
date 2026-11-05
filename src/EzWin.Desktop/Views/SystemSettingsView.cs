@@ -1,6 +1,8 @@
-using System.Windows;
-using System.Windows.Controls;
-using System.Windows.Media;
+using Microsoft.UI;
+using Microsoft.UI.Text;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
 using EzWin.Desktop.ViewModels;
 
 namespace EzWin.Desktop.Views;
@@ -29,13 +31,21 @@ public class SystemSettingsView : UserControl
         mainPanel.Children.Add(header);
 
         // 1. Startup Group
-        var startupGroup = new GroupBox
+        var startupBorder = new Border
         {
-            Header = "Windows Startup (SYS-11)",
+            BorderBrush = new SolidColorBrush(Colors.LightGray),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(6),
             Margin = new Thickness(0, 0, 0, 16),
             Padding = new Thickness(12)
         };
         var startupStack = new StackPanel();
+        startupStack.Children.Add(new TextBlock
+        {
+            Text = "Windows Startup (SYS-11)",
+            FontWeight = FontWeights.SemiBold,
+            Margin = new Thickness(0, 0, 0, 8)
+        });
 
         _chkStartup = new CheckBox
         {
@@ -50,22 +60,30 @@ public class SystemSettingsView : UserControl
         _startupPathText = new TextBlock
         {
             Text = $"Registered Path: {_vm.ExecutablePath ?? "(None)"}",
-            Foreground = Brushes.DimGray,
+            Foreground = new SolidColorBrush(Colors.DimGray),
             FontSize = 11
         };
         startupStack.Children.Add(_startupPathText);
 
-        startupGroup.Content = startupStack;
-        mainPanel.Children.Add(startupGroup);
+        startupBorder.Child = startupStack;
+        mainPanel.Children.Add(startupBorder);
 
         // 2. Firewall Group
-        var firewallGroup = new GroupBox
+        var firewallBorder = new Border
         {
-            Header = "Windows Firewall Configuration (SYS-12 ~ SYS-14)",
+            BorderBrush = new SolidColorBrush(Colors.LightGray),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(6),
             Margin = new Thickness(0, 0, 0, 16),
             Padding = new Thickness(12)
         };
         var fwStack = new StackPanel();
+        fwStack.Children.Add(new TextBlock
+        {
+            Text = "Windows Firewall Configuration (SYS-12 ~ SYS-14)",
+            FontWeight = FontWeights.SemiBold,
+            Margin = new Thickness(0, 0, 0, 8)
+        });
 
         _firewallStatusText = new TextBlock
         {
@@ -84,14 +102,14 @@ public class SystemSettingsView : UserControl
         btnConfigFw.Click += async (_, _) => await _vm.ConfigureFirewallAsync();
         fwStack.Children.Add(btnConfigFw);
 
-        firewallGroup.Content = fwStack;
-        mainPanel.Children.Add(firewallGroup);
+        firewallBorder.Child = fwStack;
+        mainPanel.Children.Add(firewallBorder);
 
         // Status block
         _statusBlock = new TextBlock
         {
             Margin = new Thickness(0, 8, 0, 0),
-            Foreground = Brushes.DarkSlateGray,
+            Foreground = new SolidColorBrush(Colors.DarkSlateGray),
             TextWrapping = TextWrapping.Wrap
         };
         mainPanel.Children.Add(_statusBlock);
@@ -106,7 +124,7 @@ public class SystemSettingsView : UserControl
             if (e.PropertyName == nameof(_vm.StatusMessage))
             {
                 _statusBlock.Text = _vm.StatusMessage ?? string.Empty;
-                _statusBlock.Foreground = _vm.RequiresElevation ? Brushes.Firebrick : Brushes.DarkSlateGray;
+                _statusBlock.Foreground = _vm.RequiresElevation ? new SolidColorBrush(Colors.Firebrick) : new SolidColorBrush(Colors.DarkSlateGray);
             }
         };
     }

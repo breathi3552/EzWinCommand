@@ -2,7 +2,7 @@ using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
-using System.Windows;
+using Microsoft.UI.Xaml;
 using EzWin.Desktop.Clients;
 using EzWin.Desktop.Renderer;
 using EzWin.Protocol;
@@ -15,7 +15,7 @@ public class PluginControlCardViewModel : INotifyPropertyChanged
     public string PluginName { get; set; } = string.Empty;
     public string Version { get; set; } = string.Empty;
     public UiElementModel? UiModel { get; set; }
-    public FrameworkElement? VisualElement { get; set; }
+    public UIElement? VisualElement { get; set; }
 
     public event PropertyChangedEventHandler? PropertyChanged;
     protected void OnPropertyChanged([CallerMemberName] string? name = null)
@@ -79,7 +79,14 @@ public class ControlDashboardViewModel : INotifyPropertyChanged
 
                     var uiModel = _engine.BuildElement(plugin.Ui.Root, plugin.Id, pluginState, (pid, cid, args) => _client.ExecuteCommandAsync(pid, cid, args));
                     card.UiModel = uiModel;
-                    card.VisualElement = DeclarativeUiEngine.CreateWpfElement(uiModel);
+                    try
+                    {
+                        card.VisualElement = DeclarativeUiEngine.CreateWinUiElement(uiModel);
+                    }
+                    catch
+                    {
+                        card.VisualElement = null;
+                    }
                 }
 
                 Cards.Add(card);

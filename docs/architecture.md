@@ -18,7 +18,7 @@ EzWinCommand 是一个**插件驱动的局域网 Windows 自动化与远端控�
 | 架构维度 | 确立方案 | 核心架构依据 |
 |---|---|---|
 | **Windows 宿主运行环境** | **.NET 8+ 用户交互会话常驻进程（User-Session Host）** | 随 Windows 登录自动启动，运行在当前交互桌面会话（`WinSta0`）。媒体会话（GSMTC）、Core Audio、显示器电源与 Raw Input、桌面应用启动均天然具备合法桌面上下文，无需引入 `Session 0` 系统服务与跨会话代理。 |
-| **宿主与桌面 GUI 拓扑** | **Core Host 常驻（含轻量系统托盘）+ 桌面 GUI 按需独立进程** | `Core Host` 为无重型窗口的后台进程，持有系统托盘图标与全部后台服务；`Desktop GUI` 为独立进程。由于本机采用纯 CLI .NET 8 SDK（无完整 Visual Studio XamlCompiler 环境），`EzWin.Desktop` 采用纯代码声明式桌面宿主（承载与移动端完全对称的 11 组件 `DeclarativeUiEngine`、四大管理 ViewModel 与单目录非打包启动），仅在用户打开管理窗口时按需启动，关闭窗口即退出进程，确保后台常驻零 UI 内存开销。 |
+| **宿主与桌面 GUI 拓扑** | **Core Host 常驻（含轻量系统托盘）+ 桌面 GUI 按需独立进程** | `Core Host` 为无重型窗口的后台进程，持有系统托盘图标与全部后台服务；`Desktop GUI` 为独立进程。`EzWin.Desktop` 采用 WinUI 3（`Microsoft.WindowsAppSDK` 非打包自包含模式，通过关闭 VS 专属 MRT/MSIX 打包任务实现纯 CLI `dotnet build` 零错误编译），承载与移动端完全对称的 11 组件 `DeclarativeUiEngine`、四大管理 ViewModel 与单目录非打包启动，仅在用户打开管理窗口时按需启动，关闭窗口即退出进程，确保后台常驻零 UI 内存开销。 |
 | **Windows 端发布形态** | **单目录非打包（Unpackaged）发布** | 免去个人/局域网场景下的 MSIX 自签名证书安装门槛，支持直接通过安装包或便携单目录部署启动。 |
 | **插件运行与隔离模型** | **宿主进程内按插件 `AssemblyLoadContext`（ALC）加载** | 每个插件在独立 ALC 中通过 `AssemblyDependencyResolver` 解析自身依赖，兼顾第三方库版本隔离与进程内直接调用性能，保留 Win32/COM 线程亲和性。插件仅依赖极薄的 `EzWinCommand.PluginAbstractions` 契约库。 |
 | **双端统一通信协议** | **单一 `HTTP + SSE` 控制面（Android 与桌面 GUI 共用）** | `Core Host` 内置统一 HTTP + SSE 服务。Android App（通过局域网 Bearer Device Key 鉴权）与本机桌面 GUI（通过 Loopback 免密/本机令牌）消费完全相同的能力、状态与动态 UI 契约；桌面端额外调用 `/admin/*` 接口管理插件生命周期与设备配对。 |
@@ -70,7 +70,7 @@ EzWinCommand 是一个**插件驱动的局域网 Windows 自动化与远端控�
 - 统一调度插件命令执行直至完成并返回结果，提供跨插件调用总线（`InvokeCommandAsync`），统一处理服务端超时、防并发重入与结构化错误归属。
 
 ### 3.3 `桌面管理端（EzWin.Desktop）`：本机管理与控制中心
-- 由于本机采用纯 CLI .NET 8 SDK（无完整 Visual Studio XamlCompiler 环境），`EzWin.Desktop` 采用纯代码声明式桌面宿主（承载与移动端完全对称的 11 组件 `DeclarativeUiEngine`、四大管理 ViewModel 与单目录非打包启动）：
+- `EzWin.Desktop` 采用 WinUI 3（`Microsoft.WindowsAppSDK` 非打包自包含模式，承载与移动端完全对称的 11 组件 `DeclarativeUiEngine`、四大管理 ViewModel 与单目录非打包启动）：
 - 管理系统级功能：查看配对码、审批/撤销手机设备、管理开机自启与防火墙规则、查看宿主与插件诊断日志。
 - 管理插件与工作流：导入/启用/禁用/卸载插件，基于插件的 JSON Schema 自动生成插件配置表单，创建或编辑自动化工作流。
 - 直接复用声明式控件面板在桌面端操控所有已启用插件。
@@ -110,7 +110,7 @@ EzWinCommand/
 │   ├── EzWin.PluginAbstractions/      # [纯契约库] 插件唯一依赖的极薄 SDK
 │   ├── EzWin.Protocol/                # [共享模型] HTTP + SSE v3 传输 DTO（供 Host 与 Desktop 共享）
 │   ├── EzWin.Host/                    # [服务端内核] 常驻后台进程 + 托盘 + ALC 加载器 + HTTP/SSE 服务
-│   └── EzWin.Desktop/                 # [桌面管理端] 独立进程（纯代码声明式桌面宿主 + 通用声明式 UI 渲染器）
+│   └── EzWin.Desktop/                 # [桌面管理端] 独立进程（WinUI 3 非打包桌面宿主 + 通用声明式 UI 渲染器）
 │
 ├── plugins/                           # 【独立插件源码】（仅依赖 EzWin.PluginAbstractions，相互零引用）
 │   ├── EzWin.Plugin.MediaPlayback/        # 媒体播放控制 (ezwin.media-playback)
@@ -153,7 +153,7 @@ EzWinCommand/
    - `Security/` & `Discovery/`：Server Identity、4 位配对码状态机、每设备独立凭据存储与局域网 mDNS 广播。
    - `Api/`：Kestrel HTTP + SSE 路由（公开控制端点 `/api/v3/*` 与本机 Loopback 专属管理端点 `/api/v3/admin/*`）。
 3. **`src/EzWin.Desktop`（桌面管理端）**
-   - 架构说明：由于本机采用纯 CLI .NET 8 SDK（无完整 Visual Studio XamlCompiler 环境），`EzWin.Desktop` 采用纯代码声明式桌面宿主（承载与移动端完全对称的 11 组件 `DeclarativeUiEngine`、四大管理 ViewModel 与单目录非打包启动），确保代码与文档表述一致。
+   - 架构说明：`EzWin.Desktop` 采用 WinUI 3（`Microsoft.WindowsAppSDK` 非打包自包含模式，通过关闭 VS 专属 MRT/MSIX 打包任务实现纯 CLI `dotnet build` 零错误编译），承载与移动端完全对称的 11 组件 `DeclarativeUiEngine`、四大管理 ViewModel 与单目录非打包启动，确保代码与架构规范完全对齐。
    - `Clients/`：对接本机 `127.0.0.1` 的 HTTP + SSE 客户端。
    - `Renderer/`：纯代码实现的 11 个通用声明式 UI 组件渲染器（与移动端完全对称）。
    - `ViewModels/` & `Views/`：插件控制面板页、插件管理与配置页、设备配对管理页、宿主系统设置页及对应四大管理 ViewModel。
@@ -169,7 +169,7 @@ EzWinCommand/
 EzWinCommand/                              # 发行版根目录
 ├── EzWinCommand.exe                       # 桌面快捷方式与开始菜单入口（按需启动 GUI，若后台未运行则自动拉起 Host）
 ├── host/                                  # [后台内核] EzWin.Host.exe + EzWin.PluginAbstractions.dll
-├── desktop/                               # [桌面界面] EzWin.Desktop.exe (声明式桌面宿主)
+├── desktop/                               # [桌面界面] EzWin.Desktop.exe (WinUI 3 桌面管理宿主)
 │
 ├── plugins/                               # [插件目录] 预置 5 个官方插件；用户拖入新插件文件夹或导入 .ezplugin 均落于此
 │   ├── ezwin.media-playback/              #   ├── plugin.json

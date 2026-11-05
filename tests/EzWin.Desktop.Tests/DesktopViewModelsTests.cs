@@ -2,8 +2,10 @@ using System.IO;
 using System.Text.Json;
 using EzWin.Desktop.Clients;
 using EzWin.Desktop.Hosting;
+using EzWin.Desktop.Renderer;
 using EzWin.Desktop.ViewModels;
 using EzWin.PluginAbstractions;
+using EzWin.PluginAbstractions.Ui;
 using EzWin.Protocol;
 using Xunit;
 
@@ -215,6 +217,50 @@ public class DesktopViewModelsTests
         Assert.Single(vm.Cards);
         Assert.Equal("test.plugin-a", vm.Cards[0].PluginId);
         Assert.Equal("Test Plugin A", vm.Cards[0].PluginName);
+    }
+
+    [Fact]
+    public async Task ControlDashboardViewModel_WithUiRoot_BuildsUiModelAndHandlesVisualElement()
+    {
+        var client = new FakeEzWinHostClient
+        {
+            CatalogResult = new CatalogResponse
+            {
+                Plugins = new List<PluginCatalogItemDto>
+                {
+                    new()
+                    {
+                        Id = "test.plugin-with-ui",
+                        Name = "Plugin With UI",
+                        Version = "1.0.0",
+                        Ui = new UiDescriptor
+                        {
+                            Root = new SectionNode
+                            {
+                                Title = "Main Section",
+                                Collapsible = true,
+                                Children = new List<UiNode>
+                                {
+                                    new TextNode { Value = "Sample text" }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        };
+
+        var vm = new ControlDashboardViewModel(client);
+        await vm.InitializeAsync();
+
+        Assert.Single(vm.Cards);
+        var card = vm.Cards[0];
+        Assert.Equal("test.plugin-with-ui", card.PluginId);
+        Assert.NotNull(card.UiModel);
+        Assert.IsType<SectionElementModel>(card.UiModel);
+        var section = (SectionElementModel)card.UiModel;
+        Assert.True(section.Collapsible);
+        Assert.Equal("Main Section", section.Title);
     }
 
     [Fact]

@@ -1,5 +1,5 @@
 using System.Text.Json;
-using System.Windows;
+using Microsoft.UI.Xaml;
 using EzWin.PluginAbstractions.Ui;
 
 namespace EzWin.Desktop.Renderer;
@@ -24,11 +24,18 @@ public class DeclarativeUiEngine
     public static void Refresh(UiElementModel model, JsonElement stateRoot, string hostBaseUrl = "")
         => model.RefreshFromState(stateRoot, hostBaseUrl);
 
-    public static FrameworkElement CreateWpfElement(UiElementModel model)
+    public static UIElement CreateWinUiElement(UiElementModel model)
+        => DesktopUiControlFactory.CreateWinUiElement(model);
+
+    public static UIElement CreateControl(UiElementModel model)
         => DesktopUiControlFactory.CreateControl(model);
 
-    public static FrameworkElement CreateControl(UiElementModel model)
-        => DesktopUiControlFactory.CreateControl(model);
+    [Obsolete("Use CreateWinUiElement instead.")]
+    public static UIElement CreateWpfElement(UiElementModel model)
+        => DesktopUiControlFactory.CreateWinUiElement(model);
+
+    public static DesktopUiControlDescriptor DescribeControl(UiElementModel model)
+        => DesktopUiControlFactory.Describe(model);
 
     private UiElementModel ConvertNode(
         UiNode node,

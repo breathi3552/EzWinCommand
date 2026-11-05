@@ -1,9 +1,10 @@
 using System.IO;
-using System.Windows;
-using System.Windows.Controls;
-using System.Windows.Media;
+using Microsoft.UI;
+using Microsoft.UI.Text;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
 using EzWin.Desktop.ViewModels;
-using Microsoft.Win32;
 
 namespace EzWin.Desktop.Views;
 
@@ -54,15 +55,11 @@ public class PluginManagementView : UserControl
         };
         btnImport.Click += async (_, _) =>
         {
-            var ofd = new OpenFileDialog
+            var selectedFile = NativeFileDialog.ShowOpenFileDialog("Select Plugin Package");
+            if (!string.IsNullOrWhiteSpace(selectedFile) && File.Exists(selectedFile))
             {
-                Filter = "EzWin Plugin (*.ezplugin;*.zip)|*.ezplugin;*.zip|All Files (*.*)|*.*",
-                Title = "Select Plugin Package"
-            };
-            if (ofd.ShowDialog() == true)
-            {
-                using var stream = File.OpenRead(ofd.FileName);
-                await _vm.ImportPluginAsync(stream, Path.GetFileName(ofd.FileName));
+                using var stream = File.OpenRead(selectedFile);
+                await _vm.ImportPluginAsync(stream, Path.GetFileName(selectedFile));
             }
         };
         topBar.Children.Add(btnImport);
@@ -102,7 +99,6 @@ public class PluginManagementView : UserControl
         {
             Height = 260,
             AcceptsReturn = true,
-            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             FontFamily = new FontFamily("Consolas"),
             Text = _vm.CurrentConfigJson,
             Margin = new Thickness(0, 0, 0, 8)
@@ -134,7 +130,7 @@ public class PluginManagementView : UserControl
         _statusBlock = new TextBlock
         {
             Margin = new Thickness(0, 8, 0, 0),
-            Foreground = Brushes.DarkSlateGray
+            Foreground = new SolidColorBrush(Colors.DarkSlateGray)
         };
         Grid.SetRow(_statusBlock, 3);
         mainGrid.Children.Add(_statusBlock);
@@ -164,12 +160,12 @@ public class PluginManagementView : UserControl
         {
             var itemBorder = new Border
             {
-                BorderBrush = Brushes.LightGray,
+                BorderBrush = new SolidColorBrush(Colors.LightGray),
                 BorderThickness = new Thickness(1),
                 CornerRadius = new CornerRadius(4),
                 Padding = new Thickness(8),
                 Margin = new Thickness(0, 0, 0, 8),
-                Background = Brushes.White
+                Background = new SolidColorBrush(Colors.White)
             };
 
             var row = new Grid();
@@ -185,7 +181,7 @@ public class PluginManagementView : UserControl
             info.Children.Add(new TextBlock
             {
                 Text = $"Version: {p.Version} | Status: {p.Status}" + (p.HasStagingUpdate ? " [Staged update pending restart]" : "") + (p.IsPendingDelete ? " [Uninstall pending restart]" : ""),
-                Foreground = Brushes.DarkGray,
+                Foreground = new SolidColorBrush(Colors.DarkGray),
                 FontSize = 11
             });
             Grid.SetColumn(info, 0);

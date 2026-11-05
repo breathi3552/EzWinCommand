@@ -1,6 +1,11 @@
-using System.Windows;
-using System.Windows.Controls;
-using System.Windows.Media;
+using Windows.Graphics;
+using Windows.UI;
+using Microsoft.UI;
+using Microsoft.UI.Text;
+using Microsoft.UI.Windowing;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
 using EzWin.Desktop.ViewModels;
 
 namespace EzWin.Desktop.Views;
@@ -9,17 +14,26 @@ public class MainWindow : Window
 {
     private readonly MainWindowViewModel _vm;
     private readonly ContentControl _contentPresenter;
+    private bool _isInitialized;
 
     public MainWindow(MainWindowViewModel vm)
     {
         _vm = vm;
 
         Title = "EzWinCommand Desktop";
-        Width = 920;
-        Height = 650;
-        MinHeight = 500;
-        MinWidth = 700;
-        WindowStartupLocation = WindowStartupLocation.CenterScreen;
+
+        // Set window size via AppWindow
+        try
+        {
+            var hWnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
+            var windowId = Win32Interop.GetWindowIdFromWindow(hWnd);
+            var appWindow = AppWindow.GetFromWindowId(windowId);
+            appWindow?.Resize(new SizeInt32(920, 650));
+        }
+        catch
+        {
+            // AppWindow resize fallback
+        }
 
         // When desktop window is closed, directly exit EzWin.Desktop process to release all UI memory
         // Background EzWin.Host continues running silently (architecture 5.1/5.2)
@@ -35,8 +49,8 @@ public class MainWindow : Window
         // Left Navigation Sidebar
         var sidebar = new Border
         {
-            Background = new SolidColorBrush(Color.FromRgb(245, 246, 248)),
-            BorderBrush = Brushes.LightGray,
+            Background = new SolidColorBrush(Color.FromArgb(255, 245, 246, 248)),
+            BorderBrush = new SolidColorBrush(Colors.LightGray),
             BorderThickness = new Thickness(0, 0, 1, 0),
             Padding = new Thickness(12)
         };
@@ -60,7 +74,7 @@ public class MainWindow : Window
                 HorizontalContentAlignment = HorizontalAlignment.Left,
                 Padding = new Thickness(12, 8, 12, 8),
                 Margin = new Thickness(0, 0, 0, 6),
-                Background = Brushes.Transparent,
+                Background = new SolidColorBrush(Colors.Transparent),
                 BorderThickness = new Thickness(0),
                 FontSize = 14
             };
@@ -88,10 +102,14 @@ public class MainWindow : Window
 
         Content = rootGrid;
 
-        Loaded += async (_, _) =>
+        Activated += async (_, _) =>
         {
-            await _vm.InitializeAsync();
-            UpdateActiveView(DesktopNavigationPage.Dashboard);
+            if (!_isInitialized)
+            {
+                _isInitialized = true;
+                await _vm.InitializeAsync();
+                UpdateActiveView(DesktopNavigationPage.Dashboard);
+            }
         };
     }
 

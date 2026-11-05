@@ -426,42 +426,108 @@ public class DeclarativeUiEngineTests
     }
 
     [Fact]
-    public void DesktopUiControlFactory_CreateControl_CreatesCorrespondingWpfElements()
+    public void DesktopUiControlFactory_Describe_MapsAllElevenModelsToWinUi3ControlTypes()
     {
-        RunInSta(() =>
-        {
-            var textModel = new TextElementModel { ResolvedText = "Hello" };
-            var control = DesktopUiControlFactory.CreateControl(textModel);
-            Assert.NotNull(control);
-            Assert.IsType<System.Windows.Controls.TextBlock>(control);
+        // 1. Collapsible Section -> Expander
+        var collSection = new SectionElementModel { Collapsible = true, Title = "Collapsible" };
+        var collDesc = DesktopUiControlFactory.Describe(collSection);
+        Assert.Equal(typeof(Microsoft.UI.Xaml.Controls.Expander), collDesc.TargetControlType);
+        Assert.Equal(nameof(Microsoft.UI.Xaml.Controls.Expander), collDesc.ControlTypeName);
+        Assert.Equal("Layout", collDesc.Category);
 
-            var engineControl = DeclarativeUiEngine.CreateControl(textModel);
-            Assert.NotNull(engineControl);
-            Assert.IsType<System.Windows.Controls.TextBlock>(engineControl);
-        });
+        // 2. Fixed Section -> Border
+        var fixedSection = new SectionElementModel { Collapsible = false, Title = "Fixed" };
+        var fixedDesc = DesktopUiControlFactory.Describe(fixedSection);
+        Assert.Equal(typeof(Microsoft.UI.Xaml.Controls.Border), fixedDesc.TargetControlType);
+        Assert.Equal(nameof(Microsoft.UI.Xaml.Controls.Border), fixedDesc.ControlTypeName);
+        Assert.Equal("Layout", fixedDesc.Category);
+
+        // 3. Row -> StackPanel
+        var row = new RowElementModel();
+        var rowDesc = DesktopUiControlFactory.Describe(row);
+        Assert.Equal(typeof(Microsoft.UI.Xaml.Controls.StackPanel), rowDesc.TargetControlType);
+        Assert.Equal("Layout", rowDesc.Category);
+
+        // 4. Column -> StackPanel
+        var col = new ColumnElementModel();
+        var colDesc = DesktopUiControlFactory.Describe(col);
+        Assert.Equal(typeof(Microsoft.UI.Xaml.Controls.StackPanel), colDesc.TargetControlType);
+        Assert.Equal("Layout", colDesc.Category);
+
+        // 5. Text -> TextBlock
+        var text = new TextElementModel { ResolvedText = "Hello WinUI 3" };
+        var textDesc = DesktopUiControlFactory.Describe(text);
+        Assert.Equal(typeof(Microsoft.UI.Xaml.Controls.TextBlock), textDesc.TargetControlType);
+        Assert.Equal("Display", textDesc.Category);
+
+        // 6. Image -> Image
+        var img = new ImageElementModel { ResolvedSource = "http://localhost/icon.png" };
+        var imgDesc = DesktopUiControlFactory.Describe(img);
+        Assert.Equal(typeof(Microsoft.UI.Xaml.Controls.Image), imgDesc.TargetControlType);
+        Assert.Equal("Display", imgDesc.Category);
+
+        // 7. Progress -> ProgressBar
+        var progress = new ProgressElementModel { ResolvedValue = 42 };
+        var progDesc = DesktopUiControlFactory.Describe(progress);
+        Assert.Equal(typeof(Microsoft.UI.Xaml.Controls.ProgressBar), progDesc.TargetControlType);
+        Assert.Equal("Display", progDesc.Category);
+
+        // 8. Button -> Button
+        var btn = new ButtonElementModel { Label = "Click Me" };
+        var btnDesc = DesktopUiControlFactory.Describe(btn);
+        Assert.Equal(typeof(Microsoft.UI.Xaml.Controls.Button), btnDesc.TargetControlType);
+        Assert.Equal("Action", btnDesc.Category);
+
+        // 9. Input -> TextBox
+        var inp = new InputElementModel { CurrentText = "Query" };
+        var inpDesc = DesktopUiControlFactory.Describe(inp);
+        Assert.Equal(typeof(Microsoft.UI.Xaml.Controls.TextBox), inpDesc.TargetControlType);
+        Assert.Equal("Input", inpDesc.Category);
+
+        // 10. Switch -> ToggleSwitch (WinUI 3 native)
+        var sw = new SwitchElementModel { Label = "Toggle", IsChecked = true };
+        var swDesc = DesktopUiControlFactory.Describe(sw);
+        Assert.Equal(typeof(Microsoft.UI.Xaml.Controls.ToggleSwitch), swDesc.TargetControlType);
+        Assert.Equal("Input", swDesc.Category);
+
+        // 11. Select -> ComboBox
+        var sel = new SelectElementModel { SelectedValue = "opt1" };
+        var selDesc = DesktopUiControlFactory.Describe(sel);
+        Assert.Equal(typeof(Microsoft.UI.Xaml.Controls.ComboBox), selDesc.TargetControlType);
+        Assert.Equal("Input", selDesc.Category);
+
+        // 12. Slider -> Slider
+        var slider = new SliderElementModel { CurrentValue = 50 };
+        var sliderDesc = DesktopUiControlFactory.Describe(slider);
+        Assert.Equal(typeof(Microsoft.UI.Xaml.Controls.Slider), sliderDesc.TargetControlType);
+        Assert.Equal("Input", sliderDesc.Category);
     }
 
-    private static void RunInSta(Action action)
+    [Fact]
+    public void DeclarativeUiEngine_DescribeControl_DelegatesToControlFactory()
     {
-        Exception? ex = null;
-        var thread = new Thread(() =>
-        {
-            try
-            {
-                action();
-            }
-            catch (Exception e)
-            {
-                ex = e;
-            }
-        });
-        thread.SetApartmentState(ApartmentState.STA);
-        thread.Start();
-        thread.Join();
+        var text = new TextElementModel { ResolvedText = "Engine Delegation" };
+        var desc = DeclarativeUiEngine.DescribeControl(text);
 
-        if (ex != null)
-        {
-            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(ex).Throw();
-        }
+        Assert.NotNull(desc);
+        Assert.Equal(typeof(Microsoft.UI.Xaml.Controls.TextBlock), desc.TargetControlType);
+        Assert.Same(text, desc.SourceModel);
+    }
+
+    private class CustomUnknownUiModel : UiElementModel
+    {
+        public override void RefreshFromState(System.Text.Json.JsonElement stateRoot, string hostBaseUrl = "") { }
+    }
+
+    [Fact]
+    public void DesktopUiControlFactory_Describe_UnknownModel_MapsToTextBlock()
+    {
+        var unknown = new CustomUnknownUiModel();
+        var desc = DesktopUiControlFactory.Describe(unknown);
+
+        Assert.NotNull(desc);
+        Assert.Equal(typeof(Microsoft.UI.Xaml.Controls.TextBlock), desc.TargetControlType);
+        Assert.Equal("Unknown", desc.Category);
+        Assert.Same(unknown, desc.SourceModel);
     }
 }

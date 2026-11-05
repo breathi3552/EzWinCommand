@@ -5,6 +5,7 @@
 
   <ItemGroup>
     <!-- Core & Validation -->
+    <PackageVersion Include="Microsoft.WindowsAppSDK" Version="1.6.240923002" />
     <PackageVersion Include="Microsoft.Extensions.Logging.Abstractions" Version="8.0.2" />
     <PackageVersion Include="JsonSchema.Net" Version="7.3.0" />
 

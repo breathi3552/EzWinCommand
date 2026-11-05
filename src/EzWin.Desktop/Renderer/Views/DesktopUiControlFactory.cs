@@ -1,37 +1,73 @@
-using System.Windows;
-using System.Windows.Controls;
+using Microsoft.UI;
+using Microsoft.UI.Text;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Imaging;
 
 namespace EzWin.Desktop.Renderer;
 
 public static class DesktopUiControlFactory
 {
-    public static FrameworkElement CreateControl(UiElementModel model)
+    /// <summary>
+    /// 获取声明式 UI 模型到 WinUI 3 控件的强类型描述符（可在无 UI 线程/无 XAML 上下文的测试中验证）。
+    /// </summary>
+    public static DesktopUiControlDescriptor Describe(UiElementModel model)
     {
         return model switch
         {
-            SectionElementModel sec => CreateWpfSection(sec),
-            RowElementModel row => CreateWpfRow(row),
-            ColumnElementModel col => CreateWpfColumn(col),
-            TextElementModel txt => CreateWpfText(txt),
-            ImageElementModel img => CreateWpfImage(img),
-            ProgressElementModel prog => CreateWpfProgress(prog),
-            ButtonElementModel btn => CreateWpfButton(btn),
-            InputElementModel inp => CreateWpfInput(inp),
-            SwitchElementModel sw => CreateWpfSwitch(sw),
-            SelectElementModel sel => CreateWpfSelect(sel),
-            SliderElementModel sl => CreateWpfSlider(sl),
+            SectionElementModel sec => new DesktopUiControlDescriptor(
+                sec.Collapsible ? typeof(Expander) : typeof(Border),
+                sec.Collapsible ? nameof(Expander) : nameof(Border),
+                "Layout",
+                sec),
+            RowElementModel row => new DesktopUiControlDescriptor(typeof(StackPanel), nameof(StackPanel), "Layout", row),
+            ColumnElementModel col => new DesktopUiControlDescriptor(typeof(StackPanel), nameof(StackPanel), "Layout", col),
+            TextElementModel txt => new DesktopUiControlDescriptor(typeof(TextBlock), nameof(TextBlock), "Display", txt),
+            ImageElementModel img => new DesktopUiControlDescriptor(typeof(Image), nameof(Image), "Display", img),
+            ProgressElementModel prog => new DesktopUiControlDescriptor(typeof(ProgressBar), nameof(ProgressBar), "Display", prog),
+            ButtonElementModel btn => new DesktopUiControlDescriptor(typeof(Button), nameof(Button), "Action", btn),
+            InputElementModel inp => new DesktopUiControlDescriptor(typeof(TextBox), nameof(TextBox), "Input", inp),
+            SwitchElementModel sw => new DesktopUiControlDescriptor(typeof(ToggleSwitch), nameof(ToggleSwitch), "Input", sw),
+            SelectElementModel sel => new DesktopUiControlDescriptor(typeof(ComboBox), nameof(ComboBox), "Input", sel),
+            SliderElementModel sl => new DesktopUiControlDescriptor(typeof(Slider), nameof(Slider), "Input", sl),
+            _ => new DesktopUiControlDescriptor(typeof(TextBlock), nameof(TextBlock), "Unknown", model)
+        };
+    }
+
+    /// <summary>
+    /// 构造真实的 WinUI 3 UIElement 控件树（需在 WinUI 3 线程及 XAML 运行时上下文中调用）。
+    /// </summary>
+    public static UIElement CreateWinUiElement(UiElementModel model)
+    {
+        return model switch
+        {
+            SectionElementModel sec => CreateWinUiSection(sec),
+            RowElementModel row => CreateWinUiRow(row),
+            ColumnElementModel col => CreateWinUiColumn(col),
+            TextElementModel txt => CreateWinUiText(txt),
+            ImageElementModel img => CreateWinUiImage(img),
+            ProgressElementModel prog => CreateWinUiProgress(prog),
+            ButtonElementModel btn => CreateWinUiButton(btn),
+            InputElementModel inp => CreateWinUiInput(inp),
+            SwitchElementModel sw => CreateWinUiSwitch(sw),
+            SelectElementModel sel => CreateWinUiSelect(sel),
+            SliderElementModel sl => CreateWinUiSlider(sl),
             _ => new TextBlock { Text = "[Unknown UI Element]" }
         };
     }
 
-    public static FrameworkElement CreateWpfElement(UiElementModel model) => CreateControl(model);
+    public static UIElement CreateControl(UiElementModel model) => CreateWinUiElement(model);
 
-    private static FrameworkElement CreateWpfSection(SectionElementModel model)
+    [Obsolete("Use CreateWinUiElement instead.")]
+    public static UIElement CreateWpfElement(UiElementModel model) => CreateWinUiElement(model);
+
+    private static UIElement CreateWinUiSection(SectionElementModel model)
     {
         var container = new StackPanel { Margin = new Thickness(0, 4, 0, 8) };
         foreach (var child in model.Children)
         {
-            container.Children.Add(CreateControl(child));
+            container.Children.Add(CreateWinUiElement(child));
         }
 
         if (model.Collapsible)
@@ -43,21 +79,36 @@ public static class DesktopUiControlFactory
                 Content = container,
                 Margin = new Thickness(0, 4, 0, 4)
             };
-            expander.Expanded += (_, _) => model.IsCollapsed = false;
+            expander.Expanding += (_, _) => model.IsCollapsed = false;
             expander.Collapsed += (_, _) => model.IsCollapsed = true;
             return expander;
         }
 
-        var group = new GroupBox
+        var border = new Border
         {
-            Header = model.Title,
-            Content = container,
-            Margin = new Thickness(0, 4, 0, 4)
+            BorderBrush = new SolidColorBrush(Colors.LightGray),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(4),
+            Padding = new Thickness(12, 8, 12, 8),
+            Margin = new Thickness(0, 4, 0, 8)
         };
-        return group;
+
+        var groupStack = new StackPanel();
+        if (!string.IsNullOrWhiteSpace(model.Title))
+        {
+            groupStack.Children.Add(new TextBlock
+            {
+                Text = model.Title,
+                FontWeight = FontWeights.SemiBold,
+                Margin = new Thickness(0, 0, 0, 8)
+            });
+        }
+        groupStack.Children.Add(container);
+        border.Child = groupStack;
+        return border;
     }
 
-    private static FrameworkElement CreateWpfRow(RowElementModel model)
+    private static UIElement CreateWinUiRow(RowElementModel model)
     {
         var panel = new StackPanel
         {
@@ -66,14 +117,17 @@ public static class DesktopUiControlFactory
         };
         foreach (var child in model.Children)
         {
-            var element = CreateControl(child);
-            element.Margin = new Thickness(4, 0, 4, 0);
+            var element = CreateWinUiElement(child);
+            if (element is FrameworkElement fe)
+            {
+                fe.Margin = new Thickness(4, 0, 4, 0);
+            }
             panel.Children.Add(element);
         }
         return panel;
     }
 
-    private static FrameworkElement CreateWpfColumn(ColumnElementModel model)
+    private static UIElement CreateWinUiColumn(ColumnElementModel model)
     {
         var panel = new StackPanel
         {
@@ -82,35 +136,49 @@ public static class DesktopUiControlFactory
         };
         foreach (var child in model.Children)
         {
-            var element = CreateControl(child);
-            element.Margin = new Thickness(0, 4, 0, 4);
+            var element = CreateWinUiElement(child);
+            if (element is FrameworkElement fe)
+            {
+                fe.Margin = new Thickness(0, 4, 0, 4);
+            }
             panel.Children.Add(element);
         }
         return panel;
     }
 
-    private static FrameworkElement CreateWpfText(TextElementModel model)
+    private static UIElement CreateWinUiText(TextElementModel model)
     {
         var tb = new TextBlock
         {
             Text = model.ResolvedText,
             Margin = new Thickness(0, 2, 0, 2)
         };
-        if (model.Variant == "title") tb.FontSize = 18;
-        else if (model.Variant == "subtitle") tb.FontSize = 14;
-        else if (model.Variant == "caption") tb.FontSize = 10;
+        if (model.Variant == "title")
+        {
+            tb.FontSize = 18;
+            tb.FontWeight = FontWeights.Bold;
+        }
+        else if (model.Variant == "subtitle")
+        {
+            tb.FontSize = 14;
+            tb.FontWeight = FontWeights.Medium;
+        }
+        else if (model.Variant == "caption")
+        {
+            tb.FontSize = 10;
+        }
 
         model.PropertyChanged += (_, e) =>
         {
             if (e.PropertyName == nameof(model.ResolvedText))
             {
-                tb.Dispatcher.Invoke(() => tb.Text = model.ResolvedText);
+                tb.DispatcherQueue?.TryEnqueue(() => tb.Text = model.ResolvedText);
             }
         };
         return tb;
     }
 
-    private static FrameworkElement CreateWpfImage(ImageElementModel model)
+    private static UIElement CreateWinUiImage(ImageElementModel model)
     {
         var image = new Image
         {
@@ -118,10 +186,29 @@ public static class DesktopUiControlFactory
             Height = 64,
             Margin = new Thickness(4)
         };
+
+        if (Uri.TryCreate(model.ResolvedSource, UriKind.Absolute, out var uri))
+        {
+            image.Source = new BitmapImage(uri);
+        }
+
+        model.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(model.ResolvedSource))
+            {
+                image.DispatcherQueue?.TryEnqueue(() =>
+                {
+                    if (Uri.TryCreate(model.ResolvedSource, UriKind.Absolute, out var updatedUri))
+                    {
+                        image.Source = new BitmapImage(updatedUri);
+                    }
+                });
+            }
+        };
         return image;
     }
 
-    private static FrameworkElement CreateWpfProgress(ProgressElementModel model)
+    private static UIElement CreateWinUiProgress(ProgressElementModel model)
     {
         var pb = new ProgressBar
         {
@@ -134,13 +221,13 @@ public static class DesktopUiControlFactory
         {
             if (e.PropertyName == nameof(model.ResolvedValue))
             {
-                pb.Dispatcher.Invoke(() => pb.Value = model.ResolvedValue);
+                pb.DispatcherQueue?.TryEnqueue(() => pb.Value = model.ResolvedValue);
             }
         };
         return pb;
     }
 
-    private static FrameworkElement CreateWpfButton(ButtonElementModel model)
+    private static UIElement CreateWinUiButton(ButtonElementModel model)
     {
         var btn = new Button
         {
@@ -153,7 +240,7 @@ public static class DesktopUiControlFactory
 
         model.PropertyChanged += (_, e) =>
         {
-            btn.Dispatcher.Invoke(() =>
+            btn.DispatcherQueue?.TryEnqueue(() =>
             {
                 if (model.IsLoading)
                 {
@@ -175,7 +262,7 @@ public static class DesktopUiControlFactory
         return btn;
     }
 
-    private static FrameworkElement CreateWpfInput(InputElementModel model)
+    private static UIElement CreateWinUiInput(InputElementModel model)
     {
         var tb = new TextBox
         {
@@ -187,28 +274,27 @@ public static class DesktopUiControlFactory
         return tb;
     }
 
-    private static FrameworkElement CreateWpfSwitch(SwitchElementModel model)
+    private static UIElement CreateWinUiSwitch(SwitchElementModel model)
     {
-        var cb = new CheckBox
+        var toggle = new ToggleSwitch
         {
-            Content = model.Label,
-            IsChecked = model.IsChecked,
+            Header = model.Label,
+            IsOn = model.IsChecked,
             Margin = new Thickness(4)
         };
-        cb.Checked += async (_, _) => await model.ToggleAsync(true);
-        cb.Unchecked += async (_, _) => await model.ToggleAsync(false);
+        toggle.Toggled += async (_, _) => await model.ToggleAsync(toggle.IsOn);
 
         model.PropertyChanged += (_, e) =>
         {
             if (e.PropertyName == nameof(model.IsChecked))
             {
-                cb.Dispatcher.Invoke(() => cb.IsChecked = model.IsChecked);
+                toggle.DispatcherQueue?.TryEnqueue(() => toggle.IsOn = model.IsChecked);
             }
         };
-        return cb;
+        return toggle;
     }
 
-    private static FrameworkElement CreateWpfSelect(SelectElementModel model)
+    private static UIElement CreateWinUiSelect(SelectElementModel model)
     {
         var combo = new ComboBox
         {
@@ -229,7 +315,7 @@ public static class DesktopUiControlFactory
 
         model.PropertyChanged += (_, e) =>
         {
-            combo.Dispatcher.Invoke(() =>
+            combo.DispatcherQueue?.TryEnqueue(() =>
             {
                 if (e.PropertyName == nameof(model.Options))
                 {
@@ -245,14 +331,13 @@ public static class DesktopUiControlFactory
         return combo;
     }
 
-    private static FrameworkElement CreateWpfSlider(SliderElementModel model)
+    private static UIElement CreateWinUiSlider(SliderElementModel model)
     {
         var slider = new Slider
         {
             Minimum = model.Min,
             Maximum = model.Max,
-            SmallChange = model.Step,
-            LargeChange = model.Step * 5,
+            StepFrequency = model.Step,
             Value = model.CurrentValue,
             Margin = new Thickness(4),
             MinWidth = 160
@@ -260,20 +345,18 @@ public static class DesktopUiControlFactory
 
         slider.ValueChanged += (_, e) =>
         {
-            if (slider.IsMouseCaptureWithin)
-            {
-                model.OnDragDelta(e.NewValue);
-            }
+            model.OnDragDelta(e.NewValue);
         };
 
-        slider.PreviewMouseDown += (_, _) => model.OnDragStart();
-        slider.PreviewMouseUp += async (_, _) => await model.OnDragEndAsync(slider.Value);
+        slider.PointerPressed += (_, _) => model.OnDragStart();
+        slider.PointerReleased += async (_, _) => await model.OnDragEndAsync(slider.Value);
+        slider.PointerCaptureLost += async (_, _) => await model.OnDragEndAsync(slider.Value);
 
         model.PropertyChanged += (_, e) =>
         {
             if (e.PropertyName == nameof(model.CurrentValue) && !model.IsDragging)
             {
-                slider.Dispatcher.Invoke(() => slider.Value = model.CurrentValue);
+                slider.DispatcherQueue?.TryEnqueue(() => slider.Value = model.CurrentValue);
             }
         };
         return slider;

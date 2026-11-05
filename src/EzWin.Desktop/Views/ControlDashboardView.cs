@@ -1,6 +1,8 @@
-using System.Windows;
-using System.Windows.Controls;
-using System.Windows.Media;
+using Microsoft.UI;
+using Microsoft.UI.Text;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
 using EzWin.Desktop.ViewModels;
 
 namespace EzWin.Desktop.Views;
@@ -45,7 +47,7 @@ public class ControlDashboardView : UserControl
             _cardsPanel.Children.Add(new TextBlock
             {
                 Text = "No active plugins loaded. Enable plugins in the Plugin Management tab.",
-                Foreground = Brushes.Gray,
+                Foreground = new SolidColorBrush(Colors.Gray),
                 Margin = new Thickness(0, 16, 0, 0)
             });
             return;
@@ -55,12 +57,12 @@ public class ControlDashboardView : UserControl
         {
             var cardBorder = new Border
             {
-                BorderBrush = Brushes.LightGray,
+                BorderBrush = new SolidColorBrush(Colors.LightGray),
                 BorderThickness = new Thickness(1),
                 CornerRadius = new CornerRadius(6),
                 Padding = new Thickness(12),
                 Margin = new Thickness(0, 0, 0, 12),
-                Background = Brushes.White
+                Background = new SolidColorBrush(Colors.White)
             };
 
             var cardStack = new StackPanel();

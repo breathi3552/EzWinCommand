@@ -1,6 +1,9 @@
-using System.Windows;
-using System.Windows.Controls;
-using System.Windows.Media;
+using Windows.UI;
+using Microsoft.UI;
+using Microsoft.UI.Text;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
 using EzWin.Desktop.ViewModels;
 
 namespace EzWin.Desktop.Views;
@@ -32,10 +35,10 @@ public class DevicePairingView : UserControl
         // 1. Active Pairing Card
         _activePairingCard = new Border
         {
-            BorderBrush = Brushes.SteelBlue,
+            BorderBrush = new SolidColorBrush(Colors.SteelBlue),
             BorderThickness = new Thickness(1.5),
             CornerRadius = new CornerRadius(8),
-            Background = new SolidColorBrush(Color.FromRgb(240, 248, 255)),
+            Background = new SolidColorBrush(Color.FromArgb(255, 240, 248, 255)),
             Padding = new Thickness(16),
             Margin = new Thickness(0, 0, 0, 16)
         };
@@ -54,7 +57,7 @@ public class DevicePairingView : UserControl
             Text = "----",
             FontSize = 36,
             FontWeight = FontWeights.Bold,
-            Foreground = Brushes.DarkBlue,
+            Foreground = new SolidColorBrush(Colors.DarkBlue),
             Margin = new Thickness(0, 4, 0, 8)
         };
         cardStack.Children.Add(_codeText);
@@ -62,7 +65,7 @@ public class DevicePairingView : UserControl
         _pairInfoText = new TextBlock
         {
             Text = "No active pairing request. Initiate pairing from EzWinCommand on your phone.",
-            Foreground = Brushes.DimGray,
+            Foreground = new SolidColorBrush(Colors.DimGray),
             Margin = new Thickness(0, 0, 0, 8)
         };
         cardStack.Children.Add(_pairInfoText);
@@ -107,7 +110,7 @@ public class DevicePairingView : UserControl
         _statusBlock = new TextBlock
         {
             Margin = new Thickness(0, 8, 0, 0),
-            Foreground = Brushes.DarkSlateGray
+            Foreground = new SolidColorBrush(Colors.DarkSlateGray)
         };
         mainPanel.Children.Add(_statusBlock);
 
@@ -150,7 +153,7 @@ public class DevicePairingView : UserControl
             _devicesListPanel.Children.Add(new TextBlock
             {
                 Text = "No paired devices yet.",
-                Foreground = Brushes.Gray,
+                Foreground = new SolidColorBrush(Colors.Gray),
                 Margin = new Thickness(0, 8, 0, 0)
             });
             return;
@@ -160,12 +163,12 @@ public class DevicePairingView : UserControl
         {
             var itemBorder = new Border
             {
-                BorderBrush = Brushes.LightGray,
+                BorderBrush = new SolidColorBrush(Colors.LightGray),
                 BorderThickness = new Thickness(1),
                 CornerRadius = new CornerRadius(4),
                 Padding = new Thickness(8),
                 Margin = new Thickness(0, 0, 0, 6),
-                Background = Brushes.White
+                Background = new SolidColorBrush(Colors.White)
             };
 
             var row = new Grid();
@@ -181,7 +184,7 @@ public class DevicePairingView : UserControl
             info.Children.Add(new TextBlock
             {
                 Text = $"ID: {dev.DeviceId} | Paired: {dev.CreatedAt:g}" + (dev.LastSeenAt != default ? $" | Last Seen: {dev.LastSeenAt:g}" : ""),
-                Foreground = Brushes.DarkGray,
+                Foreground = new SolidColorBrush(Colors.DarkGray),
                 FontSize = 11
             });
             Grid.SetColumn(info, 0);
@@ -195,31 +198,25 @@ public class DevicePairingView : UserControl
                 Margin = new Thickness(0, 0, 6, 0),
                 Padding = new Thickness(6, 2, 6, 2)
             };
-            btnRename.Click += (_, _) =>
+            btnRename.Click += async (_, _) =>
             {
-                var prompt = new Window
+                if (XamlRoot != null)
                 {
-                    Title = "Rename Device",
-                    Width = 320,
-                    Height = 150,
-                    WindowStartupLocation = WindowStartupLocation.CenterScreen
-                };
-                var sp = new StackPanel { Margin = new Thickness(12) };
-                sp.Children.Add(new TextBlock { Text = "Enter new device name:", Margin = new Thickness(0, 0, 0, 8) });
-                var txt = new TextBox { Text = dev.DeviceName, Margin = new Thickness(0, 0, 0, 12) };
-                sp.Children.Add(txt);
-                var btnOk = new Button { Content = "OK", Padding = new Thickness(12, 4, 12, 4), HorizontalAlignment = HorizontalAlignment.Right };
-                btnOk.Click += async (_, _) =>
-                {
-                    prompt.Close();
-                    if (!string.IsNullOrWhiteSpace(txt.Text))
+                    var txt = new TextBox { Text = dev.DeviceName, Margin = new Thickness(0, 8, 0, 0) };
+                    var dialog = new ContentDialog
+                    {
+                        Title = "Rename Device",
+                        Content = txt,
+                        PrimaryButtonText = "OK",
+                        CloseButtonText = "Cancel",
+                        XamlRoot = XamlRoot
+                    };
+                    var res = await dialog.ShowAsync();
+                    if (res == ContentDialogResult.Primary && !string.IsNullOrWhiteSpace(txt.Text))
                     {
                         await _vm.RenameDeviceAsync(dev.DeviceId, txt.Text.Trim());
                     }
-                };
-                sp.Children.Add(btnOk);
-                prompt.Content = sp;
-                prompt.ShowDialog();
+                }
             };
             actions.Children.Add(btnRename);
 
@@ -230,8 +227,23 @@ public class DevicePairingView : UserControl
             };
             btnRevoke.Click += async (_, _) =>
             {
-                var confirm = MessageBox.Show($"Are you sure you want to revoke access for '{dev.DeviceName}'?", "Confirm Revoke", MessageBoxButton.YesNo);
-                if (confirm == MessageBoxResult.Yes)
+                if (XamlRoot != null)
+                {
+                    var dialog = new ContentDialog
+                    {
+                        Title = "Confirm Revoke",
+                        Content = $"Are you sure you want to revoke access for '{dev.DeviceName}'?",
+                        PrimaryButtonText = "Yes",
+                        CloseButtonText = "No",
+                        XamlRoot = XamlRoot
+                    };
+                    var res = await dialog.ShowAsync();
+                    if (res == ContentDialogResult.Primary)
+                    {
+                        await _vm.RevokeDeviceAsync(dev.DeviceId);
+                    }
+                }
+                else
                 {
                     await _vm.RevokeDeviceAsync(dev.DeviceId);
                 }
