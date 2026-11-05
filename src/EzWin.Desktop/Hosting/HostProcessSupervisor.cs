@@ -113,15 +113,18 @@ public class HostProcessSupervisor
     private readonly IHostProbe _probe;
     private readonly IHostProcessStarter _starter;
     private readonly TimeSpan _pollInterval;
+    private readonly TimeSpan _defaultTimeout;
 
     public HostProcessSupervisor(
         IHostProbe? probe = null,
         IHostProcessStarter? starter = null,
-        TimeSpan? pollInterval = null)
+        TimeSpan? pollInterval = null,
+        TimeSpan? defaultTimeout = null)
     {
         _probe = probe ?? new DefaultHostProbe();
         _starter = starter ?? new DefaultHostProcessStarter();
         _pollInterval = pollInterval ?? TimeSpan.FromMilliseconds(150);
+        _defaultTimeout = defaultTimeout ?? TimeSpan.FromSeconds(10);
     }
 
     public async Task EnsureHostRunningAsync(
@@ -143,7 +146,7 @@ public class HostProcessSupervisor
         }
 
         // 3. Poll until online or timeout
-        var maxWait = timeout ?? TimeSpan.FromSeconds(10);
+        var maxWait = timeout ?? _defaultTimeout;
         var stopwatch = Stopwatch.StartNew();
 
         while (stopwatch.Elapsed < maxWait)

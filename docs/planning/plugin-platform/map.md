@@ -72,7 +72,7 @@ labels: [wayfinder:map]
 | :--- | :--- | :--- | :--- |
 | [18](tickets/18-host-port-binding-and-lan-identity.md) | EzWin.Host 真实 Kestrel 端口绑定（0.0.0.0:8080）与 /api/v3/identity 局域网 IP/端口真实暴露 | done | - |
 | [19](tickets/19-bundled-official-plugins-and-dual-directory-scan.md) | 五大官方插件随包内置部署（bundled-plugins）与宿主双目录合并加载（剔除测试假插件） | done | 18 |
-| [20](tickets/20-desktop-winui3-bootstrap-and-async-host-probe.md) | WinUI 3 桌面端进程启动加固（XamlCheckProcessRequirements、XamlControlsResources）与非阻塞秒开主窗口 | ready-for-agent | 18 |
+| [20](tickets/20-desktop-winui3-bootstrap-and-async-host-probe.md) | WinUI 3 桌面端进程启动加固（XamlCheckProcessRequirements、XamlControlsResources）与非阻塞秒开主窗口 | done | 18 |
 | [21](tickets/21-desktop-ui-thread-creation-and-error-banner.md) | 移除桌面端静默吞异常代码（catch { VisualElement = null }）并实现命令执行错误提示横幅 | ready-for-agent | 20 |
 | [22](tickets/22-desktop-global-sse-event-stream-wiring.md) | 桌面端全局 SSE 实时事件流接入（断线自动重连、revision 快照补偿与跨页面实时分发） | ready-for-agent | 20 |
 | [23](tickets/23-desktop-device-pairing-view-realtime-and-lan-urls.md) | 桌面端“设备配对”视图补完（本机局域网连接地址展示、SSE 实时弹出 4 位配对码与倒计时） | ready-for-agent | 18, 22 |

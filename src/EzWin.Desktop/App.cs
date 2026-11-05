@@ -14,6 +14,21 @@ public class App : Application
     public App(HostProcessSupervisor supervisor)
     {
         _supervisor = supervisor;
+
+        UnhandledException += (_, e) =>
+        {
+            Console.Error.WriteLine($"[EzWin.Desktop UnhandledException] {e.Exception}");
+            e.Handled = true;
+        };
+
+        try
+        {
+            Resources.MergedDictionaries.Add(new Microsoft.UI.Xaml.Controls.XamlControlsResources());
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"[EzWin.Desktop] Failed to load XamlControlsResources: {ex.Message}");
+        }
     }
 
     protected override void OnLaunched(LaunchActivatedEventArgs args)

@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using EzWin.Desktop.Hosting;
 
 namespace EzWin.Desktop;
@@ -10,21 +11,25 @@ namespace EzWin.Desktop;
 /// </summary>
 public static class Program
 {
+    [DllImport("Microsoft.ui.xaml.dll")]
+    private static extern void XamlCheckProcessRequirements();
+
     [STAThread]
     public static void Main(string[] args)
     {
-        var supervisor = new HostProcessSupervisor();
+        // 1. Check WinAppSDK process requirements before starting XAML runtime
         try
         {
-            // 1. Ensure background host is running (silent auto-launch if needed)
-            supervisor.EnsureHostRunningAsync().GetAwaiter().GetResult();
+            XamlCheckProcessRequirements();
         }
         catch (Exception ex)
         {
-            Console.WriteLine($"[Warning] Could not connect to or start EzWin.Host: {ex.Message}");
+            Console.Error.WriteLine($"[Warning] XamlCheckProcessRequirements failed: {ex.Message}");
         }
 
-        // 2. Initialize WinUI 3 application and run message pump
+        var supervisor = new HostProcessSupervisor();
+
+        // 2. Initialize WinUI 3 application and run message pump (non-blocking instant window display)
         WinRT.ComWrappersSupport.InitializeComWrappers();
         Microsoft.UI.Xaml.Application.Start((p) =>
         {

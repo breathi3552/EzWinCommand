@@ -96,7 +96,7 @@ public class DesktopViewModelsTests
         public FirewallStatusDto FirewallResult { get; set; } = new() { TcpRuleConfigured = false, MdnsRuleConfigured = false, Port = 8080 };
 
         public Task<ServerIdentityResponse> GetIdentityAsync(CancellationToken ct = default) => Task.FromResult(IdentityResult);
-        public Task<CatalogResponse> GetCatalogAsync(CancellationToken ct = default) => Task.FromResult(CatalogResult);
+        public virtual Task<CatalogResponse> GetCatalogAsync(CancellationToken ct = default) => Task.FromResult(CatalogResult);
         public Task<StateSnapshotResponse> GetStateAsync(CancellationToken ct = default) => Task.FromResult(StateResult);
 
         public Task<CommandResult> ExecuteCommandAsync(string pluginId, string commandId, object? args = null, CancellationToken ct = default)
@@ -423,6 +423,145 @@ public class DesktopViewModelsTests
 
         Assert.True(probeCalled);
         Assert.True(client.GetAdminPluginsCallCount >= 1);
+    }
+
+    [Fact]
+    public async Task MainWindowViewModel_InitializeAsync_WhenSuccessful_ProbesHostAndSetsConnectedStatus()
+    {
+        var client = new FakeEzWinHostClient();
+        var probeCalled = false;
+        var mockProbe = new MockProbe(() => probeCalled = true);
+        var supervisor = new HostProcessSupervisor(probe: mockProbe);
+
+        var vm = new MainWindowViewModel(client, supervisor);
+
+        Assert.False(vm.IsConnected);
+        Assert.False(vm.IsConnecting);
+
+        await vm.InitializeAsync();
+
+        Assert.True(probeCalled);
+        Assert.True(vm.IsConnected);
+        Assert.False(vm.IsConnecting);
+        Assert.Contains("Connected", vm.ConnectionStatusText);
+        Assert.Contains("127.0.0.1:8080", vm.ConnectionStatusText);
+    }
+
+    [Fact]
+    public async Task MainWindowViewModel_InitializeAsync_WhenSupervisorFails_SetsOfflineStatusWithoutThrowing()
+    {
+        var client = new FakeEzWinHostClient();
+        var supervisor = new HostProcessSupervisor(
+            probe: new ThrowingProbe(new HttpRequestException("Connection refused")),
+            starter: new FakeHostStarter(started: false));
+
+        var vm = new MainWindowViewModel(client, supervisor);
+
+        // Must not throw
+        await vm.InitializeAsync();
+
+        Assert.False(vm.IsConnected);
+        Assert.False(vm.IsConnecting);
+        Assert.Contains("Offline", vm.ConnectionStatusText);
+        Assert.Contains("Connection refused", vm.ConnectionStatusText);
+    }
+
+    [Fact]
+    public async Task MainWindowViewModel_InitializeAsync_WhenClientFailsWithoutSupervisor_SetsOfflineStatus()
+    {
+        var client = new FailingEzWinHostClient(new HttpRequestException("Host unreachable"));
+        var vm = new MainWindowViewModel(client);
+
+        await vm.InitializeAsync();
+
+        Assert.False(vm.IsConnected);
+        Assert.False(vm.IsConnecting);
+        Assert.Contains("Offline", vm.ConnectionStatusText);
+        Assert.Contains("Host unreachable", vm.ConnectionStatusText);
+    }
+
+    [Fact]
+    public async Task MainWindowViewModel_ReconnectAsync_WhenRecovered_RestoresConnection()
+    {
+        var client = new FakeEzWinHostClient();
+        var isOnline = false;
+        var probe = new DynamicProbe(() => isOnline);
+        var supervisor = new HostProcessSupervisor(
+            probe: probe,
+            starter: new FakeHostStarter(started: false),
+            pollInterval: TimeSpan.FromMilliseconds(5),
+            defaultTimeout: TimeSpan.FromMilliseconds(30));
+
+        var vm = new MainWindowViewModel(client, supervisor);
+
+        // 1st attempt: fails because isOnline is false
+        await vm.InitializeAsync();
+        Assert.False(vm.IsConnected);
+        Assert.Contains("Offline", vm.ConnectionStatusText);
+
+        // Host becomes online
+        isOnline = true;
+
+        // 2nd attempt: reconnect
+        await vm.ReconnectAsync();
+        Assert.True(vm.IsConnected);
+        Assert.False(vm.IsConnecting);
+        Assert.Contains("Connected", vm.ConnectionStatusText);
+    }
+
+    private class FailingEzWinHostClient : FakeEzWinHostClient
+    {
+        private readonly Exception _exception;
+
+        public FailingEzWinHostClient(Exception exception)
+        {
+            _exception = exception;
+        }
+
+        public override Task<CatalogResponse> GetCatalogAsync(CancellationToken ct = default)
+            => Task.FromException<CatalogResponse>(_exception);
+    }
+
+    private class ThrowingProbe : IHostProbe
+    {
+        private readonly Exception _exception;
+
+        public ThrowingProbe(Exception exception)
+        {
+            _exception = exception;
+        }
+
+        public Task<bool> IsHostOnlineAsync(string baseAddress, CancellationToken ct = default)
+        {
+            throw _exception;
+        }
+    }
+
+    private class DynamicProbe : IHostProbe
+    {
+        private readonly Func<bool> _isOnline;
+
+        public DynamicProbe(Func<bool> isOnline)
+        {
+            _isOnline = isOnline;
+        }
+
+        public Task<bool> IsHostOnlineAsync(string baseAddress, CancellationToken ct = default)
+        {
+            return Task.FromResult(_isOnline());
+        }
+    }
+
+    private class FakeHostStarter : IHostProcessStarter
+    {
+        private readonly bool _started;
+
+        public FakeHostStarter(bool started)
+        {
+            _started = started;
+        }
+
+        public bool StartHostProcess(string? customHostPath = null) => _started;
     }
 
     private class MockProbe : IHostProbe

@@ -55,6 +55,10 @@ public class MainWindow : Window
             Padding = new Thickness(12)
         };
 
+        var sidebarGrid = new Grid();
+        sidebarGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        sidebarGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
         var navStack = new StackPanel();
 
         var appTitle = new TextBlock
@@ -91,7 +95,126 @@ public class MainWindow : Window
         navStack.Children.Add(CreateNavButton("Device Pairing", DesktopNavigationPage.Pairing));
         navStack.Children.Add(CreateNavButton("System Settings", DesktopNavigationPage.Settings));
 
-        sidebar.Child = navStack;
+        Grid.SetRow(navStack, 0);
+        sidebarGrid.Children.Add(navStack);
+
+        // Connection Status Card at Sidebar Bottom
+        var statusCard = new Border
+        {
+            Background = new SolidColorBrush(Colors.White),
+            BorderBrush = new SolidColorBrush(Color.FromArgb(255, 225, 228, 232)),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(6),
+            Padding = new Thickness(10),
+            Margin = new Thickness(0, 8, 0, 0)
+        };
+
+        var statusStack = new StackPanel();
+
+        var statusHeader = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Margin = new Thickness(0, 0, 0, 4)
+        };
+
+        var statusDot = new TextBlock
+        {
+            Text = "●",
+            FontSize = 12,
+            Margin = new Thickness(0, 0, 6, 0),
+            VerticalAlignment = VerticalAlignment.Center
+        };
+
+        var statusTitle = new TextBlock
+        {
+            Text = "Host Connection",
+            FontSize = 12,
+            FontWeight = FontWeights.SemiBold,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+
+        statusHeader.Children.Add(statusDot);
+        statusHeader.Children.Add(statusTitle);
+
+        var statusText = new TextBlock
+        {
+            Text = _vm.ConnectionStatusText,
+            FontSize = 11,
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(0, 0, 0, 8)
+        };
+
+        var reconnectBtn = new Button
+        {
+            Content = "Reconnect",
+            FontSize = 12,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            Padding = new Thickness(8, 4, 8, 4)
+        };
+
+        reconnectBtn.Click += async (_, _) =>
+        {
+            reconnectBtn.IsEnabled = false;
+            try
+            {
+                await _vm.ReconnectAsync();
+            }
+            finally
+            {
+                reconnectBtn.IsEnabled = !_vm.IsConnecting;
+            }
+        };
+
+        statusStack.Children.Add(statusHeader);
+        statusStack.Children.Add(statusText);
+        statusStack.Children.Add(reconnectBtn);
+        statusCard.Child = statusStack;
+
+        void UpdateConnectionStatusUi()
+        {
+            statusText.Text = _vm.ConnectionStatusText;
+            reconnectBtn.IsEnabled = !_vm.IsConnecting;
+
+            if (_vm.IsConnected)
+            {
+                var greenBrush = new SolidColorBrush(Color.FromArgb(255, 16, 124, 65));
+                statusDot.Foreground = greenBrush;
+                statusText.Foreground = greenBrush;
+            }
+            else if (_vm.IsConnecting)
+            {
+                statusDot.Foreground = new SolidColorBrush(Color.FromArgb(255, 216, 59, 1));
+                statusText.Foreground = new SolidColorBrush(Color.FromArgb(255, 120, 120, 120));
+            }
+            else
+            {
+                var redBrush = new SolidColorBrush(Color.FromArgb(255, 196, 43, 28));
+                statusDot.Foreground = redBrush;
+                statusText.Foreground = redBrush;
+            }
+        }
+
+        UpdateConnectionStatusUi();
+
+        _vm.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName is nameof(_vm.ConnectionStatusText) or nameof(_vm.IsConnected) or nameof(_vm.IsConnecting))
+            {
+                if (DispatcherQueue != null)
+                {
+                    DispatcherQueue.TryEnqueue(UpdateConnectionStatusUi);
+                }
+                else
+                {
+                    UpdateConnectionStatusUi();
+                }
+            }
+        };
+
+        Grid.SetRow(statusCard, 1);
+        sidebarGrid.Children.Add(statusCard);
+
+        sidebar.Child = sidebarGrid;
         Grid.SetColumn(sidebar, 0);
         rootGrid.Children.Add(sidebar);
 
