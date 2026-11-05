@@ -1,8 +1,8 @@
 # 15 — [P3] 恢复架构决策记录（ADR 0001–0004）演进链并新增 v3 平台与桌面构建 ADR（0005–0006）
 
 - **类型：** Implementation Ticket (Code Review Remediation — P3)
-- **角色标签：** `status:ready`, `area:docs-and-adr`
-- **状态：** ready-for-agent
+- **角色标签：** `status:done`, `area:docs-and-adr`
+- **状态：** done
 - **依赖：** 09, 14
 
 ## 1. 背景与问题定义
@@ -26,5 +26,5 @@
 
 ## 3. 验收标准（Acceptance Criteria）
 
-- [ ] `docs/adr/0001` ~ `0006` 完整存在，旧决策与新决策之间的 `Superseded by` / `Supersedes` 链接清晰完备，符合 `docs/agents/domain.md` 规范。
-- [ ] `docs/architecture.md`、`S-001-plugin-platform-spec.md` 与 `09-windows-host-shell-and-winui-desktop.md` 对 `EzWin.Desktop` 的技术栈描述完全一致。
+- [x] `docs/adr/0001` ~ `0006` 完整存在，旧决策与新决策之间的 `Superseded by` / `Supersedes` 链接清晰完备，符合 `docs/agents/domain.md` 规范。
+- [x] `docs/architecture.md`、`S-001-plugin-platform-spec.md` 与 `09-windows-host-shell-and-winui-desktop.md` 对 `EzWin.Desktop` 的技术栈描述完全一致。
