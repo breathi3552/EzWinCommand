@@ -106,8 +106,11 @@ public class ProgressElementModel : UiElementModel
 {
     private object? _rawVal;
     private double _resolvedValue;
+    private double _max = 100.0;
     private string? _rawLabel;
     private string? _resolvedLabel;
+
+    public string FormattedProgressText => $"{Math.Round(ResolvedValue, 1):0.#} / {Math.Round(Max, 1):0.#}";
 
     public object? RawValue
     {
@@ -118,21 +121,56 @@ public class ProgressElementModel : UiElementModel
     public double ResolvedValue
     {
         get => _resolvedValue;
-        set { _resolvedValue = value; OnPropertyChanged(); }
+        set
+        {
+            _resolvedValue = value;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(FormattedProgressText));
+        }
     }
 
-    public double Max { get; set; } = 100.0;
+    public double Max
+    {
+        get => _max;
+        set
+        {
+            _max = value;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(FormattedProgressText));
+        }
+    }
+
+    public string? Label
+    {
+        get => _resolvedLabel ?? _rawLabel;
+        set
+        {
+            _rawLabel = value;
+            _resolvedLabel = value;
+            OnPropertyChanged();
+        }
+    }
 
     public string? RawLabel
     {
         get => _rawLabel;
-        set { _rawLabel = value; OnPropertyChanged(); }
+        set
+        {
+            _rawLabel = value;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(Label));
+        }
     }
 
     public string? ResolvedLabel
     {
         get => _resolvedLabel;
-        set { _resolvedLabel = value; OnPropertyChanged(); }
+        set
+        {
+            _resolvedLabel = value;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(Label));
+        }
     }
 
     public override void RefreshFromState(JsonElement stateRoot, string hostBaseUrl = "")

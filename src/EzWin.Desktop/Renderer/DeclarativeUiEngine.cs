@@ -80,7 +80,7 @@ public class DeclarativeUiEngine
             case ImageNode img:
                 return new ImageElementModel { Id = img.Id, PluginId = pluginId, RawSource = img.Source, Icon = img.Icon, Size = img.Size, Rounded = img.Rounded, BaseUrl = hostBaseUrl };
             case ProgressNode prog:
-                return new ProgressElementModel { Id = prog.Id, PluginId = pluginId, RawValue = prog.Value, Max = prog.Max, RawLabel = prog.Label };
+                return new ProgressElementModel { Id = prog.Id, PluginId = pluginId, RawValue = prog.Value, Max = prog.Max, RawLabel = prog.Label, Label = prog.Label };
             case ButtonNode btn:
                 return new ButtonElementModel
                 {
@@ -94,6 +94,7 @@ public class DeclarativeUiEngine
                     Id = inp.Id,
                     PluginId = pluginId,
                     Field = inp.Field,
+                    Label = inp.Label,
                     InputType = inp.InputType,
                     Placeholder = inp.Placeholder,
                     DefaultValue = inp.DefaultValue?.ToString(),

@@ -204,8 +204,14 @@ public class InputElementModel : UiElementModel
 {
     private string _currentText = string.Empty;
     private bool _isDirty;
+    private string? _label;
 
     public string? Field { get; set; }
+    public string? Label
+    {
+        get => _label;
+        set { _label = value; OnPropertyChanged(); }
+    }
     public string InputType { get; set; } = "text";
     public string? Placeholder { get; set; }
     public string? Command { get; set; }
@@ -425,6 +431,7 @@ public class SliderElementModel : UiElementModel
     private double _currentValue;
     private double _authoritativeValue;
     private bool _isDragging;
+    private string? _unit;
     private DateTimeOffset _lastSentAt = DateTimeOffset.MinValue;
     private double? _pendingThrottledValue;
     private CancellationTokenSource? _throttleCts;
@@ -436,13 +443,31 @@ public class SliderElementModel : UiElementModel
     public double Min { get; set; } = 0.0;
     public double Max { get; set; } = 100.0;
     public double Step { get; set; } = 1.0;
-    public string? Unit { get; set; }
+
+    public string? Unit
+    {
+        get => _unit;
+        set
+        {
+            _unit = value;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(FormattedValueText));
+        }
+    }
+
     public CommandExecuteHandler? Executor { get; set; }
+
+    public string FormattedValueText => $"{Math.Round(CurrentValue, 2):0.##}{Unit ?? string.Empty}";
 
     public double CurrentValue
     {
         get => _currentValue;
-        set { _currentValue = value; OnPropertyChanged(); }
+        set
+        {
+            _currentValue = value;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(FormattedValueText));
+        }
     }
 
     public double AuthoritativeValue

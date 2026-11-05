@@ -771,4 +771,102 @@ public class DeclarativeUiEngineTests
         model.ResolvedSource = "";
         Assert.False(model.HasValidImageUri);
     }
+
+    [Fact]
+    public void SliderElementModel_FormattedValueText_UpdatesOnStateAndDragDelta()
+    {
+        var node = new SliderNode
+        {
+            Field = "volume",
+            Label = "Master Volume",
+            Unit = "%",
+            Value = "$state.volume",
+            Min = 0,
+            Max = 100
+        };
+
+        var state = JsonSerializer.SerializeToElement(new { volume = 65 });
+        var engine = new DeclarativeUiEngine();
+        var model = (SliderElementModel)engine.BuildElement(
+            node,
+            "ezwin.audio-device",
+            state,
+            (_, _, _) => Task.FromResult(CommandResult.Ok()));
+
+        Assert.Equal("Master Volume", model.Label);
+        Assert.Equal(65, model.CurrentValue);
+        Assert.Equal("%", model.Unit);
+        Assert.Equal("65%", model.FormattedValueText);
+
+        var changedProperties = new List<string?>();
+        model.PropertyChanged += (_, e) => changedProperties.Add(e.PropertyName);
+
+        // 1. Dragging updates FormattedValueText
+        model.OnDragStart();
+        model.OnDragDelta(80);
+        Assert.Equal(80, model.CurrentValue);
+        Assert.Equal("80%", model.FormattedValueText);
+        Assert.Contains(nameof(SliderElementModel.FormattedValueText), changedProperties);
+
+        // 2. State update updates FormattedValueText
+        changedProperties.Clear();
+        model.IsDragging = false;
+        model.UpdateState(JsonSerializer.SerializeToElement(new { volume = 45 }));
+        Assert.Equal(45, model.CurrentValue);
+        Assert.Equal("45%", model.FormattedValueText);
+        Assert.Contains(nameof(SliderElementModel.FormattedValueText), changedProperties);
+    }
+
+    [Fact]
+    public void ProgressElementModel_FormattedProgressText_DisplaysCurrentAndMax()
+    {
+        var node = new ProgressNode
+        {
+            Label = "Countdown",
+            Value = "$state.remaining",
+            Max = 60
+        };
+
+        var state = JsonSerializer.SerializeToElement(new { remaining = 4 });
+        var engine = new DeclarativeUiEngine();
+        var model = (ProgressElementModel)engine.BuildElement(
+            node,
+            "ezwin.oled-screen-saver",
+            state,
+            (_, _, _) => Task.FromResult(CommandResult.Ok()));
+
+        Assert.Equal("Countdown", model.Label);
+        Assert.Equal(4, model.ResolvedValue);
+        Assert.Equal(60, model.Max);
+        Assert.Equal("4 / 60", model.FormattedProgressText);
+
+        // Dynamic state update
+        model.UpdateState(JsonSerializer.SerializeToElement(new { remaining = 15.5 }));
+        Assert.Equal(15.5, model.ResolvedValue);
+        Assert.Equal("15.5 / 60", model.FormattedProgressText);
+    }
+
+    [Fact]
+    public void DeclarativeUiEngine_ConvertInputNode_MapsLabelToInputElementModel()
+    {
+        var node = new InputNode
+        {
+            Field = "targetUrl",
+            Label = "Server URL",
+            Placeholder = "https://example.com",
+            DefaultValue = "https://default.local"
+        };
+
+        var engine = new DeclarativeUiEngine();
+        var model = (InputElementModel)engine.BuildElement(
+            node,
+            "test.plugin",
+            JsonDocument.Parse("{}").RootElement,
+            (_, _, _) => Task.FromResult(CommandResult.Ok()));
+
+        Assert.Equal("Server URL", model.Label);
+        Assert.Equal("targetUrl", model.Field);
+        Assert.Equal("https://default.local", model.CurrentText);
+        Assert.Equal("https://example.com", model.Placeholder);
+    }
 }

@@ -62,7 +62,9 @@ public static class DesktopUiControlFactory
                 Header = model.Title ?? "Section",
                 IsExpanded = !model.IsCollapsed,
                 Content = container,
-                Margin = new Thickness(0, 4, 0, 4)
+                Margin = new Thickness(0, 4, 0, 4),
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                HorizontalContentAlignment = HorizontalAlignment.Stretch
             };
             expander.Expanding += (_, _) => model.IsCollapsed = false;
             expander.Collapsed += (_, _) => model.IsCollapsed = true;
@@ -242,21 +244,72 @@ public static class DesktopUiControlFactory
 
     private static UIElement CreateWinUiProgress(ProgressElementModel model)
     {
+        var root = new StackPanel
+        {
+            Orientation = Orientation.Vertical,
+            Margin = new Thickness(0, 4, 0, 4)
+        };
+
+        var headerGrid = new Grid
+        {
+            Margin = new Thickness(0, 0, 0, 4)
+        };
+        headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var labelTb = new TextBlock
+        {
+            Text = model.Label ?? string.Empty,
+            FontWeight = FontWeights.Medium,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        Grid.SetColumn(labelTb, 0);
+
+        var valueTb = new TextBlock
+        {
+            Text = model.FormattedProgressText,
+            HorizontalAlignment = HorizontalAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        Grid.SetColumn(valueTb, 1);
+
+        headerGrid.Children.Add(labelTb);
+        headerGrid.Children.Add(valueTb);
+        root.Children.Add(headerGrid);
+
         var pb = new ProgressBar
         {
             Maximum = model.Max,
             Value = model.ResolvedValue,
             Height = 16,
-            Margin = new Thickness(0, 4, 0, 4)
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            Margin = new Thickness(0, 2, 0, 2)
         };
+
         model.PropertyChanged += (_, e) =>
         {
             if (e.PropertyName == nameof(model.ResolvedValue))
             {
                 pb.DispatcherQueue?.TryEnqueue(() => pb.Value = model.ResolvedValue);
             }
+            if (e.PropertyName == nameof(model.Max))
+            {
+                pb.DispatcherQueue?.TryEnqueue(() => pb.Maximum = model.Max);
+            }
+            if (e.PropertyName == nameof(model.FormattedProgressText) ||
+                e.PropertyName == nameof(model.ResolvedValue) ||
+                e.PropertyName == nameof(model.Max))
+            {
+                valueTb.DispatcherQueue?.TryEnqueue(() => valueTb.Text = model.FormattedProgressText);
+            }
+            if (e.PropertyName == nameof(model.Label) || e.PropertyName == nameof(model.ResolvedLabel))
+            {
+                labelTb.DispatcherQueue?.TryEnqueue(() => labelTb.Text = model.Label ?? string.Empty);
+            }
         };
-        return pb;
+
+        root.Children.Add(pb);
+        return root;
     }
 
     private static UIElement CreateWinUiButton(ButtonElementModel model)
@@ -287,8 +340,10 @@ public static class DesktopUiControlFactory
         {
             var pb = new PasswordBox
             {
+                Header = string.IsNullOrWhiteSpace(model.Label) ? null : model.Label,
                 Password = model.CurrentText,
                 PlaceholderText = model.Placeholder ?? string.Empty,
+                HorizontalAlignment = HorizontalAlignment.Stretch,
                 Margin = new Thickness(4),
                 MinWidth = 120
             };
@@ -303,13 +358,22 @@ public static class DesktopUiControlFactory
                     }
                 };
             }
+            model.PropertyChanged += (_, e) =>
+            {
+                if (e.PropertyName == nameof(model.Label))
+                {
+                    pb.DispatcherQueue?.TryEnqueue(() => pb.Header = string.IsNullOrWhiteSpace(model.Label) ? null : model.Label);
+                }
+            };
             return pb;
         }
 
         var tb = new TextBox
         {
+            Header = string.IsNullOrWhiteSpace(model.Label) ? null : model.Label,
             Text = model.CurrentText,
             PlaceholderText = model.Placeholder ?? string.Empty,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
             Margin = new Thickness(4),
             MinWidth = 120
         };
@@ -324,6 +388,13 @@ public static class DesktopUiControlFactory
                 }
             };
         }
+        model.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(model.Label))
+            {
+                tb.DispatcherQueue?.TryEnqueue(() => tb.Header = string.IsNullOrWhiteSpace(model.Label) ? null : model.Label);
+            }
+        };
         return tb;
     }
 
@@ -351,6 +422,8 @@ public static class DesktopUiControlFactory
     {
         var combo = new ComboBox
         {
+            Header = string.IsNullOrWhiteSpace(model.Label) ? null : model.Label,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
             DisplayMemberPath = "Label",
             SelectedValuePath = "Value",
             ItemsSource = model.Options,
@@ -370,6 +443,10 @@ public static class DesktopUiControlFactory
         {
             combo.DispatcherQueue?.TryEnqueue(() =>
             {
+                if (e.PropertyName == nameof(model.Label))
+                {
+                    combo.Header = string.IsNullOrWhiteSpace(model.Label) ? null : model.Label;
+                }
                 if (e.PropertyName == nameof(model.Options))
                 {
                     combo.ItemsSource = null;
@@ -386,13 +463,47 @@ public static class DesktopUiControlFactory
 
     private static UIElement CreateWinUiSlider(SliderElementModel model)
     {
+        var root = new StackPanel
+        {
+            Orientation = Orientation.Vertical,
+            Margin = new Thickness(4)
+        };
+
+        var headerGrid = new Grid
+        {
+            Margin = new Thickness(0, 0, 0, 4)
+        };
+        headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var labelTb = new TextBlock
+        {
+            Text = model.Label ?? string.Empty,
+            FontWeight = FontWeights.Medium,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        Grid.SetColumn(labelTb, 0);
+
+        var valueTb = new TextBlock
+        {
+            Text = model.FormattedValueText,
+            HorizontalAlignment = HorizontalAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        Grid.SetColumn(valueTb, 1);
+
+        headerGrid.Children.Add(labelTb);
+        headerGrid.Children.Add(valueTb);
+        root.Children.Add(headerGrid);
+
         var slider = new Slider
         {
             Minimum = model.Min,
             Maximum = model.Max,
             StepFrequency = model.Step,
             Value = model.CurrentValue,
-            Margin = new Thickness(4),
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            Margin = new Thickness(0, 2, 0, 2),
             MinWidth = 160
         };
 
@@ -411,7 +522,17 @@ public static class DesktopUiControlFactory
             {
                 slider.DispatcherQueue?.TryEnqueue(() => slider.Value = model.CurrentValue);
             }
+            if (e.PropertyName == nameof(model.FormattedValueText) || e.PropertyName == nameof(model.CurrentValue))
+            {
+                valueTb.DispatcherQueue?.TryEnqueue(() => valueTb.Text = model.FormattedValueText);
+            }
+            if (e.PropertyName == nameof(model.Label))
+            {
+                labelTb.DispatcherQueue?.TryEnqueue(() => labelTb.Text = model.Label ?? string.Empty);
+            }
         };
-        return slider;
+
+        root.Children.Add(slider);
+        return root;
     }
 }

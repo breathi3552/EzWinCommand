@@ -31,6 +31,9 @@ public class InputNode : UiNode
     [JsonPropertyName("field")]
     public string? Field { get; set; }
 
+    [JsonPropertyName("label")]
+    public string? Label { get; set; }
+
     [JsonPropertyName("inputType")]
     public string InputType { get; set; } = "text";
 
