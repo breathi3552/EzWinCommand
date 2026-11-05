@@ -6,6 +6,7 @@ using System.Text.Json.Nodes;
 using EzWin.Host.Execution;
 using EzWin.Host.Resources;
 using EzWin.Host.State;
+using EzWin.Host.Storage;
 using EzWin.PluginAbstractions;
 using EzWin.Protocol;
 using Json.Schema;
@@ -48,21 +49,11 @@ public class PluginManager : IHostedService
         _logger = logger;
     }
 
-    public string GetDataDirectory()
-    {
-        return string.IsNullOrWhiteSpace(_options.DataDirectory)
-            ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "EzWinCommand", "data")
-            : _options.DataDirectory;
-    }
+    public string GetDataDirectory() => HostStoragePaths.ResolveDataDirectory(_options);
 
-    public string GetPluginsDirectory()
-    {
-        return string.IsNullOrWhiteSpace(_options.Directory)
-            ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "EzWinCommand", "plugins")
-            : _options.Directory;
-    }
+    public string GetPluginsDirectory() => HostStoragePaths.ResolvePluginsDirectory(_options);
 
-    public string GetConfigDirectory() => Path.Combine(GetDataDirectory(), "config");
+    public string GetConfigDirectory() => HostStoragePaths.ResolveConfigDirectory(_options);
     public string GetHostConfigPath() => Path.Combine(GetConfigDirectory(), "host.json");
     public string GetPluginConfigPath(string pluginId) => Path.Combine(GetConfigDirectory(), $"{pluginId}.json");
 
@@ -94,20 +85,13 @@ public class PluginManager : IHostedService
         {
             var path = GetHostConfigPath();
             var json = JsonSerializer.Serialize(config, new JsonSerializerOptions { WriteIndented = true });
-            AtomicWriteFile(path, json);
+            AtomicFileWriter.WriteAllText(path, json);
         }
     }
 
     public static void AtomicWriteFile(string filePath, string content)
     {
-        var dir = Path.GetDirectoryName(filePath);
-        if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
-        {
-            Directory.CreateDirectory(dir);
-        }
-        var tempPath = Path.Combine(dir ?? ".", $"{Path.GetFileName(filePath)}.{Guid.NewGuid():N}.tmp");
-        File.WriteAllText(tempPath, content);
-        File.Move(tempPath, filePath, overwrite: true);
+        AtomicFileWriter.WriteAllText(filePath, content);
     }
 
     public async Task StartAsync(CancellationToken cancellationToken)

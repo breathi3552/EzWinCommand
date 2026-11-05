@@ -186,6 +186,37 @@ public class EsportsModeHostIntegrationTests : IClassFixture<EsportsModeHostInte
     }
 
     [Fact]
+    public async Task Host_ApplicationLauncher_LaunchApp_WithBareExecutablePath_IsRejected_ReturnsInvalidArguments()
+    {
+        var res = await _client.PostAsJsonAsync("/api/v3/commands/ezwin.application-launcher/launch_app", new
+        {
+            executablePath = "cmd.exe",
+            arguments = "/c calc"
+        });
+        Assert.Equal(HttpStatusCode.BadRequest, res.StatusCode);
+
+        var result = await res.Content.ReadFromJsonAsync<CommandExecutionResponse>();
+        Assert.NotNull(result);
+        Assert.False(result.Success);
+        Assert.Equal("INVALID_ARGUMENTS", result.ErrorCode);
+    }
+
+    [Fact]
+    public async Task Host_ApplicationLauncher_LaunchApp_WithNonWhitelistedEntryId_IsRejected_ReturnsEntryNotFound()
+    {
+        var res = await _client.PostAsJsonAsync("/api/v3/commands/ezwin.application-launcher/launch_app", new
+        {
+            entryId = "malicious_unregistered_app"
+        });
+        Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+
+        var result = await res.Content.ReadFromJsonAsync<CommandExecutionResponse>();
+        Assert.NotNull(result);
+        Assert.False(result.Success);
+        Assert.Equal("ENTRY_NOT_FOUND", result.ErrorCode);
+    }
+
+    [Fact]
     public async Task Host_EsportsMode_EnterWithNonexistentAudioDevice_StopsAtSwitchAudioStage()
     {
         // 1. Update settings with an invalid audio device

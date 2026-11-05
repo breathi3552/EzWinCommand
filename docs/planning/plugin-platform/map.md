@@ -54,3 +54,12 @@ labels: [wayfinder:map]
 | [09](tickets/09-windows-host-shell-and-winui-desktop.md) | Windows 常驻后台宿主壳与 WinUI 3 桌面管理端 | done | 03, 04 |
 | [10](tickets/10-mobile-expo-connection-and-pairing.md) | Android 客户端（Expo）：局域网发现、配对建连、安全存储与断线恢复 | done | 02, 04 |
 | [11](tickets/11-mobile-expo-declarative-ui-renderer.md) | Android 客户端（Expo）：11 个通用声明式 UI 组件渲染引擎与全插件遥控面板 | done | 10 |
+
+### 阶段五：终局代码审查（Code Review）问题分级收敛与加固
+
+| 编号 | 切片名称 | 状态 | 依赖 |
+|---|---|---|---|
+| [12](tickets/12-security-whitelist-and-storage-unification.md) | [P0] 应用启动严格白名单收敛与宿主存储路径/原子写统一 | done | 03, 04, 08 |
+| [13](tickets/13-plugin-lifecycle-host-auto-restart.md) | [P1] 已加载插件覆盖更新与卸载宿主秒级自重启闭环 | ready-for-agent | 03, 09, 12 |
+| [14](tickets/14-desktop-declarative-ui-engine-modularization.md) | [P2] 桌面端声明式 UI 渲染引擎模块化拆分与多态重构 | ready-for-agent | 09, 13 |
+| [15](tickets/15-adr-evolution-chain-and-spec-alignment.md) | [P3] 恢复 ADR 0001–0004 演进链并新增 ADR 0005–0006 | ready-for-agent | 09, 14 |

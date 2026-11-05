@@ -2,6 +2,7 @@ using System.Text;
 using System.Text.Json;
 using EzWin.Host.Auth;
 using EzWin.Host.Plugins;
+using EzWin.Host.Storage;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
@@ -23,15 +24,7 @@ public class DeviceStore : IDeviceStore
     {
         _logger = logger;
 
-        var stateDir = authOptions.Value.StateDirectory;
-        if (string.IsNullOrWhiteSpace(stateDir))
-        {
-            var dataDir = pluginOptions.Value.DataDirectory;
-            stateDir = string.IsNullOrWhiteSpace(dataDir)
-                ? Path.Combine(Directory.GetCurrentDirectory(), "data", "state")
-                : Path.Combine(dataDir, "state");
-        }
-
+        var stateDir = HostStoragePaths.ResolveStateDirectory(authOptions.Value, pluginOptions.Value);
         _filePath = Path.Combine(stateDir, authOptions.Value.PairedDevicesFileName);
         LoadOrInitialize();
     }
@@ -160,49 +153,14 @@ public class DeviceStore : IDeviceStore
 
     private void SaveAtomic()
     {
-        var dir = Path.GetDirectoryName(_filePath);
-        if (!string.IsNullOrEmpty(dir))
-        {
-            Directory.CreateDirectory(dir);
-        }
-
-        var json = JsonSerializer.Serialize(_devices, new JsonSerializerOptions { WriteIndented = true });
-        var tempFile = _filePath + "." + Guid.NewGuid().ToString("N") + ".tmp";
-
         try
         {
-            File.WriteAllText(tempFile, json, Encoding.UTF8);
-
-            for (int i = 0; i < 10; i++)
-            {
-                try
-                {
-                    if (File.Exists(_filePath))
-                    {
-                        File.Copy(tempFile, _filePath, overwrite: true);
-                    }
-                    else
-                    {
-                        File.Move(tempFile, _filePath);
-                    }
-                    return;
-                }
-                catch (Exception) when (i < 9)
-                {
-                    Thread.Sleep(25);
-                }
-            }
+            var json = JsonSerializer.Serialize(_devices, new JsonSerializerOptions { WriteIndented = true });
+            AtomicFileWriter.WriteAllText(_filePath, json, Encoding.UTF8);
         }
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "Failed to persist devices to '{FilePath}'.", _filePath);
-        }
-        finally
-        {
-            if (File.Exists(tempFile))
-            {
-                try { File.Delete(tempFile); } catch { }
-            }
         }
     }
 

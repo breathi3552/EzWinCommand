@@ -15,6 +15,9 @@ public class EsportsModeConfig
     [JsonPropertyName("steamPath")]
     public string? SteamPath { get; set; }
 
+    [JsonPropertyName("steamEntryId")]
+    public string SteamEntryId { get; set; } = "steam";
+
     [JsonPropertyName("gameAppId")]
     public string GameAppId { get; set; } = "730";
 
@@ -82,6 +85,7 @@ public class EsportsModePlugin : IPlugin
                 "properties": {
                     "yyRoomId": { "type": ["string", "null"] },
                     "steamPath": { "type": ["string", "null"] },
+                    "steamEntryId": { "type": "string" },
                     "gameAppId": { "type": "string" },
                     "gameLaunchArgs": { "type": "string" },
                     "gameProcessName": { "type": "string" },
@@ -128,6 +132,7 @@ public class EsportsModePlugin : IPlugin
                         "properties": {
                             "yyRoomId": { "type": ["string", "null"] },
                             "steamPath": { "type": ["string", "null"] },
+                            "steamEntryId": { "type": "string" },
                             "enterAudioDevice": { "type": ["string", "null"] },
                             "exitAudioDevice": { "type": ["string", "null"] },
                             "gameAppId": { "type": "string" },
@@ -289,13 +294,13 @@ public class EsportsModePlugin : IPlugin
             return CommandResult.Fail("YY room ID must be a non-empty numeric string.", "VALIDATION_ERROR", new { failedStage = "validate_yy_room_id" });
         }
 
-        if (string.IsNullOrWhiteSpace(_config.SteamPath))
+        if (string.IsNullOrWhiteSpace(_config.SteamEntryId) || (_config.SteamPath != null && string.IsNullOrWhiteSpace(_config.SteamPath)))
         {
             _state.Status = "error";
             _state.FailedStage = "validate_steam_path";
-            _state.LastError = "Steam executable path must be configured.";
+            _state.LastError = "Steam entry ID or executable path must be configured.";
             PublishState();
-            return CommandResult.Fail("Steam executable path must be configured.", "VALIDATION_ERROR", new { failedStage = "validate_steam_path" });
+            return CommandResult.Fail("Steam entry ID or executable path must be configured.", "VALIDATION_ERROR", new { failedStage = "validate_steam_path" });
         }
 
         _state.Status = "entering";
@@ -346,7 +351,7 @@ public class EsportsModePlugin : IPlugin
         var steamArgs = $"-applaunch {_config.GameAppId} {_config.GameLaunchArgs}".Trim();
         var steamPayload = JsonSerializer.Serialize(new
         {
-            executablePath = _config.SteamPath,
+            entryId = _config.SteamEntryId,
             arguments = steamArgs,
             waitForProcessName = _config.GameProcessName,
             timeoutMs = 15000
@@ -463,6 +468,15 @@ public class EsportsModePlugin : IPlugin
             if (root.TryGetProperty("steamPath", out var steamProp) && steamProp.ValueKind == JsonValueKind.String)
             {
                 _config.SteamPath = steamProp.GetString();
+            }
+
+            if (root.TryGetProperty("steamEntryId", out var entryProp) && entryProp.ValueKind == JsonValueKind.String)
+            {
+                var val = entryProp.GetString();
+                if (!string.IsNullOrEmpty(val))
+                {
+                    _config.SteamEntryId = val;
+                }
             }
 
             if (root.TryGetProperty("enterAudioDevice", out var enterProp) && enterProp.ValueKind == JsonValueKind.String)

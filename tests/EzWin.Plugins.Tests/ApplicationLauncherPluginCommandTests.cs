@@ -58,7 +58,38 @@ public class ApplicationLauncherPluginCommandTests
     }
 
     [Fact]
-    public async Task LaunchApp_ByExecutablePath_LaunchesDirectly()
+    public async Task LaunchApp_DefaultConfig_ContainsSteamEntry_AndLaunchesSuccessfully()
+    {
+        var plugin = await CreateInitializedPluginAsync();
+        var result = await plugin.ExecuteAsync("launch_app", """{"entryId":"steam"}""", CancellationToken.None);
+
+        Assert.True(result.Success);
+        var launch = Assert.Single(_backend.ExecutableLaunches);
+        Assert.Equal(@"C:\Program Files (x86)\Steam\steam.exe", launch.ExecutablePath);
+    }
+
+    [Fact]
+    public async Task LaunchApp_MissingEntryId_FailsWithInvalidArguments()
+    {
+        var plugin = await CreateInitializedPluginAsync();
+        var result = await plugin.ExecuteAsync("launch_app", "{}", CancellationToken.None);
+
+        Assert.False(result.Success);
+        Assert.Equal("INVALID_ARGUMENTS", result.ErrorCode);
+    }
+
+    [Fact]
+    public async Task LaunchApp_NullArguments_FailsWithInvalidArguments()
+    {
+        var plugin = await CreateInitializedPluginAsync();
+        var result = await plugin.ExecuteAsync("launch_app", null, CancellationToken.None);
+
+        Assert.False(result.Success);
+        Assert.Equal("INVALID_ARGUMENTS", result.ErrorCode);
+    }
+
+    [Fact]
+    public async Task LaunchApp_ByExecutablePath_IsRejected_ReturnsInvalidArguments()
     {
         var plugin = await CreateInitializedPluginAsync();
         var args = """
@@ -69,17 +100,27 @@ public class ApplicationLauncherPluginCommandTests
         """;
         var result = await plugin.ExecuteAsync("launch_app", args, CancellationToken.None);
 
-        Assert.True(result.Success);
-        var launch = Assert.Single(_backend.ExecutableLaunches);
-        Assert.Equal(@"C:\Windows\notepad.exe", launch.ExecutablePath);
-        Assert.Equal("sample.txt", launch.Arguments);
+        Assert.False(result.Success);
+        Assert.Equal("INVALID_ARGUMENTS", result.ErrorCode);
+        Assert.Empty(_backend.ExecutableLaunches);
     }
 
     [Fact]
-    public async Task LaunchApp_NonexistentExecutable_Fails()
+    public async Task LaunchApp_EntryWithNonexistentExecutable_Fails()
     {
-        var plugin = await CreateInitializedPluginAsync();
-        var args = """{"executablePath": "C:\\does_not_exist.exe"}""";
+        var config = """
+        {
+            "entries": [
+                {
+                    "id": "missing_app",
+                    "name": "Missing",
+                    "executablePath": "C:\\does_not_exist.exe"
+                }
+            ]
+        }
+        """;
+        var plugin = await CreateInitializedPluginAsync(config);
+        var args = """{"entryId": "missing_app"}""";
         var result = await plugin.ExecuteAsync("launch_app", args, CancellationToken.None);
 
         Assert.False(result.Success);
@@ -93,8 +134,8 @@ public class ApplicationLauncherPluginCommandTests
         var plugin = await CreateInitializedPluginAsync();
         var args = """
         {
-            "executablePath": "C:\\Windows\\notepad.exe",
-            "waitForProcessName": "notepad",
+            "entryId": "steam",
+            "waitForProcessName": "steam",
             "timeoutMs": 100
         }
         """;

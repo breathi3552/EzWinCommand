@@ -10,7 +10,16 @@ namespace EzWin.Plugin.ApplicationLauncher;
 public class AppLauncherConfig
 {
     [JsonPropertyName("entries")]
-    public List<AppEntryConfig> Entries { get; set; } = new();
+    public List<AppEntryConfig> Entries { get; set; } = new()
+    {
+        new()
+        {
+            Id = "steam",
+            Name = "Steam",
+            ExecutablePath = @"C:\Program Files (x86)\Steam\steam.exe",
+            ProcessName = "steam"
+        }
+    };
 }
 
 public class AppEntryConfig
@@ -154,17 +163,17 @@ public class ApplicationLauncherPlugin : IPlugin
                 {
                     Id = "launch_app",
                     Title = "启动应用程序",
-                    Description = "根据白名单条目或指定可执行文件路径启动应用",
+                    Description = "根据白名单条目启动应用",
                     ParametersSchema = """
                     {
                         "type": "object",
                         "properties": {
                             "entryId": { "type": "string" },
-                            "executablePath": { "type": "string" },
                             "arguments": { "type": "string" },
                             "waitForProcessName": { "type": "string" },
                             "timeoutMs": { "type": "integer" }
-                        }
+                        },
+                        "required": ["entryId"]
                     }
                     """
                 },
@@ -272,74 +281,60 @@ public class ApplicationLauncherPlugin : IPlugin
 
     private async Task<CommandResult> HandleLaunchAppAsync(string? argsJson, CancellationToken cancellationToken)
     {
+        if (string.IsNullOrWhiteSpace(argsJson))
+        {
+            return CommandResult.Fail("Arguments JSON is required with entryId.", "INVALID_ARGUMENTS");
+        }
+
         string? entryId = null;
-        string? executablePath = null;
         string? arguments = null;
         string? waitForProcessName = null;
         int timeoutMs = 15000;
 
-        if (!string.IsNullOrWhiteSpace(argsJson))
+        try
         {
-            try
+            using var doc = JsonDocument.Parse(argsJson);
+            var root = doc.RootElement;
+
+            if (root.TryGetProperty("entryId", out var entryProp) && entryProp.ValueKind == JsonValueKind.String)
             {
-                using var doc = JsonDocument.Parse(argsJson);
-                var root = doc.RootElement;
-
-                if (root.TryGetProperty("entryId", out var entryProp) && entryProp.ValueKind == JsonValueKind.String)
-                {
-                    entryId = entryProp.GetString();
-                }
-
-                if (root.TryGetProperty("executablePath", out var exeProp) && exeProp.ValueKind == JsonValueKind.String)
-                {
-                    executablePath = exeProp.GetString();
-                }
-
-                if (root.TryGetProperty("arguments", out var argProp) && argProp.ValueKind == JsonValueKind.String)
-                {
-                    arguments = argProp.GetString();
-                }
-
-                if (root.TryGetProperty("waitForProcessName", out var waitProp) && waitProp.ValueKind == JsonValueKind.String)
-                {
-                    waitForProcessName = waitProp.GetString();
-                }
-
-                if (root.TryGetProperty("timeoutMs", out var timeoutProp) && timeoutProp.TryGetInt32(out var t))
-                {
-                    timeoutMs = t;
-                }
-            }
-            catch (JsonException)
-            {
-                return CommandResult.Fail("Invalid JSON payload.", "INVALID_ARGUMENTS");
-            }
-        }
-
-        string targetExecutable;
-        string? targetArguments = arguments;
-        string? targetWaitProcess = waitForProcessName;
-
-        if (!string.IsNullOrWhiteSpace(entryId))
-        {
-            var matchedEntry = _config.Entries.FirstOrDefault(e => string.Equals(e.Id, entryId, StringComparison.OrdinalIgnoreCase));
-            if (matchedEntry == null)
-            {
-                return CommandResult.Fail($"Entry '{entryId}' not found in launcher configuration.", "ENTRY_NOT_FOUND");
+                entryId = entryProp.GetString();
             }
 
-            targetExecutable = matchedEntry.ExecutablePath;
-            targetArguments = arguments ?? matchedEntry.Arguments;
-            targetWaitProcess = waitForProcessName ?? matchedEntry.ProcessName;
+            if (root.TryGetProperty("arguments", out var argProp) && argProp.ValueKind == JsonValueKind.String)
+            {
+                arguments = argProp.GetString();
+            }
+
+            if (root.TryGetProperty("waitForProcessName", out var waitProp) && waitProp.ValueKind == JsonValueKind.String)
+            {
+                waitForProcessName = waitProp.GetString();
+            }
+
+            if (root.TryGetProperty("timeoutMs", out var timeoutProp) && timeoutProp.TryGetInt32(out var t))
+            {
+                timeoutMs = t;
+            }
         }
-        else if (!string.IsNullOrWhiteSpace(executablePath))
+        catch (JsonException)
         {
-            targetExecutable = executablePath;
+            return CommandResult.Fail("Invalid JSON payload.", "INVALID_ARGUMENTS");
         }
-        else
+
+        if (string.IsNullOrWhiteSpace(entryId))
         {
-            return CommandResult.Fail("Either entryId or executablePath must be provided.", "INVALID_ARGUMENTS");
+            return CommandResult.Fail("entryId is required.", "INVALID_ARGUMENTS");
         }
+
+        var matchedEntry = _config.Entries.FirstOrDefault(e => string.Equals(e.Id, entryId, StringComparison.OrdinalIgnoreCase));
+        if (matchedEntry == null)
+        {
+            return CommandResult.Fail($"Entry '{entryId}' not found in launcher configuration.", "ENTRY_NOT_FOUND");
+        }
+
+        var targetExecutable = matchedEntry.ExecutablePath;
+        var targetArguments = arguments ?? matchedEntry.Arguments;
+        var targetWaitProcess = waitForProcessName ?? matchedEntry.ProcessName;
 
         var launchResult = _backend.LaunchExecutable(targetExecutable, targetArguments);
         if (!launchResult.Success)

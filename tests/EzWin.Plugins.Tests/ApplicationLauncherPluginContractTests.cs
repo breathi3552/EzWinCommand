@@ -21,7 +21,8 @@ public class ApplicationLauncherPluginContractTests
         var launchCmd = Assert.Single(descriptor.Commands, c => c.Id == "launch_app");
         Assert.NotNull(launchCmd.Title);
         Assert.NotNull(launchCmd.ParametersSchema);
-        Assert.Contains("executablePath", launchCmd.ParametersSchema);
+        Assert.DoesNotContain("executablePath", launchCmd.ParametersSchema);
+        Assert.Contains("entryId", launchCmd.ParametersSchema);
 
         var uriCmd = Assert.Single(descriptor.Commands, c => c.Id == "open_uri");
         Assert.NotNull(uriCmd.Title);

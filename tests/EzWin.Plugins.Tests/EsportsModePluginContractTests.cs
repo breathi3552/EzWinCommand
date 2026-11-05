@@ -15,6 +15,7 @@ public class EsportsModePluginContractTests
         Assert.NotNull(descriptor);
         Assert.NotNull(descriptor.ConfigSchema);
         Assert.Contains("yyRoomId", descriptor.ConfigSchema);
+        Assert.Contains("steamEntryId", descriptor.ConfigSchema);
         Assert.NotNull(descriptor.Commands);
         Assert.Equal(3, descriptor.Commands.Count);
 
@@ -26,6 +27,8 @@ public class EsportsModePluginContractTests
 
         var updateCmd = Assert.Single(descriptor.Commands, c => c.Id == "update_settings");
         Assert.NotNull(updateCmd.Title);
+        Assert.NotNull(updateCmd.ParametersSchema);
+        Assert.Contains("steamEntryId", updateCmd.ParametersSchema);
 
         // UI Validation
         Assert.NotNull(descriptor.Ui);

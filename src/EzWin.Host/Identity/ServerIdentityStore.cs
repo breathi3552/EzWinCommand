@@ -2,6 +2,7 @@ using System.Text;
 using System.Text.Json;
 using EzWin.Host.Auth;
 using EzWin.Host.Plugins;
+using EzWin.Host.Storage;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
@@ -21,15 +22,7 @@ public class ServerIdentityStore : IServerIdentityStore
     {
         _logger = logger;
 
-        var stateDir = authOptions.Value.StateDirectory;
-        if (string.IsNullOrWhiteSpace(stateDir))
-        {
-            var dataDir = pluginOptions.Value.DataDirectory;
-            stateDir = string.IsNullOrWhiteSpace(dataDir)
-                ? Path.Combine(Directory.GetCurrentDirectory(), "data", "state")
-                : Path.Combine(dataDir, "state");
-        }
-
+        var stateDir = HostStoragePaths.ResolveStateDirectory(authOptions.Value, pluginOptions.Value);
         _identityFilePath = Path.Combine(stateDir, authOptions.Value.ServerIdentityFileName);
         LoadOrInitialize();
     }
@@ -94,38 +87,10 @@ public class ServerIdentityStore : IServerIdentityStore
 
     private void SaveAtomic(ServerIdentity identity)
     {
-        var dir = Path.GetDirectoryName(_identityFilePath);
-        if (!string.IsNullOrEmpty(dir))
-        {
-            Directory.CreateDirectory(dir);
-        }
-
-        var json = JsonSerializer.Serialize(identity, new JsonSerializerOptions { WriteIndented = true });
-        var tempFile = _identityFilePath + "." + Guid.NewGuid().ToString("N") + ".tmp";
-
         try
         {
-            File.WriteAllText(tempFile, json, Encoding.UTF8);
-
-            for (int i = 0; i < 10; i++)
-            {
-                try
-                {
-                    if (File.Exists(_identityFilePath))
-                    {
-                        File.Copy(tempFile, _identityFilePath, overwrite: true);
-                    }
-                    else
-                    {
-                        File.Move(tempFile, _identityFilePath);
-                    }
-                    return;
-                }
-                catch (Exception) when (i < 9)
-                {
-                    Thread.Sleep(25);
-                }
-            }
+            var json = JsonSerializer.Serialize(identity, new JsonSerializerOptions { WriteIndented = true });
+            AtomicFileWriter.WriteAllText(_identityFilePath, json, Encoding.UTF8);
         }
         catch (Exception ex)
         {
@@ -133,13 +98,6 @@ public class ServerIdentityStore : IServerIdentityStore
             if (TryLoadExisting())
             {
                 return;
-            }
-        }
-        finally
-        {
-            if (File.Exists(tempFile))
-            {
-                try { File.Delete(tempFile); } catch { }
             }
         }
     }

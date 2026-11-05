@@ -137,6 +137,59 @@ public class EsportsModePluginCommandTests
     }
 
     [Fact]
+    public async Task EnterEsports_EmptySteamEntryId_FailsAtValidationStage()
+    {
+        var config = """
+        {
+            "yyRoomId": "987654321",
+            "steamEntryId": ""
+        }
+        """;
+        var plugin = await CreateInitializedPluginAsync(config);
+
+        var result = await plugin.ExecuteAsync("enter_esports", null, CancellationToken.None);
+
+        Assert.False(result.Success);
+        Assert.Equal("VALIDATION_ERROR", result.ErrorCode);
+
+        var json = JsonSerializer.Serialize(result.Data);
+        using var doc = JsonDocument.Parse(json);
+        Assert.Equal("validate_steam_path", doc.RootElement.GetProperty("failedStage").GetString());
+        Assert.Empty(_hostContext.InvocationHistory);
+    }
+
+    [Fact]
+    public async Task EnterEsports_CustomSteamEntryId_PassesConfiguredEntryIdToLauncher()
+    {
+        var config = """
+        {
+            "yyRoomId": "888888",
+            "steamEntryId": "custom_steam",
+            "enterAudioDevice": "Gaming Headset"
+        }
+        """;
+        var plugin = await CreateInitializedPluginAsync(config);
+
+        var result = await plugin.ExecuteAsync("enter_esports", null, CancellationToken.None);
+
+        Assert.True(result.Success);
+        Assert.Equal(3, _hostContext.InvocationHistory.Count);
+        Assert.Equal("ezwin.application-launcher", _hostContext.InvocationHistory[2].PluginId);
+        Assert.Equal("launch_app", _hostContext.InvocationHistory[2].CommandId);
+        Assert.Contains("\"entryId\":\"custom_steam\"", _hostContext.InvocationHistory[2].ArgsJson);
+        Assert.DoesNotContain("executablePath", _hostContext.InvocationHistory[2].ArgsJson);
+    }
+
+    [Fact]
+    public async Task UpdateSettings_UpdatesSteamEntryId()
+    {
+        var plugin = await CreateInitializedPluginAsync();
+        var result = await plugin.ExecuteAsync("update_settings", """{"steamEntryId":"steam-beta"}""", CancellationToken.None);
+
+        Assert.True(result.Success);
+    }
+
+    [Fact]
     public async Task EnterEsports_AllStepsSucceed_ExecutesFullSequence()
     {
         var config = """
@@ -170,6 +223,8 @@ public class EsportsModePluginCommandTests
         Assert.Equal("ezwin.application-launcher", _hostContext.InvocationHistory[2].PluginId);
         Assert.Equal("launch_app", _hostContext.InvocationHistory[2].CommandId);
         Assert.Contains("-applaunch 730 -perfectworld", _hostContext.InvocationHistory[2].ArgsJson);
+        Assert.Contains("\"entryId\":\"steam\"", _hostContext.InvocationHistory[2].ArgsJson);
+        Assert.DoesNotContain("executablePath", _hostContext.InvocationHistory[2].ArgsJson);
     }
 
     [Fact]
