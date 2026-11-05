@@ -2,6 +2,7 @@ using System.Text.Json;
 using EzWin.PluginAbstractions;
 using EzWin.PluginAbstractions.Ui;
 using EzWin.Protocol;
+using Microsoft.UI.Xaml.Controls;
 
 namespace EzWin.Desktop.Renderer;
 
@@ -40,6 +41,9 @@ public class ButtonElementModel : UiElementModel
     }
 
     public override void RefreshFromState(JsonElement stateRoot, string hostBaseUrl = "") { }
+
+    public override DesktopUiControlDescriptor DescribeControl() =>
+        new(typeof(Button), nameof(Button), "Action", this);
 
     public async Task ExecuteAsync()
     {
@@ -93,30 +97,85 @@ public class ButtonElementModel : UiElementModel
 public class InputElementModel : UiElementModel
 {
     private string _currentText = string.Empty;
+    private bool _isDirty;
 
     public string? Field { get; set; }
     public string InputType { get; set; } = "text";
     public string? Placeholder { get; set; }
     public string? Command { get; set; }
+    public string? DefaultValue { get; set; }
     public CommandExecuteHandler? Executor { get; set; }
+
+    public bool IsDirty
+    {
+        get => _isDirty;
+        set => _isDirty = value;
+    }
 
     public string CurrentText
     {
         get => _currentText;
-        set { _currentText = value; OnPropertyChanged(); }
+        set
+        {
+            if (_currentText != value)
+            {
+                _currentText = value;
+                _isDirty = true;
+                OnPropertyChanged();
+                OnPropertyChanged(nameof(Value));
+            }
+        }
     }
 
-    public override void RefreshFromState(JsonElement stateRoot, string hostBaseUrl = "") { }
-
-    public async Task SubmitAsync()
+    public string Value
     {
-        if (string.IsNullOrWhiteSpace(Command) || Executor == null) return;
+        get => CurrentText;
+        set => CurrentText = value;
+    }
+
+    public void SetInitialText(string text)
+    {
+        _currentText = text;
+        _isDirty = false;
+        OnPropertyChanged(nameof(CurrentText));
+        OnPropertyChanged(nameof(Value));
+    }
+
+    public override void RefreshFromState(JsonElement stateRoot, string hostBaseUrl = "")
+    {
+        if (!_isDirty && !string.IsNullOrEmpty(DefaultValue))
+        {
+            var resolved = StatePathResolver.ResolveString(DefaultValue, stateRoot);
+            _currentText = resolved;
+            OnPropertyChanged(nameof(CurrentText));
+            OnPropertyChanged(nameof(Value));
+        }
+    }
+
+    public async Task<CommandResult?> SubmitAsync()
+    {
+        if (string.IsNullOrWhiteSpace(Command) || Executor == null) return null;
 
         var payload = new Dictionary<string, object?>
         {
             [Field ?? "value"] = CurrentText
         };
-        await Executor(PluginId, Command, payload);
+        var result = await Executor(PluginId, Command, payload);
+        if (result == null || result.Success)
+        {
+            _isDirty = false;
+        }
+        return result;
+    }
+
+    public override DesktopUiControlDescriptor DescribeControl()
+    {
+        bool isPassword = string.Equals(InputType, "password", StringComparison.OrdinalIgnoreCase);
+        return new DesktopUiControlDescriptor(
+            isPassword ? typeof(PasswordBox) : typeof(TextBox),
+            isPassword ? nameof(PasswordBox) : nameof(TextBox),
+            "Input",
+            this);
     }
 }
 
@@ -157,6 +216,9 @@ public class SwitchElementModel : UiElementModel
             }
         }
     }
+
+    public override DesktopUiControlDescriptor DescribeControl() =>
+        new(typeof(ToggleSwitch), nameof(ToggleSwitch), "Input", this);
 
     public async Task ToggleAsync(bool newValue)
     {
@@ -235,6 +297,9 @@ public class SelectElementModel : UiElementModel
         }
     }
 
+    public override DesktopUiControlDescriptor DescribeControl() =>
+        new(typeof(ComboBox), nameof(ComboBox), "Input", this);
+
     public async Task SelectAsync(string value)
     {
         SelectedValue = value;
@@ -302,6 +367,9 @@ public class SliderElementModel : UiElementModel
             }
         }
     }
+
+    public override DesktopUiControlDescriptor DescribeControl() =>
+        new(typeof(Microsoft.UI.Xaml.Controls.Slider), nameof(Microsoft.UI.Xaml.Controls.Slider), "Input", this);
 
     public void OnDragStart()
     {

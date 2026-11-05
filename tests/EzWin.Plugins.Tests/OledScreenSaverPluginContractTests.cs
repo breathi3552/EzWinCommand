@@ -20,9 +20,8 @@ public class OledScreenSaverPluginContractTests
         Assert.False(string.IsNullOrWhiteSpace(startCmd.Title));
         Assert.False(string.IsNullOrWhiteSpace(startCmd.Description));
 
-        var cancelCmd = Assert.Single(descriptor.Commands, c => c.Id == "cancel_protection");
-        Assert.False(string.IsNullOrWhiteSpace(cancelCmd.Title));
-        Assert.False(string.IsNullOrWhiteSpace(cancelCmd.Description));
+        Assert.DoesNotContain(descriptor.Commands, c => c.Id == "cancel_protection");
+        Assert.Single(descriptor.Commands);
 
         // Verify UI Tree structure
         Assert.NotNull(descriptor.Ui);

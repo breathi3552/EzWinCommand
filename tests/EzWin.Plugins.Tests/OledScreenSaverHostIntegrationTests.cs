@@ -81,7 +81,8 @@ public class OledScreenSaverHostIntegrationTests : IClassFixture<OledScreenSaver
         var oledPlugin = Assert.Single(catalog.Plugins, p => p.Id == "ezwin.oled-screen-saver");
         Assert.Equal("OLED 循环护屏", oledPlugin.Name);
         Assert.Contains(oledPlugin.Commands, c => c.Id == "start_protection");
-        Assert.Contains(oledPlugin.Commands, c => c.Id == "cancel_protection");
+        Assert.DoesNotContain(oledPlugin.Commands, c => c.Id == "cancel_protection");
+        Assert.Single(oledPlugin.Commands);
 
         Assert.NotNull(oledPlugin.Ui?.Root);
         var rootColumn = Assert.IsType<ColumnNode>(oledPlugin.Ui.Root);
@@ -128,22 +129,15 @@ public class OledScreenSaverHostIntegrationTests : IClassFixture<OledScreenSaver
         Assert.True(activeStateElem.GetProperty("isActive").GetBoolean());
         Assert.Equal("InitialCountdown", activeStateElem.GetProperty("phase").GetString());
 
-        // 4. POST /api/v3/commands/ezwin.oled-screen-saver/cancel_protection
+        // 4. POST /api/v3/commands/ezwin.oled-screen-saver/cancel_protection should be rejected (OLED-01 & OLED-07)
         var cancelRes = await _client.PostAsync(
             "/api/v3/commands/ezwin.oled-screen-saver/cancel_protection",
             null);
-        Assert.Equal(HttpStatusCode.OK, cancelRes.StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, cancelRes.StatusCode);
         var cancelResult = await cancelRes.Content.ReadFromJsonAsync<CommandExecutionResponse>();
         Assert.NotNull(cancelResult);
-        Assert.True(cancelResult.Success);
-
-        // Verify state is now idle
-        var stateAfterCancelRes = await _client.GetAsync("/api/v3/state");
-        var stateAfterCancel = await stateAfterCancelRes.Content.ReadFromJsonAsync<StateSnapshotResponse>();
-        Assert.NotNull(stateAfterCancel);
-        var idleStateElem = (JsonElement)stateAfterCancel.States["ezwin.oled-screen-saver"];
-        Assert.False(idleStateElem.GetProperty("isActive").GetBoolean());
-        Assert.Equal("Idle", idleStateElem.GetProperty("phase").GetString());
+        Assert.False(cancelResult.Success);
+        Assert.Equal("COMMAND_NOT_FOUND", cancelResult.ErrorCode);
 
         // 5. POST invalid command
         var invalidCmdRes = await _client.PostAsync(

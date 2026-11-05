@@ -211,18 +211,26 @@ public class OledScreenSaverPluginStateMachineTests
     }
 
     [Fact]
-    public async Task CancelCommand_CancelsProtectionImmediately()
+    public async Task CancelProtectionCommand_IsRejected_RequiresPhysicalKeyboard()
     {
         await _plugin.InitializeAsync(_hostContext);
         await _plugin.ExecuteAsync("start_protection", null);
         _ticker.Tick(2);
 
         var cancelRes = await _plugin.ExecuteAsync("cancel_protection", null);
-        Assert.True(cancelRes.Success);
+        Assert.False(cancelRes.Success);
+        Assert.Contains("未知命令", cancelRes.Message ?? "");
 
         var state = GetLatestState();
-        Assert.Equal(OledPhase.Idle, state.Phase);
-        Assert.False(state.IsActive);
+        Assert.Equal(OledPhase.InitialCountdown, state.Phase);
+        Assert.True(state.IsActive);
+        Assert.True(_backend.IsMonitoring);
+
+        // Can only exit via physical keyboard key down
+        _backend.SimulateKeyDown();
+        var afterKeyState = GetLatestState();
+        Assert.Equal(OledPhase.Idle, afterKeyState.Phase);
+        Assert.False(afterKeyState.IsActive);
         Assert.False(_backend.IsMonitoring);
         Assert.False(_backend.IsWindowVisible);
     }
@@ -367,10 +375,6 @@ public class OledScreenSaverPluginStateMachineTests
         var res1 = await _plugin.ExecuteAsync("start_protection", null);
         Assert.False(res1.Success);
         Assert.Contains("已停止", res1.Message ?? "");
-
-        var res2 = await _plugin.ExecuteAsync("cancel_protection", null);
-        Assert.False(res2.Success);
-        Assert.Contains("已停止", res2.Message ?? "");
     }
 
     [Fact]

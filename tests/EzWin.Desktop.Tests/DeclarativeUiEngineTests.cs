@@ -157,6 +157,89 @@ public class DeclarativeUiEngineTests
     }
 
     [Fact]
+    public async Task InputElementModel_StateDefaultValueResolution_And_DirtyTracking()
+    {
+        var node = new InputNode
+        {
+            Field = "nickname",
+            Command = "update_nickname",
+            DefaultValue = "$state.user.nickname"
+        };
+
+        var state1 = JsonDocument.Parse(@"{""user"":{""nickname"":""Alice""}}").RootElement;
+        var state2 = JsonDocument.Parse(@"{""user"":{""nickname"":""Bob""}}").RootElement;
+        var state3 = JsonDocument.Parse(@"{""user"":{""nickname"":""Charlie""}}").RootElement;
+
+        object? submittedArgs = null;
+        var engine = new DeclarativeUiEngine();
+        var model = (InputElementModel)engine.BuildElement(node, "test.plugin", state1, (_, _, args) =>
+        {
+            submittedArgs = args;
+            return Task.FromResult(CommandResult.Ok());
+        });
+
+        // 1. Initial build resolves $state.user.nickname to "Alice", not dirty
+        Assert.Equal("Alice", model.CurrentText);
+        Assert.Equal("Alice", model.Value);
+        Assert.False(model.IsDirty);
+
+        // 2. Refresh from state2 updates to "Bob" because not dirty
+        engine.RefreshElement(model, state2);
+        Assert.Equal("Bob", model.CurrentText);
+        Assert.Equal("Bob", model.Value);
+        Assert.False(model.IsDirty);
+
+        // 3. User manually types new value -> marks dirty
+        model.Value = "CustomDirtyValue";
+        Assert.True(model.IsDirty);
+        Assert.Equal("CustomDirtyValue", model.CurrentText);
+
+        // 4. Refresh from state3 does NOT overwrite dirty user input
+        engine.RefreshElement(model, state3);
+        Assert.Equal("CustomDirtyValue", model.CurrentText);
+        Assert.True(model.IsDirty);
+
+        // 5. SubmitAsync resets dirty on success
+        await model.SubmitAsync();
+        Assert.False(model.IsDirty);
+        Assert.NotNull(submittedArgs);
+        Assert.Contains("CustomDirtyValue", JsonSerializer.Serialize(submittedArgs));
+
+        // 6. Next refresh from state3 now syncs to "Charlie"
+        engine.RefreshElement(model, state3);
+        Assert.Equal("Charlie", model.CurrentText);
+        Assert.Equal("Charlie", model.Value);
+    }
+
+    [Fact]
+    public void InputElementModel_LiteralDefaultValue_Preserved()
+    {
+        var node = new InputNode
+        {
+            Field = "title",
+            DefaultValue = "DefaultLiteral"
+        };
+
+        var engine = new DeclarativeUiEngine();
+        var model = (InputElementModel)engine.BuildElement(node, "test.plugin", JsonDocument.Parse("{}").RootElement, (_, _, _) => Task.FromResult(CommandResult.Ok()));
+
+        Assert.Equal("DefaultLiteral", model.CurrentText);
+        Assert.Equal("DefaultLiteral", model.Value);
+        Assert.False(model.IsDirty);
+    }
+
+    [Fact]
+    public void InputElementModel_PasswordType_DescribesPasswordBox()
+    {
+        var pwd = new InputElementModel { InputType = "password", Placeholder = "Enter password" };
+        var desc = DesktopUiControlFactory.Describe(pwd);
+
+        Assert.Equal(typeof(Microsoft.UI.Xaml.Controls.PasswordBox), desc.TargetControlType);
+        Assert.Equal(nameof(Microsoft.UI.Xaml.Controls.PasswordBox), desc.ControlTypeName);
+        Assert.Equal("Input", desc.Category);
+    }
+
+    [Fact]
     public async Task MultiFieldCompositeSubmit_CollectsContainerFields()
     {
         var section = new SectionNode
@@ -517,6 +600,9 @@ public class DeclarativeUiEngineTests
     private class CustomUnknownUiModel : UiElementModel
     {
         public override void RefreshFromState(System.Text.Json.JsonElement stateRoot, string hostBaseUrl = "") { }
+
+        public override DesktopUiControlDescriptor DescribeControl() =>
+            new(typeof(Microsoft.UI.Xaml.Controls.TextBlock), nameof(Microsoft.UI.Xaml.Controls.TextBlock), "Unknown", this);
     }
 
     [Fact]

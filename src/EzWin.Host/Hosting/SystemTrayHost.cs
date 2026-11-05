@@ -47,14 +47,16 @@ public class DefaultDesktopProcessLauncher : IDesktopProcessLauncher
         }
     }
 
-    private static string? FindDesktopExecutable()
+    public static string? ResolveDesktopExecutablePath(string? baseDirectory = null)
     {
-        var baseDir = AppContext.BaseDirectory;
+        var baseDir = baseDirectory ?? AppContext.BaseDirectory;
 
-        // 1. Check relative release topology: ../desktop/EzWin.Desktop.exe
+        // 1. Check relative release topology and local outputs
         var pathsToCheck = new[]
         {
             Path.Combine(baseDir, "EzWin.Desktop.exe"),
+            Path.Combine(baseDir, "net8.0-windows10.0.19041.0", "win-x64", "EzWin.Desktop.exe"),
+            Path.Combine(baseDir, "net8.0-windows10.0.19041.0", "EzWin.Desktop.exe"),
             Path.Combine(baseDir, "..", "desktop", "EzWin.Desktop.exe"),
             Path.Combine(baseDir, "desktop", "EzWin.Desktop.exe"),
         };
@@ -68,20 +70,32 @@ public class DefaultDesktopProcessLauncher : IDesktopProcessLauncher
             }
         }
 
-        // 2. Check development directories
+        // 2. Check development directories (prefer net8.0-windows10.0.19041.0\win-x64 WinUI 3 build)
         var current = new DirectoryInfo(baseDir);
         while (current != null)
         {
-            var devDesktop = Path.Combine(current.FullName, "src", "EzWin.Desktop", "bin", "Debug", "net8.0-windows", "EzWin.Desktop.exe");
-            if (File.Exists(devDesktop))
+            var devCandidates = new[]
             {
-                return devDesktop;
+                Path.Combine(current.FullName, "src", "EzWin.Desktop", "bin", "Debug", "net8.0-windows10.0.19041.0", "win-x64", "EzWin.Desktop.exe"),
+                Path.Combine(current.FullName, "src", "EzWin.Desktop", "bin", "Debug", "net8.0-windows10.0.19041.0", "EzWin.Desktop.exe"),
+                Path.Combine(current.FullName, "src", "EzWin.Desktop", "bin", "Debug", "net8.0-windows", "EzWin.Desktop.exe"),
+            };
+
+            foreach (var cand in devCandidates)
+            {
+                if (File.Exists(cand))
+                {
+                    return cand;
+                }
             }
+
             current = current.Parent;
         }
 
         return null;
     }
+
+    private static string? FindDesktopExecutable() => ResolveDesktopExecutablePath();
 }
 
 public interface ISystemTrayHost : IDisposable
@@ -168,6 +182,9 @@ public class SystemTrayHost : ISystemTrayHost, IHostedService
     {
         OpenDesktopGui();
     }
+
+    public static string? ResolveDesktopExecutablePath(string? baseDirectory = null) =>
+        DefaultDesktopProcessLauncher.ResolveDesktopExecutablePath(baseDirectory);
 
     public void RequestExit()
     {

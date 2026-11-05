@@ -24,9 +24,13 @@ public class ClientDisconnectTests : IClassFixture<EzWinHostFixture>
 
         try
         {
+            // Warm up TestServer and plugin initialization before starting the client disconnect timer
+            var warmup = await _client.GetAsync("/api/v3/identity");
+            warmup.EnsureSuccessStatusCode();
+
             using var clientCts = new CancellationTokenSource();
-            // Client cancels its HTTP request after 100 milliseconds (well before the 400ms server task finishes)
-            clientCts.CancelAfter(TimeSpan.FromMilliseconds(100));
+            // Client cancels its HTTP request after 150 milliseconds (well before the 400ms server task finishes)
+            clientCts.CancelAfter(TimeSpan.FromMilliseconds(150));
 
             var escapedPath = JsonSerializer.Serialize(tempFile);
             var payload = new StringContent(

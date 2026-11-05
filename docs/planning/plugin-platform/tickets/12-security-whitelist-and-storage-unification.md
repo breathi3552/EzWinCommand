@@ -1,7 +1,6 @@
 # 12 — [P0] 应用启动严格白名单收敛与宿主存储路径/原子写统一
 
 - **类型：** Implementation Ticket (Code Review Remediation — P0)
-- **角色标签：** `status:done`, `area:security-and-storage`
 - **状态：** done
 - **依赖：** 03, 04, 08
 

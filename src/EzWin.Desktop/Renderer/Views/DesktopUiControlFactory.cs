@@ -14,25 +14,9 @@ public static class DesktopUiControlFactory
     /// </summary>
     public static DesktopUiControlDescriptor Describe(UiElementModel model)
     {
-        return model switch
-        {
-            SectionElementModel sec => new DesktopUiControlDescriptor(
-                sec.Collapsible ? typeof(Expander) : typeof(Border),
-                sec.Collapsible ? nameof(Expander) : nameof(Border),
-                "Layout",
-                sec),
-            RowElementModel row => new DesktopUiControlDescriptor(typeof(StackPanel), nameof(StackPanel), "Layout", row),
-            ColumnElementModel col => new DesktopUiControlDescriptor(typeof(StackPanel), nameof(StackPanel), "Layout", col),
-            TextElementModel txt => new DesktopUiControlDescriptor(typeof(TextBlock), nameof(TextBlock), "Display", txt),
-            ImageElementModel img => new DesktopUiControlDescriptor(typeof(Image), nameof(Image), "Display", img),
-            ProgressElementModel prog => new DesktopUiControlDescriptor(typeof(ProgressBar), nameof(ProgressBar), "Display", prog),
-            ButtonElementModel btn => new DesktopUiControlDescriptor(typeof(Button), nameof(Button), "Action", btn),
-            InputElementModel inp => new DesktopUiControlDescriptor(typeof(TextBox), nameof(TextBox), "Input", inp),
-            SwitchElementModel sw => new DesktopUiControlDescriptor(typeof(ToggleSwitch), nameof(ToggleSwitch), "Input", sw),
-            SelectElementModel sel => new DesktopUiControlDescriptor(typeof(ComboBox), nameof(ComboBox), "Input", sel),
-            SliderElementModel sl => new DesktopUiControlDescriptor(typeof(Slider), nameof(Slider), "Input", sl),
-            _ => new DesktopUiControlDescriptor(typeof(TextBlock), nameof(TextBlock), "Unknown", model)
-        };
+        return model != null
+            ? model.DescribeControl()
+            : new DesktopUiControlDescriptor(typeof(TextBlock), nameof(TextBlock), "Unknown", null!);
     }
 
     /// <summary>
@@ -264,13 +248,47 @@ public static class DesktopUiControlFactory
 
     private static UIElement CreateWinUiInput(InputElementModel model)
     {
+        if (string.Equals(model.InputType, "password", StringComparison.OrdinalIgnoreCase))
+        {
+            var pb = new PasswordBox
+            {
+                Password = model.CurrentText,
+                PlaceholderText = model.Placeholder ?? string.Empty,
+                Margin = new Thickness(4),
+                MinWidth = 120
+            };
+            pb.PasswordChanged += (_, _) => model.CurrentText = pb.Password;
+            if (!string.IsNullOrWhiteSpace(model.Command))
+            {
+                pb.KeyDown += (_, e) =>
+                {
+                    if (e.Key == global::Windows.System.VirtualKey.Enter)
+                    {
+                        _ = model.SubmitAsync();
+                    }
+                };
+            }
+            return pb;
+        }
+
         var tb = new TextBox
         {
             Text = model.CurrentText,
+            PlaceholderText = model.Placeholder ?? string.Empty,
             Margin = new Thickness(4),
             MinWidth = 120
         };
         tb.TextChanged += (_, _) => model.CurrentText = tb.Text;
+        if (!string.IsNullOrWhiteSpace(model.Command))
+        {
+            tb.KeyDown += (_, e) =>
+            {
+                if (e.Key == global::Windows.System.VirtualKey.Enter)
+                {
+                    _ = model.SubmitAsync();
+                }
+            };
+        }
         return tb;
     }
 

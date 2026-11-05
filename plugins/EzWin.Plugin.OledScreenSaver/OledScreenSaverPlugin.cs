@@ -65,12 +65,6 @@ public class OledScreenSaverPlugin : IPlugin
                     Id = "start_protection",
                     Title = "启动护屏",
                     Description = "启动 OLED 循环护屏流程（5 秒后关闭显示器，亮屏后循环 60 秒再保护）"
-                },
-                new()
-                {
-                    Id = "cancel_protection",
-                    Title = "取消护屏",
-                    Description = "取消当前的 OLED 护屏流程并恢复空闲"
                 }
             },
             Ui = new UiDescriptor
@@ -142,7 +136,6 @@ public class OledScreenSaverPlugin : IPlugin
         return commandId switch
         {
             "start_protection" => Task.FromResult(HandleStartProtection()),
-            "cancel_protection" => Task.FromResult(HandleCancelProtection()),
             _ => Task.FromResult(CommandResult.Fail($"未知命令：'{commandId}'"))
         };
     }

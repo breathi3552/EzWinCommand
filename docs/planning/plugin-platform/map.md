@@ -64,3 +64,4 @@ labels: [wayfinder:map]
 | [14](tickets/14-desktop-declarative-ui-engine-modularization.md) | [P2] 桌面端声明式 UI 渲染引擎模块化拆分与多态重构 | done | 09, 13 |
 | [15](tickets/15-adr-evolution-chain-and-spec-alignment.md) | [P3] 恢复 ADR 0001–0004 演进链并新增 ADR 0005–0006 | done | 09, 14 |
 | [16](tickets/16-desktop-winui3-migration.md) | [P0 需求对齐] 将 EzWin.Desktop 完整迁移至真实 WinUI 3（Microsoft.WindowsAppSDK） | done | 09, 14, 15 |
+| [17](tickets/17-v2-review-fixes-and-alignment.md) | 第二轮审查全量收敛：桌面 Input 补完、OLED 严格键盘退出、托盘路径与索引对齐 | done | 07, 09, 14, 15, 16 |

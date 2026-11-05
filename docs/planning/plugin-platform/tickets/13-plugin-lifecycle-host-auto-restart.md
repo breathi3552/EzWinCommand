@@ -1,7 +1,6 @@
 # 13 — [P1] 已加载插件覆盖更新（Staging）与卸载（Pending-Delete）宿主秒级自重启闭环
 
 - **类型：** Implementation Ticket (Code Review Remediation — P1)
-- **角色标签：** `status:done`, `area:host-lifecycle`
 - **状态：** done
 - **依赖：** 03, 09, 12
 

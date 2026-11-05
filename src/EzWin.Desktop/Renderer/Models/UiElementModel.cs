@@ -16,6 +16,8 @@ public abstract class UiElementModel : INotifyPropertyChanged
 
     public abstract void RefreshFromState(JsonElement stateRoot, string hostBaseUrl = "");
 
+    public abstract DesktopUiControlDescriptor DescribeControl();
+
     public virtual void UpdateState(JsonElement state)
     {
         RefreshFromState(state, string.Empty);

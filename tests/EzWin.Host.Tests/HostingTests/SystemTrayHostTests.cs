@@ -102,4 +102,38 @@ public class SystemTrayHostTests
 
         await trayHost.StopAsync(CancellationToken.None);
     }
+
+    [Fact]
+    public void ResolveDesktopExecutablePath_FindsWinUi3Executable()
+    {
+        // 1. Current workspace build artifact resolution
+        var resolvedPath = DefaultDesktopProcessLauncher.ResolveDesktopExecutablePath();
+        Assert.NotNull(resolvedPath);
+        Assert.True(File.Exists(resolvedPath), $"Expected executable to exist at {resolvedPath}");
+        Assert.Contains(@"net8.0-windows10.0.19041.0\win-x64", resolvedPath.Replace('/', '\\'));
+
+        // 2. Simulated directory hierarchy with priority matching
+        var tempRoot = Path.Combine(Path.GetTempPath(), "EzWinTrayTest_" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var winUi3TargetDir = Path.Combine(tempRoot, "src", "EzWin.Desktop", "bin", "Debug", "net8.0-windows10.0.19041.0", "win-x64");
+            Directory.CreateDirectory(winUi3TargetDir);
+            var expectedExe = Path.Combine(winUi3TargetDir, "EzWin.Desktop.exe");
+            File.WriteAllText(expectedExe, "dummy-exe");
+
+            var hostBaseDir = Path.Combine(tempRoot, "src", "EzWin.Host", "bin", "Debug", "net8.0");
+            Directory.CreateDirectory(hostBaseDir);
+
+            var found = DefaultDesktopProcessLauncher.ResolveDesktopExecutablePath(hostBaseDir);
+            Assert.NotNull(found);
+            Assert.Equal(Path.GetFullPath(expectedExe), Path.GetFullPath(found));
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+            {
+                try { Directory.Delete(tempRoot, true); } catch { }
+            }
+        }
+    }
 }

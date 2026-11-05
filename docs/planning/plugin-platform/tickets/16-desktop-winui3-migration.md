@@ -1,7 +1,6 @@
 # 16 — [P0 需求对齐] 将 EzWin.Desktop 完整迁移至真实 WinUI 3（Microsoft.WindowsAppSDK 非打包模式）
 
 - **类型：** Implementation Ticket (Spec Alignment — WinUI 3)
-- **角色标签：** `status:completed`, `area:desktop-winui3`
 - **状态：** done
 - **依赖：** 09, 14, 15
 

@@ -1,7 +1,6 @@
 # 15 — [P3] 恢复架构决策记录（ADR 0001–0004）演进链并新增 v3 平台与桌面构建 ADR（0005–0006）
 
 - **类型：** Implementation Ticket (Code Review Remediation — P3)
-- **角色标签：** `status:done`, `area:docs-and-adr`
 - **状态：** done
 - **依赖：** 09, 14
 

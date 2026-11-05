@@ -56,6 +56,22 @@ public static class StatePathResolver
         });
     }
 
+    public static string ResolveString(string? templateOrPath, JsonElement state)
+    {
+        if (string.IsNullOrEmpty(templateOrPath))
+        {
+            return string.Empty;
+        }
+
+        if (templateOrPath.StartsWith("$state.") && !templateOrPath.Contains(' '))
+        {
+            var val = ResolveValue(templateOrPath, state);
+            return val?.ToString() ?? string.Empty;
+        }
+
+        return ResolveTemplate(templateOrPath, state);
+    }
+
     public static string? ResolveResourceUrl(string? source, string baseUrl)
     {
         if (string.IsNullOrWhiteSpace(source))

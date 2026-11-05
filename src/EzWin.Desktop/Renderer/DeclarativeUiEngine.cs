@@ -88,12 +88,24 @@ public class DeclarativeUiEngine
                     ConfirmText = btn.ConfirmText, Command = btn.Command, ExplicitArgs = btn.Args, Field = btn.Field, Executor = executor
                 };
             case InputNode inp:
-                return new InputElementModel
+            {
+                var m = new InputElementModel
                 {
-                    Id = inp.Id, PluginId = pluginId, Field = inp.Field, InputType = inp.InputType,
-                    Placeholder = inp.Placeholder, CurrentText = inp.DefaultValue?.ToString() ?? string.Empty,
-                    Command = inp.Command, Executor = executor
+                    Id = inp.Id,
+                    PluginId = pluginId,
+                    Field = inp.Field,
+                    InputType = inp.InputType,
+                    Placeholder = inp.Placeholder,
+                    DefaultValue = inp.DefaultValue?.ToString(),
+                    Command = inp.Command,
+                    Executor = executor
                 };
+                if (!string.IsNullOrEmpty(m.DefaultValue))
+                {
+                    m.SetInitialText(m.DefaultValue);
+                }
+                return m;
+            }
             case SwitchNode sw:
             {
                 var m = new SwitchElementModel { Id = sw.Id, PluginId = pluginId, Field = sw.Field, Label = sw.Label, Command = sw.Command, Executor = executor };

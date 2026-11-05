@@ -1,7 +1,6 @@
 # 14 — [P2] 桌面端声明式 UI 渲染引擎（DeclarativeUiEngine）模块化拆分与多态重构
 
 - **类型：** Implementation Ticket (Code Review Remediation — P2)
-- **角色标签：** `status:done`, `area:desktop-renderer`
 - **状态：** done
 - **依赖：** 09, 13
 
