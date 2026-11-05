@@ -11,6 +11,27 @@ using EzWin.Host.State;
 
 var builder = WebApplication.CreateBuilder(args);
 
+var isTestProcess = System.Diagnostics.Process.GetCurrentProcess().ProcessName.Contains("testhost", StringComparison.OrdinalIgnoreCase);
+var configuredUrls = builder.Configuration["urls"]
+    ?? builder.Configuration["ASPNETCORE_URLS"]
+    ?? Environment.GetEnvironmentVariable("ASPNETCORE_URLS");
+
+var ezwinPortEnv = Environment.GetEnvironmentVariable("EZWIN_PORT");
+int defaultPort = 8080;
+if (!string.IsNullOrWhiteSpace(ezwinPortEnv) && int.TryParse(ezwinPortEnv, out var parsedPort) && parsedPort > 0)
+{
+    defaultPort = parsedPort;
+}
+else if (builder.Configuration.GetValue<int?>("Mdns:Port") is { } cfgPort && cfgPort > 0)
+{
+    defaultPort = cfgPort;
+}
+
+if (!isTestProcess && string.IsNullOrWhiteSpace(configuredUrls))
+{
+    builder.WebHost.UseUrls($"http://0.0.0.0:{defaultPort}");
+}
+
 builder.Services.Configure<PluginOptions>(builder.Configuration.GetSection(PluginOptions.SectionName));
 builder.Services.Configure<StateHubOptions>(builder.Configuration.GetSection(StateHubOptions.SectionName));
 builder.Services.Configure<AuthOptions>(builder.Configuration.GetSection(AuthOptions.SectionName));
@@ -41,7 +62,7 @@ builder.Services.AddSingleton<ISystemTrayHost>(sp =>
     var lifetime = sp.GetRequiredService<IHostApplicationLifetime>();
     var launcher = sp.GetService<IDesktopProcessLauncher>();
     var logger = sp.GetService<ILogger<SystemTrayHost>>();
-    var isTest = System.Diagnostics.Process.GetCurrentProcess().ProcessName.Contains("testhost", StringComparison.OrdinalIgnoreCase);
+    var isTest = isTestProcess;
     var enableTray = config.GetValue<bool>("Hosting:EnableNativeTray", !isTest);
     return new SystemTrayHost(lifetime, launcher, logger, enableTray);
 });
@@ -49,7 +70,6 @@ builder.Services.AddHostedService(sp => (SystemTrayHost)sp.GetRequiredService<IS
 
 var app = builder.Build();
 
-var isTestProcess = System.Diagnostics.Process.GetCurrentProcess().ProcessName.Contains("testhost", StringComparison.OrdinalIgnoreCase);
 var singleInstanceEnabled = app.Configuration.GetValue<bool>("Hosting:SingleInstance", !isTestProcess);
 if (singleInstanceEnabled)
 {

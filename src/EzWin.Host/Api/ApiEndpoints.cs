@@ -1,5 +1,6 @@
 using EzWin.Host.Auth;
 using EzWin.Host.Devices;
+using EzWin.Host.Discovery;
 using EzWin.Host.Execution;
 using EzWin.Host.Hosting;
 using EzWin.Host.Identity;
@@ -8,9 +9,12 @@ using EzWin.Host.Resources;
 using EzWin.Host.State;
 using EzWin.Protocol;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting.Server;
+using Microsoft.AspNetCore.Hosting.Server.Features;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Routing;
+using Microsoft.Extensions.Options;
 
 namespace EzWin.Host.Api;
 
@@ -21,14 +25,46 @@ public static class ApiEndpoints
         var group = endpoints.MapGroup("/api/v3");
 
         // Identity (Public)
-        group.MapGet("/identity", (IServerIdentityStore identityStore) =>
+        group.MapGet("/identity", (
+            IServerIdentityStore identityStore,
+            IOptions<MdnsOptions> mdnsOptions,
+            HttpContext context,
+            IServer? server) =>
         {
             var id = identityStore.Identity;
+            int? resolvedPort = null;
+
+            var addressesFeature = server?.Features.Get<IServerAddressesFeature>()
+                ?? context.Features.Get<IServerAddressesFeature>();
+
+            if (addressesFeature != null && addressesFeature.Addresses.Count > 0)
+            {
+                foreach (var address in addressesFeature.Addresses)
+                {
+                    if (TryParsePort(address, out var port))
+                    {
+                        resolvedPort = port;
+                        break;
+                    }
+                }
+            }
+
+            if (resolvedPort == null || resolvedPort <= 0)
+            {
+                resolvedPort = mdnsOptions.Value?.Port > 0 ? mdnsOptions.Value.Port : 8080;
+            }
+
+            var addresses = MdnsAdvertiser.GetValidLanIPv4Addresses()
+                .Select(ip => ip.ToString())
+                .ToList();
+
             return Results.Ok(new ServerIdentityResponse
             {
                 ServerId = id.ServerId,
                 DisplayName = id.DisplayName,
-                ProtocolVersion = id.ProtocolVersion
+                ProtocolVersion = id.ProtocolVersion,
+                Port = resolvedPort,
+                Addresses = addresses
             });
         });
 
@@ -398,5 +434,33 @@ public static class ApiEndpoints
         });
 
         return endpoints;
+    }
+
+    private static bool TryParsePort(string? address, out int port)
+    {
+        port = 0;
+        if (string.IsNullOrWhiteSpace(address)) return false;
+
+        var schemaEnd = address.IndexOf("://", StringComparison.Ordinal);
+        var afterSchema = schemaEnd >= 0 ? address.Substring(schemaEnd + 3) : address;
+        var slashIndex = afterSchema.IndexOf('/');
+        var hostAndPort = slashIndex >= 0 ? afterSchema.Substring(0, slashIndex) : afterSchema;
+
+        var lastColon = hostAndPort.LastIndexOf(':');
+        var lastBracket = hostAndPort.LastIndexOf(']');
+        if (lastColon > lastBracket && int.TryParse(hostAndPort.Substring(lastColon + 1), out var parsed) && parsed > 0)
+        {
+            port = parsed;
+            return true;
+        }
+
+        var normalized = address.Replace("://+", "://localhost").Replace("://*", "://localhost");
+        if (Uri.TryCreate(normalized, UriKind.Absolute, out var uri) && uri.Port > 0 && !uri.IsDefaultPort)
+        {
+            port = uri.Port;
+            return true;
+        }
+
+        return false;
     }
 }

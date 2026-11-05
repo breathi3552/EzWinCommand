@@ -6,8 +6,8 @@
 
 **前置依赖：** 无——可以立即开始
 
-**状态：** ready-for-agent
+- **状态：** done
 
-- [ ] 新增 `src/EzWin.Host/appsettings.json`（配置 CopyToOutputDirectory=PreserveNewest），并在 `Program.cs` 中配置默认 Kestrel/WebHost 监听地址为 `http://0.0.0.0:8080`（当外部未显式指定 `Urls` 或测试服务器环境时生效，兼容 `EZWIN_PORT` 环境变量与 `WebApplicationFactory` 测试宿主）。
-- [ ] 在 `ServerIdentityResponse`（`src/EzWin.Protocol/IdentityDtos.cs`）中新增 `List<string> Addresses { get; set; } = new();` 字段，并在 `/api/v3/identity` 端点中填充真实解析出的监听端口（默认 `8080`，绝不为 `null`）与 `MdnsAdvertiser.GetValidLanIPv4Addresses()` 获取的本机局域网 IPv4 地址列表。
-- [ ] 新增自动化测试并在真实进程拉起时验证 `GET http://127.0.0.1:8080/api/v3/identity` 返回 `port: 8080` 及非空 `serverId`。
+- [x] 新增 `src/EzWin.Host/appsettings.json`（配置 CopyToOutputDirectory=PreserveNewest），并在 `Program.cs` 中配置默认 Kestrel/WebHost 监听地址为 `http://0.0.0.0:8080`（当外部未显式指定 `Urls` 或测试服务器环境时生效，兼容 `EZWIN_PORT` 环境变量与 `WebApplicationFactory` 测试宿主）。
+- [x] 在 `ServerIdentityResponse`（`src/EzWin.Protocol/IdentityDto.cs`）中新增 `List<string> Addresses { get; set; } = new();` 字段，并在 `/api/v3/identity` 端点中填充真实解析出的监听端口（默认 `8080`，绝不为 `null`）与 `MdnsAdvertiser.GetValidLanIPv4Addresses()` 获取的本机局域网 IPv4 地址列表。
+- [x] 新增自动化测试并在真实进程拉起时验证 `GET http://127.0.0.1:8080/api/v3/identity` 返回 `port: 8080` 及非空 `serverId`。

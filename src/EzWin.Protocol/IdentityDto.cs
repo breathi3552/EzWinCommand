@@ -15,4 +15,7 @@ public class ServerIdentityResponse
 
     [JsonPropertyName("port")]
     public int? Port { get; set; }
+
+    [JsonPropertyName("addresses")]
+    public List<string> Addresses { get; set; } = new();
 }

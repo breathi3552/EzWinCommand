@@ -74,6 +74,20 @@ public class IdentityAndPairingAuthTests : IDisposable
     }
 
     [Fact]
+    public async Task Identity_GetIdentity_ReturnsValidPortAndLanAddresses()
+    {
+        using var factory = CreateTestFactory();
+        var client = factory.CreateClient();
+
+        var res = await client.GetAsync("/api/v3/identity");
+        Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+        var identity = await res.Content.ReadFromJsonAsync<ServerIdentityResponse>();
+        Assert.NotNull(identity);
+        Assert.Equal(8080, identity.Port);
+        Assert.NotNull(identity.Addresses);
+    }
+
+    [Fact]
     public async Task Identity_CorruptedFile_AutomaticallyRegeneratesNewIdentity()
     {
         var stateDir = Path.Combine(_env.DataDir, "state");
