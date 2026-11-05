@@ -327,4 +327,141 @@ public class DeclarativeUiEngineTests
         Assert.True(commandsSent.Count < 10);
         Assert.NotEmpty(commandsSent);
     }
+
+    [Fact]
+    public void StatePathResolver_ResolveResourceUrl_HandlesDirectHashAndPathsAndAbsoluteUrls()
+    {
+        var baseUrl = "http://192.168.1.100:8080/";
+
+        Assert.Equal("http://192.168.1.100:8080/api/v3/resources/hash123",
+            StatePathResolver.ResolveResourceUrl("hash123", baseUrl));
+
+        Assert.Equal("http://192.168.1.100:8080/api/v3/resources/hash123",
+            StatePathResolver.ResolveResourceUrl("/api/v3/resources/hash123", baseUrl));
+
+        Assert.Equal("http://192.168.1.100:8080/api/v3/resources/hash123",
+            StatePathResolver.ResolveResourceUrl("api/v3/resources/hash123", baseUrl));
+
+        Assert.Equal("https://example.com/art.png",
+            StatePathResolver.ResolveResourceUrl("https://example.com/art.png", baseUrl));
+
+        Assert.Null(StatePathResolver.ResolveResourceUrl(null, baseUrl));
+        Assert.Null(StatePathResolver.ResolveResourceUrl("", baseUrl));
+        Assert.Null(StatePathResolver.ResolveResourceUrl("   ", baseUrl));
+    }
+
+    [Fact]
+    public void ImageElementModel_RefreshFromState_ResolvesResourceUrlWithHostBaseUrl()
+    {
+        var model = new ImageElementModel
+        {
+            RawSource = "$state.coverHash"
+        };
+
+        var state = JsonSerializer.SerializeToElement(new { coverHash = "cover_abc" });
+        model.RefreshFromState(state, "http://localhost:5000");
+
+        Assert.Equal("http://localhost:5000/api/v3/resources/cover_abc", model.ResolvedSource);
+
+        // Dynamic update using UpdateState preserves BaseUrl
+        var updatedState = JsonSerializer.SerializeToElement(new { coverHash = "cover_xyz" });
+        model.UpdateState(updatedState);
+        Assert.Equal("http://localhost:5000/api/v3/resources/cover_xyz", model.ResolvedSource);
+    }
+
+    [Fact]
+    public void UiElementModel_RefreshFromState_PolymorphicDispatchRecursivelyUpdatesHierarchy()
+    {
+        var section = new SectionElementModel { Title = "Status" };
+        var text = new TextElementModel { RawTemplate = "User: $state.user" };
+        var progress = new ProgressElementModel { RawValue = "$state.pct", RawLabel = "$state.pct%" };
+        var sw = new SwitchElementModel { RawValueBinding = "$state.enabled" };
+        var slider = new SliderElementModel { RawValueBinding = "$state.volume" };
+        var select = new SelectElementModel { OptionsBinding = "$state.items", RawValueBinding = "$state.selectedItem" };
+
+        section.Children.Add(text);
+        section.Children.Add(progress);
+        section.Children.Add(sw);
+        section.Children.Add(slider);
+        section.Children.Add(select);
+
+        var state = JsonSerializer.SerializeToElement(new
+        {
+            user = "Alice",
+            pct = 85.0,
+            enabled = true,
+            volume = 42.0,
+            selectedItem = "item2",
+            items = new[]
+            {
+                new { id = "item1", name = "First" },
+                new { id = "item2", name = "Second" }
+            }
+        });
+
+        // Polymorphic invocation on base class UiElementModel
+        UiElementModel root = section;
+        root.RefreshFromState(state, "http://localhost:5000");
+
+        Assert.Equal("User: Alice", text.ResolvedText);
+        Assert.Equal(85.0, progress.ResolvedValue);
+        Assert.Equal("85%", progress.ResolvedLabel);
+        Assert.True(sw.IsChecked);
+        Assert.Equal(42.0, slider.CurrentValue);
+        Assert.Equal("item2", select.SelectedValue);
+        Assert.Equal(2, select.Options.Count);
+    }
+
+    [Fact]
+    public void DeclarativeUiEngine_RefreshElement_DispatchesPolymorphically()
+    {
+        var engine = new DeclarativeUiEngine();
+        var textNode = new TextNode { Value = "Count: $state.count" };
+        var model = engine.BuildElement(textNode, "test.plugin", JsonSerializer.SerializeToElement(new { count = 1 }), (_, _, _) => Task.FromResult(CommandResult.Ok()));
+
+        Assert.Equal("Count: 1", ((TextElementModel)model).ResolvedText);
+
+        engine.RefreshElement(model, JsonSerializer.SerializeToElement(new { count = 5 }));
+        Assert.Equal("Count: 5", ((TextElementModel)model).ResolvedText);
+    }
+
+    [Fact]
+    public void DesktopUiControlFactory_CreateControl_CreatesCorrespondingWpfElements()
+    {
+        RunInSta(() =>
+        {
+            var textModel = new TextElementModel { ResolvedText = "Hello" };
+            var control = DesktopUiControlFactory.CreateControl(textModel);
+            Assert.NotNull(control);
+            Assert.IsType<System.Windows.Controls.TextBlock>(control);
+
+            var engineControl = DeclarativeUiEngine.CreateControl(textModel);
+            Assert.NotNull(engineControl);
+            Assert.IsType<System.Windows.Controls.TextBlock>(engineControl);
+        });
+    }
+
+    private static void RunInSta(Action action)
+    {
+        Exception? ex = null;
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                action();
+            }
+            catch (Exception e)
+            {
+                ex = e;
+            }
+        });
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        thread.Join();
+
+        if (ex != null)
+        {
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(ex).Throw();
+        }
+    }
 }

@@ -1,0 +1,132 @@
+using System.Text.Json;
+
+namespace EzWin.Desktop.Renderer;
+
+public class TextElementModel : UiElementModel
+{
+    private string _rawTemplate = string.Empty;
+    private string _resolvedText = string.Empty;
+    public string? Variant { get; set; }
+
+    public string RawTemplate
+    {
+        get => _rawTemplate;
+        set { _rawTemplate = value; OnPropertyChanged(); }
+    }
+
+    public string ResolvedText
+    {
+        get => _resolvedText;
+        set { _resolvedText = value; OnPropertyChanged(); }
+    }
+
+    public override void RefreshFromState(JsonElement stateRoot, string hostBaseUrl = "")
+    {
+        ResolvedText = StatePathResolver.ResolveTemplate(RawTemplate, stateRoot);
+    }
+}
+
+public class ImageElementModel : UiElementModel
+{
+    private string? _rawSource;
+    private string? _resolvedSource;
+
+    public string? RawSource
+    {
+        get => _rawSource;
+        set { _rawSource = value; OnPropertyChanged(); }
+    }
+
+    public string? ResolvedSource
+    {
+        get => _resolvedSource;
+        set { _resolvedSource = value; OnPropertyChanged(); }
+    }
+
+    public string? Icon { get; set; }
+    public string? Size { get; set; }
+    public bool Rounded { get; set; }
+    public string BaseUrl { get; set; } = string.Empty;
+
+    public override void RefreshFromState(JsonElement stateRoot, string hostBaseUrl = "")
+    {
+        if (!string.IsNullOrEmpty(hostBaseUrl))
+        {
+            BaseUrl = hostBaseUrl;
+        }
+
+        string? sourceToResolve;
+        if (RawSource != null && RawSource.StartsWith("$state"))
+        {
+            var val = StatePathResolver.ResolveValue(RawSource, stateRoot);
+            sourceToResolve = val?.ToString();
+        }
+        else
+        {
+            sourceToResolve = RawSource;
+        }
+
+        var effectiveBase = !string.IsNullOrEmpty(hostBaseUrl) ? hostBaseUrl : BaseUrl;
+        ResolvedSource = StatePathResolver.ResolveResourceUrl(sourceToResolve, effectiveBase);
+    }
+
+    public override void UpdateState(JsonElement state)
+    {
+        RefreshFromState(state, BaseUrl);
+    }
+}
+
+public class ProgressElementModel : UiElementModel
+{
+    private object? _rawVal;
+    private double _resolvedValue;
+    private string? _rawLabel;
+    private string? _resolvedLabel;
+
+    public object? RawValue
+    {
+        get => _rawVal;
+        set { _rawVal = value; OnPropertyChanged(); }
+    }
+
+    public double ResolvedValue
+    {
+        get => _resolvedValue;
+        set { _resolvedValue = value; OnPropertyChanged(); }
+    }
+
+    public double Max { get; set; } = 100.0;
+
+    public string? RawLabel
+    {
+        get => _rawLabel;
+        set { _rawLabel = value; OnPropertyChanged(); }
+    }
+
+    public string? ResolvedLabel
+    {
+        get => _resolvedLabel;
+        set { _resolvedLabel = value; OnPropertyChanged(); }
+    }
+
+    public override void RefreshFromState(JsonElement stateRoot, string hostBaseUrl = "")
+    {
+        if (RawValue is string s && s.StartsWith("$state"))
+        {
+            var val = StatePathResolver.ResolveValue(s, stateRoot);
+            if (val != null && double.TryParse(val.ToString(), out var parsed))
+            {
+                ResolvedValue = parsed;
+            }
+        }
+        else if (RawValue != null && double.TryParse(RawValue.ToString(), out var parsed))
+        {
+            ResolvedValue = parsed;
+        }
+
+        if (!string.IsNullOrEmpty(RawLabel))
+        {
+            ResolvedLabel = StatePathResolver.ResolveTemplate(RawLabel, stateRoot);
+        }
+    }
+}

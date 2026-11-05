@@ -1,0 +1,383 @@
+using System.Text.Json;
+using EzWin.PluginAbstractions;
+using EzWin.PluginAbstractions.Ui;
+using EzWin.Protocol;
+
+namespace EzWin.Desktop.Renderer;
+
+public class ButtonElementModel : UiElementModel
+{
+    private bool _isLoading;
+    private bool _isEnabled = true;
+    private bool _isConfirming;
+
+    public string? Label { get; set; }
+    public string? Icon { get; set; }
+    public string? Variant { get; set; }
+    public string? ConfirmText { get; set; }
+    public string? Command { get; set; }
+    public object? ExplicitArgs { get; set; }
+    public string? Field { get; set; }
+
+    public CommandExecuteHandler? Executor { get; set; }
+
+    public bool IsLoading
+    {
+        get => _isLoading;
+        set { _isLoading = value; OnPropertyChanged(); }
+    }
+
+    public bool IsEnabled
+    {
+        get => _isEnabled;
+        set { _isEnabled = value; OnPropertyChanged(); }
+    }
+
+    public bool IsConfirming
+    {
+        get => _isConfirming;
+        set { _isConfirming = value; OnPropertyChanged(); }
+    }
+
+    public override void RefreshFromState(JsonElement stateRoot, string hostBaseUrl = "") { }
+
+    public async Task ExecuteAsync()
+    {
+        if (IsLoading || !IsEnabled) return;
+
+        if (!string.IsNullOrWhiteSpace(ConfirmText) && !IsConfirming)
+        {
+            IsConfirming = true;
+            return;
+        }
+
+        await ConfirmAndExecuteAsync();
+    }
+
+    public async Task ConfirmAndExecuteAsync()
+    {
+        if (IsLoading || string.IsNullOrWhiteSpace(Command) || Executor == null) return;
+
+        IsLoading = true;
+        IsEnabled = false;
+        IsConfirming = false;
+
+        try
+        {
+            object? payload = ExplicitArgs;
+            if (payload == null)
+            {
+                // Multi-field composite parameter gathering
+                var container = ParentContainer;
+                if (container != null)
+                {
+                    var dict = new Dictionary<string, object?>();
+                    container.CollectFields(dict);
+                    if (dict.Count > 0)
+                    {
+                        payload = dict;
+                    }
+                }
+            }
+
+            await Executor(PluginId, Command, payload);
+        }
+        finally
+        {
+            IsLoading = false;
+            IsEnabled = true;
+        }
+    }
+}
+
+public class InputElementModel : UiElementModel
+{
+    private string _currentText = string.Empty;
+
+    public string? Field { get; set; }
+    public string InputType { get; set; } = "text";
+    public string? Placeholder { get; set; }
+    public string? Command { get; set; }
+    public CommandExecuteHandler? Executor { get; set; }
+
+    public string CurrentText
+    {
+        get => _currentText;
+        set { _currentText = value; OnPropertyChanged(); }
+    }
+
+    public override void RefreshFromState(JsonElement stateRoot, string hostBaseUrl = "") { }
+
+    public async Task SubmitAsync()
+    {
+        if (string.IsNullOrWhiteSpace(Command) || Executor == null) return;
+
+        var payload = new Dictionary<string, object?>
+        {
+            [Field ?? "value"] = CurrentText
+        };
+        await Executor(PluginId, Command, payload);
+    }
+}
+
+public class SwitchElementModel : UiElementModel
+{
+    private bool _isChecked;
+    private string? _rawValBinding;
+
+    public string? Field { get; set; }
+    public string? Label { get; set; }
+    public string? Command { get; set; }
+    public CommandExecuteHandler? Executor { get; set; }
+
+    public string? RawValueBinding
+    {
+        get => _rawValBinding;
+        set { _rawValBinding = value; OnPropertyChanged(); }
+    }
+
+    public bool IsChecked
+    {
+        get => _isChecked;
+        set { _isChecked = value; OnPropertyChanged(); }
+    }
+
+    public override void RefreshFromState(JsonElement stateRoot, string hostBaseUrl = "")
+    {
+        if (RawValueBinding != null && RawValueBinding.StartsWith("$state"))
+        {
+            var val = StatePathResolver.ResolveValue(RawValueBinding, stateRoot);
+            if (val is bool b)
+            {
+                IsChecked = b;
+            }
+            else if (val != null && bool.TryParse(val.ToString(), out var pb))
+            {
+                IsChecked = pb;
+            }
+        }
+    }
+
+    public async Task ToggleAsync(bool newValue)
+    {
+        IsChecked = newValue;
+        if (!string.IsNullOrWhiteSpace(Command) && Executor != null)
+        {
+            var payload = new Dictionary<string, object?>
+            {
+                [Field ?? "value"] = newValue
+            };
+            await Executor(PluginId, Command, payload);
+        }
+    }
+}
+
+public class SelectElementModel : UiElementModel
+{
+    private string? _selectedValue;
+    private string? _rawValBinding;
+
+    public string? Field { get; set; }
+    public string? Label { get; set; }
+    public string? Command { get; set; }
+    public string? OptionsBinding { get; set; }
+    public List<SelectOption> Options { get; set; } = new();
+    public CommandExecuteHandler? Executor { get; set; }
+
+    public string? RawValueBinding
+    {
+        get => _rawValBinding;
+        set { _rawValBinding = value; OnPropertyChanged(); }
+    }
+
+    public string? SelectedValue
+    {
+        get => _selectedValue;
+        set { _selectedValue = value; OnPropertyChanged(); }
+    }
+
+    public override void RefreshFromState(JsonElement stateRoot, string hostBaseUrl = "")
+    {
+        // 1. Dynamic options binding
+        if (!string.IsNullOrWhiteSpace(OptionsBinding) && OptionsBinding.StartsWith("$state"))
+        {
+            var val = StatePathResolver.ResolveValue(OptionsBinding, stateRoot);
+            if (val is JsonElement elem && elem.ValueKind == JsonValueKind.Array)
+            {
+                var list = new List<SelectOption>();
+                foreach (var item in elem.EnumerateArray())
+                {
+                    if (item.ValueKind == JsonValueKind.Object)
+                    {
+                        var optVal = item.TryGetProperty("id", out var idProp) ? idProp.GetString()
+                            : item.TryGetProperty("value", out var vProp) ? vProp.GetString() : item.ToString();
+                        var optLabel = item.TryGetProperty("name", out var nProp) ? nProp.GetString()
+                            : item.TryGetProperty("label", out var lProp) ? lProp.GetString() : optVal;
+
+                        list.Add(new SelectOption { Value = optVal ?? string.Empty, Label = optLabel ?? string.Empty });
+                    }
+                    else
+                    {
+                        var s = item.ToString();
+                        list.Add(new SelectOption { Value = s, Label = s });
+                    }
+                }
+                Options = list;
+                OnPropertyChanged(nameof(Options));
+            }
+        }
+
+        // 2. Selected value binding
+        if (RawValueBinding != null && RawValueBinding.StartsWith("$state"))
+        {
+            var val = StatePathResolver.ResolveValue(RawValueBinding, stateRoot);
+            SelectedValue = val?.ToString();
+        }
+    }
+
+    public async Task SelectAsync(string value)
+    {
+        SelectedValue = value;
+        if (!string.IsNullOrWhiteSpace(Command) && Executor != null)
+        {
+            var payload = new Dictionary<string, object?>
+            {
+                [Field ?? "value"] = value
+            };
+            await Executor(PluginId, Command, payload);
+        }
+    }
+}
+
+public class SliderElementModel : UiElementModel
+{
+    private double _currentValue;
+    private double _authoritativeValue;
+    private bool _isDragging;
+    private DateTimeOffset _lastSentAt = DateTimeOffset.MinValue;
+    private double? _pendingThrottledValue;
+    private CancellationTokenSource? _throttleCts;
+
+    public string? Field { get; set; }
+    public string? Label { get; set; }
+    public string? Command { get; set; }
+    public string? RawValueBinding { get; set; }
+    public double Min { get; set; } = 0.0;
+    public double Max { get; set; } = 100.0;
+    public double Step { get; set; } = 1.0;
+    public string? Unit { get; set; }
+    public CommandExecuteHandler? Executor { get; set; }
+
+    public double CurrentValue
+    {
+        get => _currentValue;
+        set { _currentValue = value; OnPropertyChanged(); }
+    }
+
+    public double AuthoritativeValue
+    {
+        get => _authoritativeValue;
+        set { _authoritativeValue = value; OnPropertyChanged(); }
+    }
+
+    public bool IsDragging
+    {
+        get => _isDragging;
+        set { _isDragging = value; OnPropertyChanged(); }
+    }
+
+    public override void RefreshFromState(JsonElement stateRoot, string hostBaseUrl = "")
+    {
+        if (RawValueBinding != null && RawValueBinding.StartsWith("$state"))
+        {
+            var val = StatePathResolver.ResolveValue(RawValueBinding, stateRoot);
+            if (val != null && double.TryParse(val.ToString(), out var d))
+            {
+                AuthoritativeValue = d;
+                // External push jump suppression during dragging (SYS-06/AUDIO-06)
+                if (!IsDragging)
+                {
+                    CurrentValue = d;
+                }
+            }
+        }
+    }
+
+    public void OnDragStart()
+    {
+        IsDragging = true;
+    }
+
+    public void OnDragDelta(double newValue)
+    {
+        CurrentValue = newValue;
+
+        // Throttling: send at most once per 100ms
+        var now = DateTimeOffset.UtcNow;
+        if (now - _lastSentAt >= TimeSpan.FromMilliseconds(100))
+        {
+            _lastSentAt = now;
+            _ = SendValueCommandAsync(newValue);
+        }
+        else
+        {
+            _pendingThrottledValue = newValue;
+            SchedulePendingSend();
+        }
+    }
+
+    private void SchedulePendingSend()
+    {
+        _throttleCts?.Cancel();
+        _throttleCts = new CancellationTokenSource();
+        var token = _throttleCts.Token;
+
+        _ = Task.Delay(100, token).ContinueWith(async t =>
+        {
+            if (t.IsCompletedSuccessfully && !token.IsCancellationRequested && _pendingThrottledValue.HasValue)
+            {
+                var val = _pendingThrottledValue.Value;
+                _pendingThrottledValue = null;
+                _lastSentAt = DateTimeOffset.UtcNow;
+                await SendValueCommandAsync(val);
+            }
+        }, TaskScheduler.Default);
+    }
+
+    public async Task OnDragEndAsync(double? finalValue = null)
+    {
+        _throttleCts?.Cancel();
+        IsDragging = false;
+
+        var val = finalValue ?? _pendingThrottledValue ?? CurrentValue;
+        _pendingThrottledValue = null;
+        _lastSentAt = DateTimeOffset.UtcNow;
+
+        var result = await SendValueCommandAsync(val);
+        if (result != null && !result.Success)
+        {
+            // Auto rollback to authoritative value on failure (AUDIO-05)
+            CurrentValue = AuthoritativeValue;
+        }
+    }
+
+    private async Task<CommandResult?> SendValueCommandAsync(double value)
+    {
+        if (string.IsNullOrWhiteSpace(Command) || Executor == null) return null;
+
+        var payload = new Dictionary<string, object?>
+        {
+            [Field ?? "value"] = value
+        };
+
+        try
+        {
+            return await Executor(PluginId, Command, payload);
+        }
+        catch
+        {
+            CurrentValue = AuthoritativeValue;
+            return CommandResult.Fail("COMMAND_ERROR", "Failed to dispatch slider command.");
+        }
+    }
+}
