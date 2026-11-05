@@ -100,11 +100,13 @@ public class ControlDashboardViewModel : INotifyPropertyChanged
                         pluginState = JsonDocument.Parse("{}").RootElement;
                     }
 
+                    var hostBase = string.IsNullOrWhiteSpace(_client.BaseAddress) ? "http://127.0.0.1:8080" : _client.BaseAddress;
                     var uiModel = _engine.BuildElement(
                         plugin.Ui.Root,
                         plugin.Id,
                         pluginState,
-                        (pid, cid, args) => ExecutePluginCommandAsync(pid, plugin.Name, cid, args));
+                        (pid, cid, args) => ExecutePluginCommandAsync(pid, plugin.Name, cid, args),
+                        hostBaseUrl: hostBase);
                     card.UiModel = uiModel;
                 }
 
@@ -181,8 +183,9 @@ public class ControlDashboardViewModel : INotifyPropertyChanged
 
     public void OnStateUpdated(string pluginId, JsonElement pluginState)
     {
+        var hostBase = string.IsNullOrWhiteSpace(_client.BaseAddress) ? "http://127.0.0.1:8080" : _client.BaseAddress;
         var card = Cards.FirstOrDefault(c => c.PluginId == pluginId);
-        card?.UiModel?.UpdateState(pluginState);
+        card?.UiModel?.UpdateState(pluginState, hostBase);
     }
 
     public event PropertyChangedEventHandler? PropertyChanged;

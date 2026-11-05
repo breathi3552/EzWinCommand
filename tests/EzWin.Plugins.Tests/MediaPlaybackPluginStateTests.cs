@@ -8,6 +8,22 @@ namespace EzWin.Plugins.Tests;
 public class MediaPlaybackPluginStateTests
 {
     [Fact]
+    public void Describe_UiImageNode_HasMusicIcon()
+    {
+        var plugin = new MediaPlaybackPlugin(new FakeMediaSessionBackend());
+        var descriptor = plugin.Describe();
+
+        Assert.NotNull(descriptor.Ui);
+        Assert.NotNull(descriptor.Ui.Root);
+
+        var col = Assert.IsType<EzWin.PluginAbstractions.Ui.ColumnNode>(descriptor.Ui.Root);
+        var row = Assert.IsType<EzWin.PluginAbstractions.Ui.RowNode>(col.Children[0]);
+        var img = Assert.IsType<EzWin.PluginAbstractions.Ui.ImageNode>(row.Children[0]);
+
+        Assert.Equal("music", img.Icon);
+    }
+
+    [Fact]
     public async Task Initialize_WithNoSessions_PublishesEmptyState()
     {
         var backend = new FakeMediaSessionBackend();
@@ -21,11 +37,31 @@ public class MediaPlaybackPluginStateTests
 
         Assert.False(state.HasActiveSession);
         Assert.Null(state.SourceAppId);
-        Assert.Null(state.Title);
-        Assert.Null(state.Artist);
-        Assert.Equal("None", state.PlaybackStatus);
+        Assert.Equal("当前无媒体播放", state.Title);
+        Assert.Equal("打开音乐或视频应用后将在此同步", state.Artist);
+        Assert.Equal("Stopped", state.PlaybackStatus);
         Assert.Equal("play", state.PlayPauseIcon);
         Assert.Null(state.CoverHash);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    [InlineData(null)]
+    public async Task ActiveSession_WithBlankTitle_FallsBackToUnknownTrack(string? blankTitle)
+    {
+        var backend = new FakeMediaSessionBackend();
+        backend.Sessions.Add(new MediaSessionInfo("session-1", "app.music", MediaPlaybackStatus.Playing, blankTitle!, "Artist A"));
+
+        var plugin = new MediaPlaybackPlugin(backend);
+        var hostContext = new TestPluginHostContext();
+
+        await plugin.InitializeAsync(hostContext, CancellationToken.None);
+
+        var state = Assert.IsType<MediaPlaybackPluginState>(hostContext.PublishedStates.Last());
+        Assert.True(state.HasActiveSession);
+        Assert.Equal("未知曲目", state.Title);
+        Assert.Equal("Artist A", state.Artist);
     }
 
     [Fact]

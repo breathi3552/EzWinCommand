@@ -18,9 +18,9 @@ public abstract class UiElementModel : INotifyPropertyChanged
 
     public abstract DesktopUiControlDescriptor DescribeControl();
 
-    public virtual void UpdateState(JsonElement state)
+    public virtual void UpdateState(JsonElement state, string hostBaseUrl = "")
     {
-        RefreshFromState(state, string.Empty);
+        RefreshFromState(state, hostBaseUrl);
     }
 
     public event PropertyChangedEventHandler? PropertyChanged;
@@ -40,9 +40,9 @@ public abstract class UiContainerElementModel : UiElementModel
         }
     }
 
-    public override void UpdateState(JsonElement state)
+    public override void UpdateState(JsonElement state, string hostBaseUrl = "")
     {
-        RefreshFromState(state, string.Empty);
+        RefreshFromState(state, hostBaseUrl);
     }
 
     public T? FindDescendant<T>(Func<T, bool>? predicate = null) where T : UiElementModel

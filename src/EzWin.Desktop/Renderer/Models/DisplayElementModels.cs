@@ -93,9 +93,10 @@ public class ImageElementModel : UiElementModel
         ResolvedSource = StatePathResolver.ResolveResourceUrl(sourceToResolve, effectiveBase);
     }
 
-    public override void UpdateState(JsonElement state)
+    public override void UpdateState(JsonElement state, string hostBaseUrl = "")
     {
-        RefreshFromState(state, BaseUrl);
+        var effectiveBase = !string.IsNullOrEmpty(hostBaseUrl) ? hostBaseUrl : BaseUrl;
+        RefreshFromState(state, effectiveBase);
     }
 
     public override DesktopUiControlDescriptor DescribeControl() =>

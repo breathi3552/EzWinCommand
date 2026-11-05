@@ -82,6 +82,7 @@ public class MediaPlaybackPlugin : IPlugin
                                 new ImageNode
                                 {
                                     Source = "$state.coverHash",
+                                    Icon = "music",
                                     Size = "md"
                                 },
                                 new ColumnNode
@@ -223,16 +224,18 @@ public class MediaPlaybackPlugin : IPlugin
                 {
                     HasActiveSession = false,
                     SourceAppId = null,
-                    Title = null,
-                    Artist = null,
-                    PlaybackStatus = "None",
+                    Title = "当前无媒体播放",
+                    Artist = "打开音乐或视频应用后将在此同步",
+                    Album = string.Empty,
+                    PlaybackStatus = "Stopped",
                     PlayPauseIcon = "play",
                     CoverHash = null
                 });
                 return;
             }
 
-            var newTrackKey = $"{selectedSession.SessionId}:{selectedSession.Title}:{selectedSession.Artist}";
+            var effectiveTitle = string.IsNullOrWhiteSpace(selectedSession.Title) ? "未知曲目" : selectedSession.Title;
+            var newTrackKey = $"{selectedSession.SessionId}:{effectiveTitle}:{selectedSession.Artist}";
             if (newTrackKey != _currentTrackKey)
             {
                 _currentTrackKey = newTrackKey;
@@ -258,8 +261,9 @@ public class MediaPlaybackPlugin : IPlugin
             {
                 HasActiveSession = true,
                 SourceAppId = selectedSession.SourceAppId,
-                Title = selectedSession.Title,
+                Title = effectiveTitle,
                 Artist = selectedSession.Artist,
+                Album = selectedSession.AlbumTitle ?? string.Empty,
                 PlaybackStatus = statusStr,
                 PlayPauseIcon = selectedSession.Status == MediaPlaybackStatus.Playing ? "pause" : "play",
                 CoverHash = _currentCoverHash
@@ -355,8 +359,9 @@ public class MediaPlaybackPlugin : IPlugin
                     {
                         HasActiveSession = true,
                         SourceAppId = currentSession.SourceAppId,
-                        Title = currentSession.Title,
+                        Title = string.IsNullOrWhiteSpace(currentSession.Title) ? "未知曲目" : currentSession.Title,
                         Artist = currentSession.Artist,
+                        Album = currentSession.AlbumTitle ?? string.Empty,
                         PlaybackStatus = statusStr,
                         PlayPauseIcon = currentSession.Status == MediaPlaybackStatus.Playing ? "pause" : "play",
                         CoverHash = _currentCoverHash

@@ -15,6 +15,7 @@ public class DesktopViewModelsTests
 {
     private class FakeEzWinHostClient : IEzWinHostClient
     {
+        public string BaseAddress { get; set; } = "http://127.0.0.1:8080";
         public bool EnableCalled { get; set; }
         public bool DisableCalled { get; set; }
         public bool UninstallCalled { get; set; }
@@ -303,6 +304,91 @@ public class DesktopViewModelsTests
         Assert.True(section.Collapsible);
         Assert.Equal("Main Section", section.Title);
         Assert.Null(card.VisualElement);
+    }
+
+    [Fact]
+    public async Task ControlDashboardViewModel_ResolvesCoverHashToAbsoluteUrl_OnInitAndStateUpdate()
+    {
+        var client = new FakeEzWinHostClient
+        {
+            BaseAddress = "http://127.0.0.1:8080",
+            CatalogResult = new CatalogResponse
+            {
+                Plugins = new List<PluginCatalogItemDto>
+                {
+                    new()
+                    {
+                        Id = "ezwin.media-playback",
+                        Name = "媒体播放",
+                        Version = "1.0.0",
+                        Ui = new UiDescriptor
+                        {
+                            Root = new ColumnNode
+                            {
+                                Children = new List<UiNode>
+                                {
+                                    new RowNode
+                                    {
+                                        Children = new List<UiNode>
+                                        {
+                                            new ImageNode
+                                            {
+                                                Source = "$state.coverHash",
+                                                Icon = "music",
+                                                Size = "md"
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            StateResult = new StateSnapshotResponse
+            {
+                Revision = 1,
+                States = new Dictionary<string, object>
+                {
+                    ["ezwin.media-playback"] = JsonSerializer.SerializeToElement(new
+                    {
+                        coverHash = "abc123hash"
+                    })
+                }
+            }
+        };
+
+        var vm = new ControlDashboardViewModel(client);
+        await vm.InitializeAsync();
+
+        Assert.Single(vm.Cards);
+        var card = vm.Cards[0];
+        Assert.NotNull(card.UiModel);
+
+        var col = Assert.IsType<ColumnElementModel>(card.UiModel);
+        var img = col.FindDescendant<ImageElementModel>();
+        Assert.NotNull(img);
+
+        // 1) Verify init resolves to absolute URI
+        Assert.Equal("http://127.0.0.1:8080/api/v3/resources/abc123hash", img.ResolvedSource);
+        Assert.True(img.HasValidImageUri);
+
+        // 2) Verify update with new coverHash
+        vm.OnStateUpdated("ezwin.media-playback", JsonSerializer.SerializeToElement(new
+        {
+            coverHash = "xyz789hash"
+        }));
+        Assert.Equal("http://127.0.0.1:8080/api/v3/resources/xyz789hash", img.ResolvedSource);
+        Assert.True(img.HasValidImageUri);
+
+        // 3) Verify fallback when coverHash becomes null
+        vm.OnStateUpdated("ezwin.media-playback", JsonSerializer.SerializeToElement(new
+        {
+            coverHash = (string?)null
+        }));
+        Assert.Null(img.ResolvedSource);
+        Assert.False(img.HasValidImageUri);
+        Assert.Equal("🎵", img.PlaceholderSymbol);
     }
 
     [Fact]

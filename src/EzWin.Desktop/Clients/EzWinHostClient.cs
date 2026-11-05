@@ -11,6 +11,7 @@ namespace EzWin.Desktop.Clients;
 
 public interface IEzWinHostClient
 {
+    string BaseAddress { get; }
     Task<ServerIdentityResponse> GetIdentityAsync(CancellationToken ct = default);
     Task<CatalogResponse> GetCatalogAsync(CancellationToken ct = default);
     Task<StateSnapshotResponse> GetStateAsync(CancellationToken ct = default);
@@ -46,8 +47,17 @@ public class EzWinHostClient : IEzWinHostClient, IDisposable
     private readonly bool _ownsClient;
     private long _lastRevision = -1;
 
+    public string BaseAddress { get; }
+
     public EzWinHostClient(HttpClient? httpClient = null, string baseAddress = "http://127.0.0.1:8080")
     {
+        var cleanBase = (httpClient?.BaseAddress?.ToString() ?? baseAddress).TrimEnd('/');
+        if (string.IsNullOrWhiteSpace(cleanBase))
+        {
+            cleanBase = "http://127.0.0.1:8080";
+        }
+        BaseAddress = cleanBase;
+
         if (httpClient != null)
         {
             _http = httpClient;
@@ -55,7 +65,7 @@ public class EzWinHostClient : IEzWinHostClient, IDisposable
         }
         else
         {
-            _http = new HttpClient { BaseAddress = new Uri(baseAddress.TrimEnd('/') + "/") };
+            _http = new HttpClient { BaseAddress = new Uri(BaseAddress + "/") };
             _ownsClient = true;
         }
     }
