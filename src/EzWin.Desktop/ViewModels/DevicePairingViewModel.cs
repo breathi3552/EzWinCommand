@@ -100,6 +100,11 @@ public class DevicePairingViewModel : INotifyPropertyChanged
         }
     }
 
+    public virtual Task HandleEventAsync(string eventType, string dataJson)
+    {
+        return Task.CompletedTask;
+    }
+
     public async Task CancelActivePairingAsync()
     {
         if (string.IsNullOrWhiteSpace(CurrentPairingId)) return;

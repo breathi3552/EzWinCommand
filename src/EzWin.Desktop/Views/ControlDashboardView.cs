@@ -97,7 +97,17 @@ public class ControlDashboardView : UserControl
             }
         };
 
-        _vm.Cards.CollectionChanged += (_, _) => RefreshCards();
+        _vm.Cards.CollectionChanged += (_, _) =>
+        {
+            if (DispatcherQueue != null)
+            {
+                DispatcherQueue.TryEnqueue(RefreshCards);
+            }
+            else
+            {
+                RefreshCards();
+            }
+        };
         RefreshCards();
     }
 

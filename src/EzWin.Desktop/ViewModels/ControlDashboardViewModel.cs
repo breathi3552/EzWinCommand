@@ -32,6 +32,8 @@ public class ControlDashboardViewModel : INotifyPropertyChanged
 
     public ObservableCollection<PluginControlCardViewModel> Cards { get; } = new();
 
+    public long LastRevision { get; private set; } = -1;
+
     public bool IsLoading
     {
         get => _isLoading;
@@ -74,6 +76,7 @@ public class ControlDashboardViewModel : INotifyPropertyChanged
 
             var catalog = catalogTask.Result;
             var state = stateTask.Result;
+            LastRevision = state?.Revision ?? 0;
 
             Cards.Clear();
             foreach (var plugin in catalog.Plugins)
@@ -88,7 +91,7 @@ public class ControlDashboardViewModel : INotifyPropertyChanged
                 if (plugin.Ui?.Root != null)
                 {
                     JsonElement pluginState;
-                    if (state.States.TryGetValue(plugin.Id, out var s))
+                    if (state?.States != null && state.States.TryGetValue(plugin.Id, out var s))
                     {
                         pluginState = s is JsonElement el ? el : JsonSerializer.SerializeToElement(s);
                     }
@@ -134,6 +137,46 @@ public class ControlDashboardViewModel : INotifyPropertyChanged
             LastErrorMessage = $"[{pluginName}] 命令 '{commandId}' 请求异常：{ex.Message}";
             return CommandResult.Fail(ex.Message, "CLIENT_ERROR");
         }
+    }
+
+    public async Task RefreshStateSnapshotAsync()
+    {
+        var state = await _client.GetStateAsync();
+        if (state != null)
+        {
+            LastRevision = state.Revision;
+            if (state.States != null)
+            {
+                foreach (var (pluginId, s) in state.States)
+                {
+                    JsonElement pluginState = s switch
+                    {
+                        JsonElement el => el,
+                        null => JsonDocument.Parse("{}").RootElement,
+                        _ => JsonSerializer.SerializeToElement(s)
+                    };
+
+                    OnStateUpdated(pluginId, pluginState);
+                }
+            }
+        }
+    }
+
+    public async Task HandleStateChangedEventAsync(string pluginId, long revision, JsonElement pluginState)
+    {
+        if (LastRevision >= 0 && revision <= LastRevision)
+        {
+            return;
+        }
+
+        if (LastRevision >= 0 && revision > LastRevision + 1)
+        {
+            await RefreshStateSnapshotAsync();
+            return;
+        }
+
+        LastRevision = revision;
+        OnStateUpdated(pluginId, pluginState);
     }
 
     public void OnStateUpdated(string pluginId, JsonElement pluginState)

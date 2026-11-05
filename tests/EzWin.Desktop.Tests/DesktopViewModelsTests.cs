@@ -26,6 +26,12 @@ public class DesktopViewModelsTests
         public bool ConfigureFirewallCalled { get; set; }
         public bool RestartHostCalled { get; set; }
         public int GetAdminPluginsCallCount { get; set; }
+        public int GetStateCallCount { get; set; }
+        public int GetCatalogCallCount { get; set; }
+        public bool StartEventStreamCalled { get; set; }
+        public int StartEventStreamCallCount { get; set; }
+        public Func<string, string, Task>? EventStreamCallback { get; set; }
+        public Func<Func<string, string, Task>, CancellationToken, Task>? StartEventStreamHandler { get; set; }
 
         public PluginUninstallResponse UninstallResult { get; set; } = new() { PluginId = "test.plugin-a", Success = true, RestartRequired = false };
         public PluginImportResponse ImportResult { get; set; } = new() { PluginId = "imported.plugin", Success = true, RestartRequired = false };
@@ -99,8 +105,18 @@ public class DesktopViewModelsTests
         public Func<string, string, object?, Task<CommandResult>>? ExecuteCommandCallback { get; set; }
 
         public Task<ServerIdentityResponse> GetIdentityAsync(CancellationToken ct = default) => Task.FromResult(IdentityResult);
-        public virtual Task<CatalogResponse> GetCatalogAsync(CancellationToken ct = default) => Task.FromResult(CatalogResult);
-        public Task<StateSnapshotResponse> GetStateAsync(CancellationToken ct = default) => Task.FromResult(StateResult);
+
+        public virtual Task<CatalogResponse> GetCatalogAsync(CancellationToken ct = default)
+        {
+            GetCatalogCallCount++;
+            return Task.FromResult(CatalogResult);
+        }
+
+        public Task<StateSnapshotResponse> GetStateAsync(CancellationToken ct = default)
+        {
+            GetStateCallCount++;
+            return Task.FromResult(StateResult);
+        }
 
         public Task<CommandResult> ExecuteCommandAsync(string pluginId, string commandId, object? args = null, CancellationToken ct = default)
         {
@@ -205,7 +221,19 @@ public class DesktopViewModelsTests
         public Task<HostRestartStatusResponse> GetRestartStatusAsync(CancellationToken ct = default)
             => Task.FromResult(RestartStatusResult);
 
-        public Task StartEventStreamAsync(Func<string, string, Task> onEventReceived, CancellationToken ct = default) => Task.CompletedTask;
+        public Task StartEventStreamAsync(Func<string, string, Task> onEventReceived, CancellationToken ct = default)
+        {
+            StartEventStreamCalled = true;
+            StartEventStreamCallCount++;
+            EventStreamCallback = onEventReceived;
+            if (StartEventStreamHandler != null)
+            {
+                return StartEventStreamHandler(onEventReceived, ct);
+            }
+            var tcs = new TaskCompletionSource();
+            ct.Register(() => tcs.TrySetCanceled(ct));
+            return tcs.Task;
+        }
     }
 
     private class FakeFileSystemLauncher : IFileSystemLauncher
@@ -659,6 +687,319 @@ public class DesktopViewModelsTests
         Assert.True(vm.IsConnected);
         Assert.False(vm.IsConnecting);
         Assert.Contains("Connected", vm.ConnectionStatusText);
+    }
+
+    [Fact]
+    public async Task MainWindowViewModel_InitializeAsync_StartsSseEventStreamSubscription()
+    {
+        var client = new FakeEzWinHostClient();
+        using var vm = new MainWindowViewModel(client);
+
+        await vm.InitializeAsync();
+
+        Assert.True(client.StartEventStreamCalled);
+        Assert.NotNull(client.EventStreamCallback);
+        Assert.NotNull(vm.SseTask);
+        Assert.False(vm.SseTask.IsCompleted);
+    }
+
+    [Fact]
+    public async Task MainWindowViewModel_ProcessSseEvent_SequentialStateChanged_UpdatesDashboardUiModelAndIncrementsRevision()
+    {
+        var client = new FakeEzWinHostClient
+        {
+            CatalogResult = new CatalogResponse
+            {
+                Plugins = new List<PluginCatalogItemDto>
+                {
+                    new()
+                    {
+                        Id = "ezwin.media-playback",
+                        Name = "媒体播放",
+                        Version = "1.0.0",
+                        Ui = new UiDescriptor
+                        {
+                            Root = new SectionNode
+                            {
+                                Title = "Now Playing",
+                                Children = new List<UiNode>
+                                {
+                                    new TextNode { Id = "txt-title", Value = "$state.title" }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            StateResult = new StateSnapshotResponse
+            {
+                Revision = 1,
+                States = new Dictionary<string, object>
+                {
+                    ["ezwin.media-playback"] = JsonSerializer.SerializeToElement(new { title = "Initial Track" })
+                }
+            }
+        };
+
+        using var vm = new MainWindowViewModel(client);
+        await vm.InitializeAsync();
+
+        Assert.Equal(1, vm.Dashboard.LastRevision);
+        var card = vm.Dashboard.Cards[0];
+        var section = Assert.IsType<SectionElementModel>(card.UiModel);
+        var textModel = Assert.IsType<TextElementModel>(section.Children[0]);
+        Assert.Equal("Initial Track", textModel.ResolvedText);
+
+        // Act: Push sequential state.changed event (revision = 2) via callback
+        var eventJson = JsonSerializer.Serialize(new
+        {
+            pluginId = "ezwin.media-playback",
+            revision = 2L,
+            state = new { title = "Updated Track Title" }
+        });
+        await client.EventStreamCallback!("state.changed", eventJson);
+
+        // Assert: LastRevision incremented, UiModel updated
+        Assert.Equal(2, vm.Dashboard.LastRevision);
+        Assert.Equal("Updated Track Title", textModel.ResolvedText);
+    }
+
+    [Fact]
+    public async Task MainWindowViewModel_ProcessSseEvent_SkippedRevision_TriggersStateSnapshotCompensation()
+    {
+        var client = new FakeEzWinHostClient
+        {
+            CatalogResult = new CatalogResponse
+            {
+                Plugins = new List<PluginCatalogItemDto>
+                {
+                    new()
+                    {
+                        Id = "ezwin.media-playback",
+                        Name = "媒体播放",
+                        Version = "1.0.0",
+                        Ui = new UiDescriptor
+                        {
+                            Root = new SectionNode
+                            {
+                                Title = "Now Playing",
+                                Children = new List<UiNode>
+                                {
+                                    new TextNode { Id = "txt-title", Value = "$state.title" }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            StateResult = new StateSnapshotResponse
+            {
+                Revision = 1,
+                States = new Dictionary<string, object>
+                {
+                    ["ezwin.media-playback"] = JsonSerializer.SerializeToElement(new { title = "Track 1" })
+                }
+            }
+        };
+
+        using var vm = new MainWindowViewModel(client);
+        await vm.InitializeAsync();
+
+        Assert.Equal(1, vm.Dashboard.LastRevision);
+        var initialGetStateCalls = client.GetStateCallCount;
+
+        // Prepare compensated state snapshot from server with revision = 5
+        client.StateResult = new StateSnapshotResponse
+        {
+            Revision = 5,
+            States = new Dictionary<string, object>
+            {
+                ["ezwin.media-playback"] = JsonSerializer.SerializeToElement(new { title = "Compensated Track 5" })
+            }
+        };
+
+        // Act: Push skipped revision (revision = 5, when LastRevision = 1)
+        var skippedEventJson = JsonSerializer.Serialize(new
+        {
+            pluginId = "ezwin.media-playback",
+            revision = 5L,
+            state = new { title = "Track 5 via Event" }
+        });
+        await vm.ProcessSseEventAsync("state.changed", skippedEventJson);
+
+        // Assert: GetStateAsync was called for full snapshot compensation
+        Assert.True(client.GetStateCallCount > initialGetStateCalls);
+        Assert.Equal(5, vm.Dashboard.LastRevision);
+        var card = vm.Dashboard.Cards[0];
+        var section = Assert.IsType<SectionElementModel>(card.UiModel);
+        var textModel = Assert.IsType<TextElementModel>(section.Children[0]);
+        Assert.Equal("Compensated Track 5", textModel.ResolvedText);
+    }
+
+    [Fact]
+    public async Task MainWindowViewModel_ProcessSseEvent_StaleOrDuplicateRevision_IsIgnored()
+    {
+        var client = new FakeEzWinHostClient
+        {
+            CatalogResult = new CatalogResponse
+            {
+                Plugins = new List<PluginCatalogItemDto>
+                {
+                    new()
+                    {
+                        Id = "ezwin.media-playback",
+                        Name = "媒体播放",
+                        Version = "1.0.0",
+                        Ui = new UiDescriptor
+                        {
+                            Root = new SectionNode
+                            {
+                                Title = "Now Playing",
+                                Children = new List<UiNode>
+                                {
+                                    new TextNode { Id = "txt-title", Value = "$state.title" }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            StateResult = new StateSnapshotResponse
+            {
+                Revision = 3,
+                States = new Dictionary<string, object>
+                {
+                    ["ezwin.media-playback"] = JsonSerializer.SerializeToElement(new { title = "Track 3" })
+                }
+            }
+        };
+
+        using var vm = new MainWindowViewModel(client);
+        await vm.InitializeAsync();
+
+        Assert.Equal(3, vm.Dashboard.LastRevision);
+        var getStateCalls = client.GetStateCallCount;
+
+        // Act: Push stale revision = 2
+        var staleEventJson = JsonSerializer.Serialize(new
+        {
+            pluginId = "ezwin.media-playback",
+            revision = 2L,
+            state = new { title = "Stale Track 2" }
+        });
+        await vm.ProcessSseEventAsync("state.changed", staleEventJson);
+
+        // Assert: Ignored, no compensation, no update
+        Assert.Equal(3, vm.Dashboard.LastRevision);
+        Assert.Equal(getStateCalls, client.GetStateCallCount);
+        var card = vm.Dashboard.Cards[0];
+        var section = Assert.IsType<SectionElementModel>(card.UiModel);
+        var textModel = Assert.IsType<TextElementModel>(section.Children[0]);
+        Assert.Equal("Track 3", textModel.ResolvedText);
+    }
+
+    [Fact]
+    public async Task MainWindowViewModel_ProcessSseEvent_CatalogChanged_RefreshesDashboardAndPlugins()
+    {
+        var client = new FakeEzWinHostClient
+        {
+            CatalogResult = new CatalogResponse
+            {
+                Plugins = new List<PluginCatalogItemDto>
+                {
+                    new() { Id = "test.plugin-1", Name = "Plugin 1", Version = "1.0.0" }
+                }
+            },
+            AdminPluginsResult = new AdminPluginListResponse
+            {
+                Plugins = new List<AdminPluginItemDto>
+                {
+                    new() { Id = "test.plugin-1", Name = "Plugin 1", IsEnabled = true, Status = "Ready" }
+                }
+            }
+        };
+
+        using var vm = new MainWindowViewModel(client);
+        await vm.InitializeAsync();
+        await vm.Plugins.InitializeAsync(); // ensure plugins loaded
+
+        Assert.Single(vm.Dashboard.Cards);
+        Assert.Single(vm.Plugins.Plugins);
+
+        // Update server responses to have 2 plugins
+        client.CatalogResult = new CatalogResponse
+        {
+            Plugins = new List<PluginCatalogItemDto>
+            {
+                new() { Id = "test.plugin-1", Name = "Plugin 1", Version = "1.0.0" },
+                new() { Id = "test.plugin-2", Name = "Plugin 2", Version = "2.0.0" }
+            }
+        };
+        client.AdminPluginsResult = new AdminPluginListResponse
+        {
+            Plugins = new List<AdminPluginItemDto>
+            {
+                new() { Id = "test.plugin-1", Name = "Plugin 1", IsEnabled = true, Status = "Ready" },
+                new() { Id = "test.plugin-2", Name = "Plugin 2", IsEnabled = true, Status = "Ready" }
+            }
+        };
+
+        // Act: Push catalog.changed event
+        await vm.ProcessSseEventAsync("catalog.changed", "{}");
+
+        // Assert: Both Dashboard and Plugins reloaded
+        Assert.Equal(2, vm.Dashboard.Cards.Count);
+        Assert.Equal(2, vm.Plugins.Plugins.Count);
+    }
+
+    [Fact]
+    public async Task MainWindowViewModel_SseStreamDisconnect_AutomaticallyReconnectsAndRefreshesSnapshot()
+    {
+        var firstStreamTcs = new TaskCompletionSource();
+        var secondStreamStartedTcs = new TaskCompletionSource();
+        var callCount = 0;
+
+        var client = new FakeEzWinHostClient
+        {
+            StateResult = new StateSnapshotResponse
+            {
+                Revision = 1,
+                States = new Dictionary<string, object>()
+            },
+            StartEventStreamHandler = (callback, ct) =>
+            {
+                var currentCall = Interlocked.Increment(ref callCount);
+                if (currentCall == 1)
+                {
+                    // First call: disconnect by throwing
+                    return Task.FromException(new IOException("SSE stream broke unexpectedly"));
+                }
+                else
+                {
+                    // Second call: mark reconnected and await cancellation
+                    secondStreamStartedTcs.TrySetResult();
+                    var tcs = new TaskCompletionSource();
+                    ct.Register(() => tcs.TrySetCanceled(ct));
+                    return tcs.Task;
+                }
+            }
+        };
+
+        using var vm = new MainWindowViewModel(client)
+        {
+            ReconnectDelay = TimeSpan.FromMilliseconds(5)
+        };
+
+        var initialGetStateCalls = client.GetStateCallCount;
+        await vm.InitializeAsync();
+
+        // Wait for second stream to connect after automatic reconnect
+        var completed = await Task.WhenAny(secondStreamStartedTcs.Task, Task.Delay(2000));
+        Assert.Same(secondStreamStartedTcs.Task, completed);
+
+        // Assert: RefreshStateSnapshotAsync was called on reconnect (GetStateCallCount increased)
+        Assert.True(client.GetStateCallCount > initialGetStateCalls);
+        Assert.True(client.StartEventStreamCallCount >= 2);
     }
 
     private class FailingEzWinHostClient : FakeEzWinHostClient
