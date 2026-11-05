@@ -400,19 +400,45 @@ public static class DesktopUiControlFactory
 
     private static UIElement CreateWinUiSwitch(SwitchElementModel model)
     {
+        var isUpdatingFromModel = false;
         var toggle = new ToggleSwitch
         {
             Header = model.Label,
             IsOn = model.IsChecked,
             Margin = new Thickness(4)
         };
-        toggle.Toggled += async (_, _) => await model.ToggleAsync(toggle.IsOn);
+        toggle.Toggled += async (_, _) =>
+        {
+            if (isUpdatingFromModel) return;
+            if (toggle.IsOn != model.IsChecked)
+            {
+                await model.ToggleAsync(toggle.IsOn);
+            }
+        };
 
         model.PropertyChanged += (_, e) =>
         {
             if (e.PropertyName == nameof(model.IsChecked))
             {
-                toggle.DispatcherQueue?.TryEnqueue(() => toggle.IsOn = model.IsChecked);
+                toggle.DispatcherQueue?.TryEnqueue(() =>
+                {
+                    if (toggle.IsOn != model.IsChecked)
+                    {
+                        isUpdatingFromModel = true;
+                        try
+                        {
+                            toggle.IsOn = model.IsChecked;
+                        }
+                        finally
+                        {
+                            isUpdatingFromModel = false;
+                        }
+                    }
+                });
+            }
+            if (e.PropertyName == nameof(model.Label))
+            {
+                toggle.DispatcherQueue?.TryEnqueue(() => toggle.Header = model.Label);
             }
         };
         return toggle;
@@ -420,6 +446,7 @@ public static class DesktopUiControlFactory
 
     private static UIElement CreateWinUiSelect(SelectElementModel model)
     {
+        var isUpdatingFromModel = false;
         var combo = new ComboBox
         {
             Header = string.IsNullOrWhiteSpace(model.Label) ? null : model.Label,
@@ -433,6 +460,7 @@ public static class DesktopUiControlFactory
         };
         combo.SelectionChanged += async (_, _) =>
         {
+            if (isUpdatingFromModel) return;
             if (combo.SelectedValue is string val && val != model.SelectedValue)
             {
                 await model.SelectAsync(val);
@@ -443,18 +471,30 @@ public static class DesktopUiControlFactory
         {
             combo.DispatcherQueue?.TryEnqueue(() =>
             {
-                if (e.PropertyName == nameof(model.Label))
+                isUpdatingFromModel = true;
+                try
                 {
-                    combo.Header = string.IsNullOrWhiteSpace(model.Label) ? null : model.Label;
+                    if (e.PropertyName == nameof(model.Label))
+                    {
+                        combo.Header = string.IsNullOrWhiteSpace(model.Label) ? null : model.Label;
+                    }
+                    if (e.PropertyName == nameof(model.Options))
+                    {
+                        combo.ItemsSource = null;
+                        combo.ItemsSource = model.Options;
+                        combo.SelectedValue = model.SelectedValue;
+                    }
+                    if (e.PropertyName == nameof(model.SelectedValue))
+                    {
+                        if (combo.SelectedValue as string != model.SelectedValue)
+                        {
+                            combo.SelectedValue = model.SelectedValue;
+                        }
+                    }
                 }
-                if (e.PropertyName == nameof(model.Options))
+                finally
                 {
-                    combo.ItemsSource = null;
-                    combo.ItemsSource = model.Options;
-                }
-                if (e.PropertyName == nameof(model.SelectedValue))
-                {
-                    combo.SelectedValue = model.SelectedValue;
+                    isUpdatingFromModel = false;
                 }
             });
         };

@@ -31,5 +31,6 @@ public interface IAudioDeviceBackend : IDisposable
 
     AudioSystemState GetCurrentState();
     void SetVolume(int volume);
+    void SetMute(bool isMuted);
     void SetDefaultEndpoint(string endpointId, AudioRole[] roles);
 }

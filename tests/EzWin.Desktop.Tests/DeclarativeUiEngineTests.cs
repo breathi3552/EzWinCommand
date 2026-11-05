@@ -869,4 +869,63 @@ public class DeclarativeUiEngineTests
         Assert.Equal("https://default.local", model.CurrentText);
         Assert.Equal("https://example.com", model.Placeholder);
     }
+
+    [Fact]
+    public void SwitchElementModel_RefreshFromState_DoesNotInvokeCommand()
+    {
+        int commandCalls = 0;
+        var sw = new SwitchElementModel
+        {
+            PluginId = "ezwin.audio-device",
+            Command = "set_mute",
+            Field = "isMuted",
+            RawValueBinding = "$state.isMuted",
+            Executor = (_, _, _) =>
+            {
+                commandCalls++;
+                return Task.FromResult(CommandResult.Ok());
+            }
+        };
+
+        var state = JsonSerializer.SerializeToElement(new { isMuted = true });
+        sw.RefreshFromState(state);
+
+        Assert.True(sw.IsChecked);
+        Assert.Equal(0, commandCalls);
+    }
+
+    [Fact]
+    public void SelectElementModel_RefreshFromState_BindsOptionsAndSelectedValue_WithoutCommandInvocation()
+    {
+        int commandCalls = 0;
+        var sel = new SelectElementModel
+        {
+            PluginId = "ezwin.audio-device",
+            Command = "set_default_output",
+            Field = "endpointId",
+            RawValueBinding = "$state.defaultOutputId",
+            OptionsBinding = "$state.outputDevices",
+            Executor = (_, _, _) =>
+            {
+                commandCalls++;
+                return Task.FromResult(CommandResult.Ok());
+            }
+        };
+
+        var state = JsonSerializer.SerializeToElement(new
+        {
+            defaultOutputId = "dev-2",
+            outputDevices = new[]
+            {
+                new { id = "dev-1", name = "Speaker" },
+                new { id = "dev-2", name = "Headphones" }
+            }
+        });
+
+        sel.RefreshFromState(state);
+
+        Assert.Equal("dev-2", sel.SelectedValue);
+        Assert.Equal(2, sel.Options.Count);
+        Assert.Equal(0, commandCalls);
+    }
 }

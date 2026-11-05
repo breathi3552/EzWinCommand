@@ -23,6 +23,7 @@ public class FakeAudioDeviceBackend : IAudioDeviceBackend
     );
 
     public int? LastSetVolume { get; private set; }
+    public bool? LastSetMute { get; private set; }
     public (string EndpointId, AudioRole[] Roles)? LastSetDefaultEndpoint { get; private set; }
     public bool IsDisposed { get; private set; }
 
@@ -32,6 +33,12 @@ public class FakeAudioDeviceBackend : IAudioDeviceBackend
     {
         LastSetVolume = volume;
         CurrentState = CurrentState with { Volume = volume };
+    }
+
+    public void SetMute(bool isMuted)
+    {
+        LastSetMute = isMuted;
+        CurrentState = CurrentState with { IsMuted = isMuted };
     }
 
     public void SetDefaultEndpoint(string endpointId, AudioRole[] roles)

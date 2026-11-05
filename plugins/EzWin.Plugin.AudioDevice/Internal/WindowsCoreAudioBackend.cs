@@ -113,6 +113,30 @@ public class WindowsCoreAudioBackend : IAudioDeviceBackend
         }
     }
 
+    public void SetMute(bool isMuted)
+    {
+        lock (_lock)
+        {
+            if (_enumerator == null || _isDisposed) return;
+
+            try
+            {
+                var defaultOutId = TryGetDefaultDeviceId(EDataFlow.eRender, ERole.eMultimedia);
+                EnsureVolumeBound_NoLock(defaultOutId);
+
+                if (_currentVolume != null)
+                {
+                    var guid = Guid.Empty;
+                    _currentVolume.SetMute(isMuted, ref guid);
+                }
+            }
+            catch
+            {
+                // Degrade safely
+            }
+        }
+    }
+
     public void SetDefaultEndpoint(string endpointId, AudioRole[] roles)
     {
         if (!RuntimeInformation.IsOSPlatform(OSPlatform.Windows)) return;

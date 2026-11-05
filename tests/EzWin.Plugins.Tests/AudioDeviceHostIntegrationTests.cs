@@ -80,15 +80,17 @@ public class AudioDeviceHostIntegrationTests : IClassFixture<AudioDeviceHostInte
         var audioPlugin = Assert.Single(catalog.Plugins, p => p.Id == "ezwin.audio-device");
         Assert.Equal("音量与音频设备", audioPlugin.Name);
         Assert.Contains(audioPlugin.Commands, c => c.Id == "set_volume");
+        Assert.Contains(audioPlugin.Commands, c => c.Id == "set_mute");
         Assert.Contains(audioPlugin.Commands, c => c.Id == "set_default_output");
         Assert.Contains(audioPlugin.Commands, c => c.Id == "set_default_input");
 
         Assert.NotNull(audioPlugin.Ui?.Root);
         var column = Assert.IsType<ColumnNode>(audioPlugin.Ui.Root);
-        Assert.Equal(3, column.Children.Count);
+        Assert.Equal(4, column.Children.Count);
         Assert.IsType<SliderNode>(column.Children[0]);
-        Assert.IsType<SelectNode>(column.Children[1]);
+        Assert.IsType<SwitchNode>(column.Children[1]);
         Assert.IsType<SelectNode>(column.Children[2]);
+        Assert.IsType<SelectNode>(column.Children[3]);
 
         // 2. GET /api/v3/state
         var stateRes = await _client.GetAsync("/api/v3/state");

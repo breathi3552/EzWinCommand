@@ -86,6 +86,21 @@ public class AudioDevicePlugin : IPlugin
                 },
                 new()
                 {
+                    Id = "set_mute",
+                    Title = "静音切换",
+                    Description = "设置系统主输出静音状态",
+                    ParametersSchema = """
+                    {
+                        "type": "object",
+                        "properties": {
+                            "isMuted": { "type": "boolean" }
+                        },
+                        "required": ["isMuted"]
+                    }
+                    """
+                },
+                new()
+                {
                     Id = "set_default_output",
                     Title = "切换默认输出设备",
                     Description = "切换 Windows 默认音频播放设备",
@@ -133,6 +148,13 @@ public class AudioDevicePlugin : IPlugin
                             Unit = "%",
                             Command = "set_volume"
                         },
+                        new SwitchNode
+                        {
+                            Field = "isMuted",
+                            Label = "系统静音",
+                            Value = "$state.isMuted",
+                            Command = "set_mute"
+                        },
                         new SelectNode
                         {
                             Field = "endpointId",
@@ -176,10 +198,39 @@ public class AudioDevicePlugin : IPlugin
         return commandId switch
         {
             "set_volume" => Task.FromResult(HandleSetVolume(argsJson)),
+            "set_mute" => Task.FromResult(HandleSetMute(argsJson)),
             "set_default_output" => Task.FromResult(HandleSetDefaultOutput(argsJson)),
             "set_default_input" => Task.FromResult(HandleSetDefaultInput(argsJson)),
             _ => Task.FromResult(CommandResult.Fail($"Unknown command: {commandId}", "COMMAND_NOT_FOUND"))
         };
+    }
+
+    private CommandResult HandleSetMute(string? argsJson)
+    {
+        if (string.IsNullOrWhiteSpace(argsJson))
+        {
+            return CommandResult.Fail("Arguments JSON is required.", "INVALID_ARGUMENTS");
+        }
+
+        try
+        {
+            using var doc = System.Text.Json.JsonDocument.Parse(argsJson);
+            if (!doc.RootElement.TryGetProperty("isMuted", out var muteElement) ||
+                (muteElement.ValueKind != System.Text.Json.JsonValueKind.True &&
+                 muteElement.ValueKind != System.Text.Json.JsonValueKind.False))
+            {
+                return CommandResult.Fail("isMuted must be a boolean.", "INVALID_ARGUMENTS");
+            }
+
+            var isMuted = muteElement.GetBoolean();
+            _backend.SetMute(isMuted);
+            PublishCurrentState();
+            return CommandResult.Ok(new { isMuted });
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            return CommandResult.Fail("Invalid JSON payload.", "INVALID_ARGUMENTS");
+        }
     }
 
     private CommandResult HandleSetDefaultOutput(string? argsJson)
@@ -204,20 +255,25 @@ public class AudioDevicePlugin : IPlugin
                 return CommandResult.Fail("endpointId cannot be empty.", "INVALID_ARGUMENTS");
             }
 
+            var roleScope = "default";
+            if (doc.RootElement.TryGetProperty("roleScope", out var roleScopeElem) &&
+                roleScopeElem.ValueKind == System.Text.Json.JsonValueKind.String)
+            {
+                roleScope = roleScopeElem.GetString() ?? "default";
+            }
+
             var currentState = _backend.GetCurrentState();
             var targetDevice = currentState.OutputDevices.FirstOrDefault(d =>
                 string.Equals(d.Id, endpointId, StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(d.Name, endpointId, StringComparison.OrdinalIgnoreCase));
             if (targetDevice == null)
             {
+                if (string.Equals(endpointId, "none", StringComparison.OrdinalIgnoreCase) && currentState.OutputDevices.Count == 0)
+                {
+                    PublishCurrentState();
+                    return CommandResult.Ok(new { endpointId = "none", roleScope });
+                }
                 return CommandResult.Fail($"Output device '{endpointId}' was not found.", "DEVICE_NOT_FOUND");
-            }
-
-            var roleScope = "default";
-            if (doc.RootElement.TryGetProperty("roleScope", out var roleScopeElem) &&
-                roleScopeElem.ValueKind == System.Text.Json.JsonValueKind.String)
-            {
-                roleScope = roleScopeElem.GetString() ?? "default";
             }
 
             AudioRole[] roles = roleScope.Equals("all", StringComparison.OrdinalIgnoreCase)
@@ -263,6 +319,11 @@ public class AudioDevicePlugin : IPlugin
                 string.Equals(d.Name, endpointId, StringComparison.OrdinalIgnoreCase));
             if (targetDevice == null)
             {
+                if (string.Equals(endpointId, "none", StringComparison.OrdinalIgnoreCase) && currentState.InputDevices.Count == 0)
+                {
+                    PublishCurrentState();
+                    return CommandResult.Ok(new { endpointId = "none" });
+                }
                 return CommandResult.Fail($"Input device '{endpointId}' was not found.", "DEVICE_NOT_FOUND");
             }
 
@@ -326,24 +387,61 @@ public class AudioDevicePlugin : IPlugin
         if (_hostContext == null || _isStopped) return;
 
         var sysState = _backend.GetCurrentState();
+        var outputs = sysState.OutputDevices.Select(d => new AudioDeviceDto
+        {
+            Id = d.Id,
+            Name = d.Name,
+            IsDefault = d.IsDefault
+        }).ToList();
+
+        var inputs = sysState.InputDevices.Select(d => new AudioDeviceDto
+        {
+            Id = d.Id,
+            Name = d.Name,
+            IsDefault = d.IsDefault
+        }).ToList();
+
+        var defaultOutId = sysState.DefaultOutputId;
+        var defaultInId = sysState.DefaultInputId;
+
+        if (outputs.Count == 0)
+        {
+            outputs.Add(new AudioDeviceDto
+            {
+                Id = "none",
+                Name = "未检测到可用音频输出设备",
+                IsDefault = true
+            });
+            defaultOutId = "none";
+        }
+        else if (string.IsNullOrEmpty(defaultOutId))
+        {
+            defaultOutId = outputs.FirstOrDefault(d => d.IsDefault)?.Id ?? outputs[0].Id;
+        }
+
+        if (inputs.Count == 0)
+        {
+            inputs.Add(new AudioDeviceDto
+            {
+                Id = "none",
+                Name = "未检测到可用音频输入设备",
+                IsDefault = true
+            });
+            defaultInId = "none";
+        }
+        else if (string.IsNullOrEmpty(defaultInId))
+        {
+            defaultInId = inputs.FirstOrDefault(d => d.IsDefault)?.Id ?? inputs[0].Id;
+        }
+
         var stateDto = new AudioDevicePluginState
         {
             Volume = sysState.Volume,
             IsMuted = sysState.IsMuted,
-            DefaultOutputId = sysState.DefaultOutputId,
-            DefaultInputId = sysState.DefaultInputId,
-            OutputDevices = sysState.OutputDevices.Select(d => new AudioDeviceDto
-            {
-                Id = d.Id,
-                Name = d.Name,
-                IsDefault = d.IsDefault
-            }).ToList(),
-            InputDevices = sysState.InputDevices.Select(d => new AudioDeviceDto
-            {
-                Id = d.Id,
-                Name = d.Name,
-                IsDefault = d.IsDefault
-            }).ToList()
+            DefaultOutputId = defaultOutId,
+            DefaultInputId = defaultInId,
+            OutputDevices = outputs,
+            InputDevices = inputs
         };
 
         _hostContext.PublishState(stateDto);

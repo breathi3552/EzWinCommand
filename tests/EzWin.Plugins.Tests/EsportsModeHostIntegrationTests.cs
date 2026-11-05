@@ -168,7 +168,7 @@ public class EsportsModeHostIntegrationTests : IClassFixture<EsportsModeHostInte
         Assert.Equal(HttpStatusCode.OK, exitRes.StatusCode);
         var exitResult = await exitRes.Content.ReadFromJsonAsync<CommandExecutionResponse>();
         Assert.NotNull(exitResult);
-        Assert.True(exitResult.Success);
+        Assert.True(exitResult.Success, $"exit_esports failed: {exitResult.ErrorCode}: {exitResult.Message}");
     }
 
     [Fact]
