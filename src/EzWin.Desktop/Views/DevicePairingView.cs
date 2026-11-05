@@ -11,6 +11,9 @@ namespace EzWin.Desktop.Views;
 public class DevicePairingView : UserControl
 {
     private readonly DevicePairingViewModel _vm;
+    private readonly Border _connectionInfoCard;
+    private readonly TextBlock _serverHostText;
+    private readonly TextBlock _lanUrlsText;
     private readonly Border _activePairingCard;
     private readonly TextBlock _codeText;
     private readonly TextBlock _pairInfoText;
@@ -32,7 +35,49 @@ public class DevicePairingView : UserControl
         };
         mainPanel.Children.Add(header);
 
-        // 1. Active Pairing Card
+        // 1. Server Connection Info (LAN) Card
+        _connectionInfoCard = new Border
+        {
+            BorderBrush = new SolidColorBrush(Colors.LightSteelBlue),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(8),
+            Background = new SolidColorBrush(Color.FromArgb(255, 248, 250, 252)),
+            Padding = new Thickness(16),
+            Margin = new Thickness(0, 0, 0, 16)
+        };
+
+        var connStack = new StackPanel();
+        connStack.Children.Add(new TextBlock
+        {
+            Text = "Server Connection Info (LAN)",
+            FontWeight = FontWeights.Bold,
+            FontSize = 14,
+            Margin = new Thickness(0, 0, 0, 8)
+        });
+
+        _serverHostText = new TextBlock
+        {
+            Text = "Host: --",
+            FontSize = 12,
+            FontWeight = FontWeights.SemiBold,
+            Foreground = new SolidColorBrush(Colors.DarkSlateBlue),
+            Margin = new Thickness(0, 0, 0, 4)
+        };
+        connStack.Children.Add(_serverHostText);
+
+        _lanUrlsText = new TextBlock
+        {
+            Text = "Connecting...",
+            FontSize = 12,
+            Foreground = new SolidColorBrush(Colors.DimGray),
+            TextWrapping = TextWrapping.Wrap
+        };
+        connStack.Children.Add(_lanUrlsText);
+
+        _connectionInfoCard.Child = connStack;
+        mainPanel.Children.Add(_connectionInfoCard);
+
+        // 2. Active Pairing Card
         _activePairingCard = new Border
         {
             BorderBrush = new SolidColorBrush(Colors.SteelBlue),
@@ -82,7 +127,7 @@ public class DevicePairingView : UserControl
         _activePairingCard.Child = cardStack;
         mainPanel.Children.Add(_activePairingCard);
 
-        // 2. Paired Devices List
+        // 3. Paired Devices List
         var devHeaderStack = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 8, 0, 8) };
         devHeaderStack.Children.Add(new TextBlock
         {
@@ -116,18 +161,48 @@ public class DevicePairingView : UserControl
 
         Content = new ScrollViewer { Content = mainPanel, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
 
-        _vm.PairedDevices.CollectionChanged += (_, _) => RefreshDevices();
-        _vm.PropertyChanged += (_, e) =>
+        void SafeInvoke(Action action)
         {
+            if (DispatcherQueue != null)
+            {
+                DispatcherQueue.TryEnqueue(action.Invoke);
+            }
+            else
+            {
+                action();
+            }
+        }
+
+        _vm.LanConnectionUrls.CollectionChanged += (_, _) => SafeInvoke(UpdateServerConnectionInfo);
+        _vm.PairedDevices.CollectionChanged += (_, _) => SafeInvoke(RefreshDevices);
+        _vm.PropertyChanged += (_, e) => SafeInvoke(() =>
+        {
+            UpdateServerConnectionInfo();
             UpdatePairingCard();
             if (e.PropertyName == nameof(_vm.StatusMessage))
             {
                 _statusBlock.Text = _vm.StatusMessage ?? string.Empty;
             }
-        };
+        });
 
+        UpdateServerConnectionInfo();
         UpdatePairingCard();
         RefreshDevices();
+    }
+
+    private void UpdateServerConnectionInfo()
+    {
+        var host = string.IsNullOrWhiteSpace(_vm.ServerDisplayName) ? "EzWin PC" : _vm.ServerDisplayName;
+        _serverHostText.Text = $"Host: {host} (Port {_vm.ServerPort})";
+
+        if (_vm.LanConnectionUrls.Count > 0)
+        {
+            _lanUrlsText.Text = $"LAN Addresses: {string.Join("  |  ", _vm.LanConnectionUrls)}";
+        }
+        else
+        {
+            _lanUrlsText.Text = $"LAN Addresses: http://127.0.0.1:{_vm.ServerPort}";
+        }
     }
 
     private void UpdatePairingCard()
@@ -135,7 +210,10 @@ public class DevicePairingView : UserControl
         if (!string.IsNullOrWhiteSpace(_vm.CurrentPairingCode))
         {
             _codeText.Text = _vm.CurrentPairingCode;
-            _pairInfoText.Text = $"Device: {_vm.CurrentPairingDeviceName ?? "Phone"} | Expires: {_vm.PairingExpiresAt:T}";
+            var dev = _vm.CurrentPairingDeviceName ?? "Phone";
+            var remaining = _vm.RemainingSeconds;
+            var expires = _vm.PairingExpiresAt.HasValue ? $" (Expires {_vm.PairingExpiresAt.Value:T})" : string.Empty;
+            _pairInfoText.Text = $"Device: {dev} | Remaining: {remaining}s{expires}";
             _activePairingCard.Visibility = Visibility.Visible;
         }
         else

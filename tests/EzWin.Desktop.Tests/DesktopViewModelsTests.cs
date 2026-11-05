@@ -506,6 +506,154 @@ public class DesktopViewModelsTests
     }
 
     [Fact]
+    public async Task DevicePairingViewModel_InitializeAsync_FetchesIdentityAndPopulatesLanConnectionUrls()
+    {
+        var client = new FakeEzWinHostClient
+        {
+            IdentityResult = new ServerIdentityResponse
+            {
+                ServerId = "server-pc-1",
+                DisplayName = "Gaming-Rig",
+                Port = 8080,
+                Addresses = new List<string> { "192.168.31.87", "10.0.0.12" }
+            }
+        };
+
+        var vm = new DevicePairingViewModel(client);
+        await vm.InitializeAsync();
+
+        Assert.Equal("Gaming-Rig", vm.ServerDisplayName);
+        Assert.Equal(8080, vm.ServerPort);
+        Assert.Equal(2, vm.LanConnectionUrls.Count);
+        Assert.Contains("http://192.168.31.87:8080", vm.LanConnectionUrls);
+        Assert.Contains("http://10.0.0.12:8080", vm.LanConnectionUrls);
+
+        // Fallback test when Addresses is empty
+        client.IdentityResult = new ServerIdentityResponse
+        {
+            ServerId = "server-pc-2",
+            DisplayName = "Minimal-Rig",
+            Port = 9090,
+            Addresses = new List<string>()
+        };
+
+        await vm.InitializeAsync();
+        Assert.Equal("Minimal-Rig", vm.ServerDisplayName);
+        Assert.Equal(9090, vm.ServerPort);
+        Assert.Single(vm.LanConnectionUrls);
+        Assert.Equal("http://127.0.0.1:9090", vm.LanConnectionUrls[0]);
+    }
+
+    [Fact]
+    public async Task MainWindowViewModel_ProcessSseEventAsync_PairingCodeGenerated_UpdatesPairingImmediately()
+    {
+        var client = new FakeEzWinHostClient();
+        using var mainVm = new MainWindowViewModel(client);
+        await mainVm.InitializeAsync();
+
+        // Initially no active pairing
+        mainVm.Pairing.CurrentPairingCode = null;
+
+        var futureExpiry = DateTimeOffset.UtcNow.AddSeconds(120);
+        var payload = JsonSerializer.Serialize(new
+        {
+            pairingId = "pair-sse-1",
+            code = "9527",
+            deviceName = "Pixel 8 Pro",
+            expiresAt = futureExpiry
+        });
+
+        await mainVm.ProcessSseEventAsync("pairing.code_generated", payload);
+
+        Assert.Equal("9527", mainVm.Pairing.CurrentPairingCode);
+        Assert.Equal("Pixel 8 Pro", mainVm.Pairing.CurrentPairingDeviceName);
+        Assert.Equal("pair-sse-1", mainVm.Pairing.CurrentPairingId);
+        Assert.True(mainVm.Pairing.RemainingSeconds > 0 && mainVm.Pairing.RemainingSeconds <= 120);
+
+        // Test fallback to GetPairingRequestsAsync when payload is empty or incomplete
+        client.PairingRequestsResult = new AdminPairingListResponse
+        {
+            Requests = new List<AdminPairingRequestDto>
+            {
+                new()
+                {
+                    PairingId = "fallback-pair-2",
+                    Code = "1314",
+                    DeviceName = "iPad Mini",
+                    Status = "Pending",
+                    ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(3)
+                }
+            }
+        };
+
+        await mainVm.ProcessSseEventAsync("pairing.code_generated", "{}");
+
+        Assert.Equal("1314", mainVm.Pairing.CurrentPairingCode);
+        Assert.Equal("iPad Mini", mainVm.Pairing.CurrentPairingDeviceName);
+        Assert.Equal("fallback-pair-2", mainVm.Pairing.CurrentPairingId);
+        Assert.True(mainVm.Pairing.RemainingSeconds > 0);
+    }
+
+    [Fact]
+    public async Task MainWindowViewModel_ProcessSseEventAsync_PairingSucceededAndDeviceRevoked_ClearsPairingAndRefreshesDevices()
+    {
+        var client = new FakeEzWinHostClient();
+        using var mainVm = new MainWindowViewModel(client);
+        await mainVm.InitializeAsync();
+
+        // 1. Setup active pairing
+        var payload = JsonSerializer.Serialize(new
+        {
+            pairingId = "pair-succ-1",
+            code = "1234",
+            deviceName = "Android Phone",
+            expiresAt = DateTimeOffset.UtcNow.AddMinutes(5)
+        });
+        await mainVm.ProcessSseEventAsync("pairing.code_generated", payload);
+        Assert.Equal("1234", mainVm.Pairing.CurrentPairingCode);
+
+        // Update mock devices that will be returned upon refresh
+        client.DevicesResult = new DeviceListResponse
+        {
+            Devices = new List<DeviceDto>
+            {
+                new() { DeviceId = "dev-new", DeviceName = "Android Phone", CreatedAt = DateTimeOffset.UtcNow }
+            }
+        };
+
+        // 2. pairing.succeeded event
+        await mainVm.ProcessSseEventAsync("pairing.succeeded", "{}");
+
+        Assert.Null(mainVm.Pairing.CurrentPairingCode);
+        Assert.Null(mainVm.Pairing.CurrentPairingId);
+        Assert.Equal(0, mainVm.Pairing.RemainingSeconds);
+        Assert.Equal("Device paired successfully.", mainVm.Pairing.StatusMessage);
+        Assert.Single(mainVm.Pairing.PairedDevices);
+        Assert.Equal("dev-new", mainVm.Pairing.PairedDevices[0].DeviceId);
+
+        // 3. device.revoked event
+        client.DevicesResult = new DeviceListResponse { Devices = new List<DeviceDto>() }; // No devices after revocation
+        await mainVm.ProcessSseEventAsync("device.revoked", "{\"deviceId\":\"dev-new\"}");
+
+        Assert.Empty(mainVm.Pairing.PairedDevices);
+
+        // 4. pairing.locked and pairing.expired events clear active pairing
+        await mainVm.ProcessSseEventAsync("pairing.code_generated", payload);
+        Assert.Equal("1234", mainVm.Pairing.CurrentPairingCode);
+
+        await mainVm.ProcessSseEventAsync("pairing.locked", "{\"message\":\"Too many attempts\"}");
+        Assert.Null(mainVm.Pairing.CurrentPairingCode);
+        Assert.Contains("Too many attempts", mainVm.Pairing.StatusMessage);
+
+        await mainVm.ProcessSseEventAsync("pairing.code_generated", payload);
+        Assert.Equal("1234", mainVm.Pairing.CurrentPairingCode);
+
+        await mainVm.ProcessSseEventAsync("pairing.expired", "{}");
+        Assert.Null(mainVm.Pairing.CurrentPairingCode);
+        Assert.Equal("Pairing request expired.", mainVm.Pairing.StatusMessage);
+    }
+
+    [Fact]
     public async Task SystemSettingsViewModel_ControlsStartupAndFirewall()
     {
         var client = new FakeEzWinHostClient();

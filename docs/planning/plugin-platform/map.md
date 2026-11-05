@@ -75,7 +75,7 @@ labels: [wayfinder:map]
 | [20](tickets/20-desktop-winui3-bootstrap-and-async-host-probe.md) | WinUI 3 桌面端进程启动加固（XamlCheckProcessRequirements、XamlControlsResources）与非阻塞秒开主窗口 | done | 18 |
 | [21](tickets/21-desktop-ui-thread-creation-and-error-banner.md) | 移除桌面端静默吞异常代码（catch { VisualElement = null }）并实现命令执行错误提示横幅 | done | 20 |
 | [22](tickets/22-desktop-global-sse-event-stream-wiring.md) | 桌面端全局 SSE 实时事件流接入（断线自动重连、revision 快照补偿与跨页面实时分发） | done | 20 |
-| [23](tickets/23-desktop-device-pairing-view-realtime-and-lan-urls.md) | 桌面端“设备配对”视图补完（本机局域网连接地址展示、SSE 实时弹出 4 位配对码与倒计时） | ready-for-agent | 18, 22 |
+| [23](tickets/23-desktop-device-pairing-view-realtime-and-lan-urls.md) | 桌面端“设备配对”视图补完（本机局域网连接地址展示、SSE 实时弹出 4 位配对码与倒计时） | done | 18, 22 |
 | [24](tickets/24-desktop-renderer-semantic-icons-and-image-placeholder.md) | 桌面端声明式 UI 渲染器——Button 与 Image 语义化图标映射及 $state 动态图标切换 | ready-for-agent | 21 |
 | [25](tickets/25-desktop-renderer-labeled-controls-and-card-layout.md) | 桌面端声明式 UI 渲染器——Slider、Select、Input、Progress 与 Section 完整标签、实时数值/单位与卡片排版 | ready-for-agent | 21 |
 | [26](tickets/26-plugin-audio-device-e2e-polish.md) | ezwin.audio-device（音频设备插件）实机声卡枚举、静音开关、主音量滑块与输出/输入切换端到端校准 | ready-for-agent | 19, 25 |

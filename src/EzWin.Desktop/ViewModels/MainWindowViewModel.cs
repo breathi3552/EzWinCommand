@@ -226,6 +226,7 @@ public class MainWindowViewModel : INotifyPropertyChanged, IDisposable
         if (disposing)
         {
             StopSseStream();
+            Pairing.Dispose();
         }
     }
 
