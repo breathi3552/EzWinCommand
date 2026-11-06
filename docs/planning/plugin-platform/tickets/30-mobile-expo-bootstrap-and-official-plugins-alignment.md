@@ -6,8 +6,8 @@
 
 **前置依赖：** 18 — EzWin.Host 真实 Kestrel 端口绑定, 26 — 音频插件校准, 27 — 媒体插件校准, 28 — OLED 插件校准, 29 — 启动器与电竞模式校准
 
-**状态：** ready-for-agent
+**状态：** done
 
-- [ ] 在 `mobile/` 下补齐 `index.js`（调用 `registerRootComponent(App)`）与 `babel.config.js`（`babel-preset-expo`），确保 Expo CLI 标准入口完整。
-- [ ] 检查并增强 `mobile/src/renderer/`：`Select` 动态 `optionsBinding` 同时兼容 `{ id, name }`（音频插件与启动器插件输出格式）与 `{ value, label }`；`Button` 的 `icon` 属性支持解析 `$state.xxx` 动态状态路径（如 `$state.playPauseIcon`）；`Image` 在 `source` 为空时优雅渲染 `icon` 占位符。
-- [ ] 在 `mobile/tests/renderer/officialPluginsRendering.test.ts` 中使用五大官方插件最新真实 `Describe().Ui` 与状态快照跑通端到端渲染与命令交互测试，确保 `npm test -- --run` 与 `npx tsc --noEmit` 100% 通过。
+- [x] 在 `mobile/` 下补齐 `index.js`（调用 `registerRootComponent(App)`）与 `babel.config.js`（`babel-preset-expo`），确保 Expo CLI 标准入口完整。
+- [x] 检查并增强 `mobile/src/renderer/`：`Select` 动态 `optionsBinding` 同时兼容 `{ id, name }`（音频插件与启动器插件输出格式）与 `{ value, label }`；`Button` 的 `icon` 属性支持解析 `$state.xxx` 动态状态路径（如 `$state.playPauseIcon`）；`Image` 在 `source` 为空时优雅渲染 `icon` 占位符。
+- [x] 在 `mobile/tests/renderer/officialPluginsRendering.test.ts` 中使用五大官方插件最新真实 `Describe().Ui` 与状态快照跑通端到端渲染与命令交互测试，确保 `npm test -- --run` 与 `npx tsc --noEmit` 100% 通过。

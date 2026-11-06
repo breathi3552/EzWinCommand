@@ -82,4 +82,4 @@ labels: [wayfinder:map]
 | [27](tickets/27-plugin-media-playback-empty-state-and-artwork-e2e.md) | ezwin.media-playback（媒体播放插件）无媒体空状态优雅展示、专辑封面资源加载与动态播放/暂停按钮联动 | done | 19, 24 |
 | [28](tickets/28-plugin-oled-screen-saver-window-and-progress-e2e.md) | ezwin.oled-screen-saver（OLED 护屏插件）本机置顶倒计时窗口与控制面板实时倒计时进度条同步 | done | 19, 25 |
 | [29](tickets/29-plugin-launcher-esports-defaults-and-config-template.md) | ezwin.application-launcher 与 ezwin.esports-mode 开箱预置安全白名单及“插件管理”页默认配置模板生成 | done | 19, 21, 25 |
-| [30](tickets/30-mobile-expo-bootstrap-and-official-plugins-alignment.md) | 移动端 Expo 启动入口（index.js、babel.config.js）补齐与五大官方插件 11 组件渲染端到端对齐 | ready-for-agent | 18, 26, 27, 28, 29 |
+| [30](tickets/30-mobile-expo-bootstrap-and-official-plugins-alignment.md) | 移动端 Expo 启动入口（index.js、babel.config.js）补齐与五大官方插件 11 组件渲染端到端对齐 | done | 18, 26, 27, 28, 29 |

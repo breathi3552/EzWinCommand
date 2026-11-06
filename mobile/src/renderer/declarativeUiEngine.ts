@@ -23,6 +23,38 @@ export type CommandExecuteHandler = (
 
 export type ModelChangeListener = () => void;
 
+const SEMANTIC_ICON_MAP: Record<string, string> = {
+  play: "▶",
+  pause: "⏸",
+  "skip-prev": "⏮",
+  previous: "⏮",
+  "skip-next": "⏭",
+  next: "⏭",
+  "shield-moon": "🌙",
+  display: "🌙",
+  moon: "🌙",
+  rocket: "🚀",
+  launch: "🚀",
+  esports: "🎮",
+  gamepad: "🎮",
+  volume: "🔊",
+  audio: "🔊",
+  speaker: "🔊",
+  music: "🎵",
+  media: "🎵",
+  image: "🖼️",
+  photo: "🖼️",
+};
+
+export function formatSemanticIcon(rawIcon?: string | null, fallback: string = ""): string {
+  if (!rawIcon) return fallback;
+  const trimmed = rawIcon.trim();
+  if (!trimmed || trimmed.startsWith("$state")) return fallback;
+  const mapped = SEMANTIC_ICON_MAP[trimmed.toLowerCase()];
+  if (mapped) return mapped;
+  return trimmed;
+}
+
 /**
  * Base UI Element Model
  */
@@ -145,6 +177,10 @@ export class ImageElementModel extends UiElementModel {
   public baseUrl: string = "";
   private _resolvedSource: string | null = null;
 
+  public get placeholderSymbol(): string {
+    return formatSemanticIcon(this.icon || "music", "🖼️");
+  }
+
   public get resolvedSource(): string | null {
     return this._resolvedSource;
   }
@@ -218,6 +254,7 @@ export class ProgressElementModel extends UiElementModel {
 export class ButtonElementModel extends UiElementModel {
   public label?: string;
   public icon?: string;
+  public rawIconBinding?: string;
   public variant?: string;
   public confirmText?: string;
   public command?: string;
@@ -225,9 +262,23 @@ export class ButtonElementModel extends UiElementModel {
   public field?: string;
   public executor?: CommandExecuteHandler;
 
+  private _resolvedIcon?: string;
   private _isLoading: boolean = false;
   private _isEnabled: boolean = true;
   private _isConfirming: boolean = false;
+
+  public get resolvedIcon(): string | undefined {
+    return this._resolvedIcon ?? this.icon;
+  }
+
+  public get displayContent(): string {
+    const iconSym = formatSemanticIcon(this.resolvedIcon);
+    const lbl = this.label?.trim() || "";
+    if (iconSym && lbl) return `${iconSym} ${lbl}`;
+    if (iconSym) return iconSym;
+    if (lbl) return lbl;
+    return "Action";
+  }
 
   public get isLoading(): boolean {
     return this._isLoading;
@@ -259,7 +310,22 @@ export class ButtonElementModel extends UiElementModel {
     }
   }
 
-  public override updateState(_state: Record<string, any>): void {}
+  public override updateState(state: Record<string, any>): void {
+    const raw = this.rawIconBinding ?? this.icon;
+    if (raw && raw.startsWith("$state")) {
+      const val = StatePathResolver.resolveValue(raw, state);
+      const nextIcon = val !== null && val !== undefined ? String(val) : "";
+      if (this._resolvedIcon !== nextIcon) {
+        this._resolvedIcon = nextIcon;
+        this.notify();
+      }
+    } else if (raw) {
+      if (this._resolvedIcon !== raw) {
+        this._resolvedIcon = raw;
+        this.notify();
+      }
+    }
+  }
 
   public cancelConfirm(): void {
     this.isConfirming = false;
@@ -709,6 +775,7 @@ export class DeclarativeUiEngine {
         m.pluginId = pluginId;
         m.label = btn.label;
         m.icon = btn.icon;
+        m.rawIconBinding = btn.icon;
         m.variant = btn.variant;
         m.confirmText = btn.confirmText;
         m.command = btn.command;

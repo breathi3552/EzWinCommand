@@ -203,7 +203,7 @@ const ImageView: React.FC<{ model: ImageElementModel }> = ({ model }) => {
       ]}
     >
       <Text style={styles.imagePlaceholderText}>
-        {model.icon ? `[${model.icon}]` : "Ez"}
+        {model.placeholderSymbol}
       </Text>
     </View>
   );
@@ -285,8 +285,7 @@ const ButtonView: React.FC<{ model: ButtonElementModel }> = ({ model }) => {
         <ActivityIndicator size="small" color="#ffffff" />
       ) : (
         <Text style={[styles.buttonText, variantTextStyle]}>
-          {model.icon ? `${model.icon} ` : ""}
-          {model.label || "Action"}
+          {model.displayContent}
         </Text>
       )}
     </TouchableOpacity>

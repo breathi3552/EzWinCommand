@@ -90,7 +90,24 @@ describe("Official Plugins UI Descriptors Rendering (SPEC-05, D-003, D-004)", ()
     // Row 2: Controls
     const row2 = root.children[1] as RowElementModel;
     expect(row2.children).toHaveLength(3);
+    const prevBtn = row2.children[0] as ButtonElementModel;
     const playPauseBtn = row2.children[1] as ButtonElementModel;
+    const nextBtn = row2.children[2] as ButtonElementModel;
+
+    expect(prevBtn.displayContent).toBe("⏮");
+    expect(playPauseBtn.displayContent).toBe("⏸");
+    expect(nextBtn.displayContent).toBe("⏭");
+
+    // Empty media state fallback
+    root.updateState({
+      title: "当前无媒体播放",
+      artist: "打开音乐或视频应用后将在此同步",
+      coverHash: null,
+      playPauseIcon: "play",
+    });
+    expect(img.resolvedSource).toBeNull();
+    expect(img.placeholderSymbol).toBe("🎵");
+    expect(playPauseBtn.displayContent).toBe("▶");
 
     await playPauseBtn.execute();
     expect(mockExecutor).toHaveBeenCalledWith("ezwin.media-playback", "play_pause", undefined);
