@@ -20,20 +20,19 @@ public class App : Application
             Console.Error.WriteLine($"[EzWin.Desktop UnhandledException] {e.Exception}");
             e.Handled = true;
         };
-
-        try
-        {
-            Resources.MergedDictionaries.Add(new Microsoft.UI.Xaml.Controls.XamlControlsResources());
-        }
-        catch (Exception ex)
-        {
-            Console.Error.WriteLine($"[EzWin.Desktop] Failed to load XamlControlsResources: {ex.Message}");
-        }
     }
 
     protected override void OnLaunched(LaunchActivatedEventArgs args)
     {
         base.OnLaunched(args);
+        try
+        {
+            Resources?.MergedDictionaries?.Add(new Microsoft.UI.Xaml.Controls.XamlControlsResources());
+        }
+        catch
+        {
+            // Pure-code CLI build uses inbox WinUI 3 controls from Microsoft.ui.xaml.dll generic.xaml
+        }
         var client = new EzWinHostClient();
         var mainVm = new MainWindowViewModel(client, _supervisor);
         _mainWindow = new MainWindow(mainVm);

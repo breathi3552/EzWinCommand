@@ -57,18 +57,57 @@ public static class DesktopUiControlFactory
 
         if (model.Collapsible)
         {
-            var expander = new Expander
+            var collapsibleBorder = new Border
             {
-                Header = model.Title ?? "Section",
-                IsExpanded = !model.IsCollapsed,
-                Content = container,
-                Margin = new Thickness(0, 4, 0, 4),
-                HorizontalAlignment = HorizontalAlignment.Stretch,
-                HorizontalContentAlignment = HorizontalAlignment.Stretch
+                BorderBrush = new SolidColorBrush(Colors.LightGray),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(6),
+                Padding = new Thickness(12, 8, 12, 8),
+                Margin = new Thickness(0, 4, 0, 8),
+                Background = new SolidColorBrush(global::Windows.UI.Color.FromArgb(255, 248, 250, 252)),
+                HorizontalAlignment = HorizontalAlignment.Stretch
             };
-            expander.Expanding += (_, _) => model.IsCollapsed = false;
-            expander.Collapsed += (_, _) => model.IsCollapsed = true;
-            return expander;
+
+            var collapsibleStack = new StackPanel { HorizontalAlignment = HorizontalAlignment.Stretch };
+            string FormatHeaderText(bool collapsed) =>
+                $"{(collapsed ? "▶" : "▼")}  {model.Title ?? "Section"}";
+
+            var toggleBtn = new Button
+            {
+                Content = FormatHeaderText(model.IsCollapsed),
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                HorizontalContentAlignment = HorizontalAlignment.Left,
+                Background = new SolidColorBrush(Colors.Transparent),
+                BorderThickness = new Thickness(0),
+                FontWeight = FontWeights.SemiBold,
+                Padding = new Thickness(4, 4, 4, 4)
+            };
+
+            container.Visibility = model.IsCollapsed ? Visibility.Collapsed : Visibility.Visible;
+
+            toggleBtn.Click += (_, _) =>
+            {
+                model.ToggleCollapse();
+                toggleBtn.Content = FormatHeaderText(model.IsCollapsed);
+                container.Visibility = model.IsCollapsed ? Visibility.Collapsed : Visibility.Visible;
+            };
+
+            model.PropertyChanged += (_, e) =>
+            {
+                if (e.PropertyName is nameof(model.IsCollapsed) or nameof(model.Title))
+                {
+                    toggleBtn.DispatcherQueue?.TryEnqueue(() =>
+                    {
+                        toggleBtn.Content = FormatHeaderText(model.IsCollapsed);
+                        container.Visibility = model.IsCollapsed ? Visibility.Collapsed : Visibility.Visible;
+                    });
+                }
+            };
+
+            collapsibleStack.Children.Add(toggleBtn);
+            collapsibleStack.Children.Add(container);
+            collapsibleBorder.Child = collapsibleStack;
+            return collapsibleBorder;
         }
 
         var border = new Border
