@@ -372,6 +372,7 @@ export class ButtonElementModel extends UiElementModel {
 
 export class InputElementModel extends UiElementModel {
   public field?: string;
+  public label?: string;
   public inputType: string = "text";
   public placeholder?: string;
   public command?: string;
@@ -791,6 +792,7 @@ export class DeclarativeUiEngine {
         m.id = inp.id;
         m.pluginId = pluginId;
         m.field = inp.field;
+        m.label = inp.label;
         m.inputType = inp.inputType || "text";
         m.placeholder = inp.placeholder;
         m.rawDefaultValue = inp.defaultValue;

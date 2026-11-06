@@ -93,6 +93,7 @@ export interface ButtonNode extends BaseUiNode {
 export interface InputNode extends BaseUiNode {
   type: "Input" | "input";
   field?: string;
+  label?: string;
   inputType?: "text" | "number" | "password" | string;
   placeholder?: string;
   defaultValue?: any;

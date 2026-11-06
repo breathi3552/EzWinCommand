@@ -72,7 +72,7 @@
   - `Progress`：渲染为顶部水平行（左侧 `Label`，右侧 `"{ResolvedValue} / {Max}"`）+ 下方 `ProgressBar`。
 
 ### 4. 五大官方插件运行期体验与默认配置完善
-- **`ezwin.media-playback`**：当系统无活跃媒体会话时，发布默认状态 `title: "当前无媒体播放"`、`artist: "播放音乐或视频后将在此显示"`、`status: "Stopped"`、`playPauseIcon: "play"`，并在 `ImageNode` 上设置默认 `Icon = "music"`。
+- **`ezwin.media-playback`**：当系统无活跃媒体会话时，发布默认状态 `title: "当前无媒体播放"`、`artist: "打开音乐或视频应用后将在此同步"`、`status: "Stopped"`、`playPauseIcon: "play"`，并在 `ImageNode` 上设置默认 `Icon = "music"`。
 - **`ezwin.application-launcher` 与 `ezwin.esports-mode`**：
   - `ApplicationLauncherPlugin` 在配置为空或首次初始化时提供内置安全默认白名单条目（如 Windows 记事本 `notepad`、计算器 `calc`、以及自动检测本机注册表的 `steam` `steam://open/main` 条目），使下拉框与启动按钮开箱即可体验；同时用户可通过配置文件覆盖或增删白名单。
   - `PluginManagementViewModel` 支持为选中插件读取其 `ConfigSchema` 或默认配置示例，在插件管理页提供“填入默认配置模板”与 JSON 语法格式校验提示。

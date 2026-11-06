@@ -220,7 +220,9 @@ const ProgressView: React.FC<{ model: ProgressElementModel }> = ({ model }) => {
       {model.resolvedLabel ? (
         <View style={styles.progressHeader}>
           <Text style={styles.progressLabel}>{model.resolvedLabel}</Text>
-          <Text style={styles.progressValueText}>{Math.round(model.resolvedValue)}</Text>
+          <Text style={styles.progressValueText}>
+            {Math.round(model.resolvedValue)} / {Math.round(model.max || 100)}
+          </Text>
         </View>
       ) : null}
       <View style={styles.progressTrack}>
@@ -294,7 +296,9 @@ const ButtonView: React.FC<{ model: ButtonElementModel }> = ({ model }) => {
 
 const InputView: React.FC<{ model: InputElementModel }> = ({ model }) => {
   return (
-    <View style={styles.inputContainer}>
+    <View style={styles.inputWrapper}>
+      {model.label ? <Text style={styles.selectLabel}>{model.label}</Text> : null}
+      <View style={styles.inputContainer}>
       <TextInput
         style={styles.textInput}
         placeholder={model.placeholder || "Enter value..."}
@@ -319,6 +323,7 @@ const InputView: React.FC<{ model: InputElementModel }> = ({ model }) => {
           <Text style={styles.inlineSubmitText}>发送</Text>
         </TouchableOpacity>
       )}
+      </View>
     </View>
   );
 };
@@ -607,6 +612,10 @@ const styles = StyleSheet.create({
     paddingVertical: 8,
     borderRadius: 6,
     alignItems: "center",
+  },
+  inputWrapper: {
+    width: "100%",
+    gap: 4,
   },
   inputContainer: {
     flexDirection: "row",
