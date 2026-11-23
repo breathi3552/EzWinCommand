@@ -37,7 +37,38 @@ public class DeclarativeUiEngine
     public static DesktopUiControlDescriptor DescribeControl(UiElementModel model)
         => DesktopUiControlFactory.Describe(model);
 
+    public static object? UnpackValue(object? raw)
+    {
+        if (raw is JsonElement je)
+        {
+            return je.ValueKind switch
+            {
+                JsonValueKind.String => je.GetString(),
+                JsonValueKind.True => true,
+                JsonValueKind.False => false,
+                JsonValueKind.Number => je.TryGetInt64(out var l) ? (double)l : je.GetDouble(),
+                JsonValueKind.Null or JsonValueKind.Undefined => null,
+                _ => je.ToString()
+            };
+        }
+        return raw;
+    }
+
     private UiElementModel ConvertNode(
+        UiNode node,
+        string pluginId,
+        CommandExecuteHandler executor,
+        string hostBaseUrl = "")
+    {
+        var model = CreateModelForNode(node, pluginId, executor, hostBaseUrl);
+        if (node != null)
+        {
+            model.VisibleWhenExpression = node.VisibleWhen;
+        }
+        return model;
+    }
+
+    private UiElementModel CreateModelForNode(
         UiNode node,
         string pluginId,
         CommandExecuteHandler executor,
@@ -80,15 +111,20 @@ public class DeclarativeUiEngine
             case ImageNode img:
                 return new ImageElementModel { Id = img.Id, PluginId = pluginId, RawSource = img.Source, Icon = img.Icon, Size = img.Size, Rounded = img.Rounded, BaseUrl = hostBaseUrl };
             case ProgressNode prog:
-                return new ProgressElementModel { Id = prog.Id, PluginId = pluginId, RawValue = prog.Value, Max = prog.Max, RawMax = prog.Max, RawLabel = prog.Label, Label = prog.Label };
+            {
+                var unpackedValue = UnpackValue(prog.Value);
+                return new ProgressElementModel { Id = prog.Id, PluginId = pluginId, RawValue = unpackedValue, Max = prog.Max, RawMax = prog.Max, RawLabel = prog.Label, Label = prog.Label };
+            }
             case ButtonNode btn:
                 return new ButtonElementModel
                 {
                     Id = btn.Id, PluginId = pluginId, Label = btn.Label, Icon = btn.Icon, RawIconBinding = btn.Icon, Variant = btn.Variant,
-                    ConfirmText = btn.ConfirmText, Command = btn.Command, ExplicitArgs = btn.Args, Field = btn.Field, Executor = executor
+                    ConfirmText = btn.ConfirmText, Command = btn.Command, ExplicitArgs = btn.Args, Field = btn.Field,
+                    EnabledWhenExpression = btn.EnabledWhen, IsDisabled = btn.Disabled, Executor = executor
                 };
             case InputNode inp:
             {
+                var unpackedDefault = UnpackValue(inp.DefaultValue);
                 var m = new InputElementModel
                 {
                     Id = inp.Id,
@@ -97,8 +133,10 @@ public class DeclarativeUiEngine
                     Label = inp.Label,
                     InputType = inp.InputType,
                     Placeholder = inp.Placeholder,
-                    DefaultValue = inp.DefaultValue?.ToString(),
+                    DefaultValue = unpackedDefault?.ToString(),
                     Command = inp.Command,
+                    EnabledWhenExpression = inp.EnabledWhen,
+                    IsDisabled = inp.Disabled,
                     Executor = executor
                 };
                 if (!string.IsNullOrEmpty(m.DefaultValue) && !m.DefaultValue.StartsWith("$state"))
@@ -109,30 +147,59 @@ public class DeclarativeUiEngine
             }
             case SwitchNode sw:
             {
-                var m = new SwitchElementModel { Id = sw.Id, PluginId = pluginId, Field = sw.Field, Label = sw.Label, Command = sw.Command, Executor = executor };
-                if (sw.Value is string s) m.RawValueBinding = s;
-                else if (sw.Value is bool b) m.IsChecked = b;
+                var val = UnpackValue(sw.Value);
+                var m = new SwitchElementModel
+                {
+                    Id = sw.Id, PluginId = pluginId, Field = sw.Field, Label = sw.Label, Command = sw.Command,
+                    EnabledWhenExpression = sw.EnabledWhen, IsDisabled = sw.Disabled, Executor = executor
+                };
+                if (val is string s) m.RawValueBinding = s;
+                else if (val is bool b) m.IsChecked = b;
                 return m;
             }
             case SelectNode sel:
             {
+                var val = UnpackValue(sel.Value);
                 var m = new SelectElementModel
                 {
                     Id = sel.Id, PluginId = pluginId, Field = sel.Field, Label = sel.Label, Command = sel.Command,
-                    OptionsBinding = sel.OptionsBinding, Options = sel.Options != null ? new List<SelectOption>(sel.Options) : new(), Executor = executor
+                    OptionsBinding = sel.OptionsBinding, Options = sel.Options != null ? new List<SelectOption>(sel.Options) : new(),
+                    EnabledWhenExpression = sel.EnabledWhen, IsDisabled = sel.Disabled, Executor = executor
                 };
-                if (sel.Value is string s) m.RawValueBinding = s;
+                if (val is string s) m.RawValueBinding = s;
                 return m;
             }
             case SliderNode sl:
             {
+                var val = UnpackValue(sl.Value);
                 var m = new SliderElementModel
                 {
                     Id = sl.Id, PluginId = pluginId, Field = sl.Field, Label = sl.Label, Command = sl.Command,
-                    Min = sl.Min, Max = sl.Max, Step = sl.Step, Unit = sl.Unit, Executor = executor
+                    Min = sl.Min, Max = sl.Max, Step = sl.Step, Unit = sl.Unit,
+                    EnabledWhenExpression = sl.EnabledWhen, IsDisabled = sl.Disabled, Executor = executor
                 };
-                if (sl.Value is string s) m.RawValueBinding = s;
-                else if (sl.Value != null && double.TryParse(sl.Value.ToString(), out var num))
+                if (val is string s) m.RawValueBinding = s;
+                else if (val is double d)
+                {
+                    m.CurrentValue = d;
+                    m.AuthoritativeValue = d;
+                }
+                else if (val is float f)
+                {
+                    m.CurrentValue = f;
+                    m.AuthoritativeValue = f;
+                }
+                else if (val is int i)
+                {
+                    m.CurrentValue = i;
+                    m.AuthoritativeValue = i;
+                }
+                else if (val is long l)
+                {
+                    m.CurrentValue = l;
+                    m.AuthoritativeValue = l;
+                }
+                else if (val != null && double.TryParse(val.ToString(), out var num))
                 {
                     m.CurrentValue = num;
                     m.AuthoritativeValue = num;

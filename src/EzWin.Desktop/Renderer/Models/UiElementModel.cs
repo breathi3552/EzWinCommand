@@ -11,9 +11,89 @@ public delegate Task<CommandResult> CommandExecuteHandler(string pluginId, strin
 
 public abstract class UiElementModel : INotifyPropertyChanged
 {
+    private bool _isVisible = true;
+    private bool _isEnabled = true;
+    private bool _isDisabled;
+    private string? _visibleWhenExpression;
+    private string? _enabledWhenExpression;
+
     public string? Id { get; set; }
     public string PluginId { get; set; } = string.Empty;
     public UiContainerElementModel? ParentContainer { get; internal set; }
+
+    public string? VisibleWhenExpression
+    {
+        get => _visibleWhenExpression;
+        set
+        {
+            _visibleWhenExpression = value;
+            OnPropertyChanged();
+        }
+    }
+
+    public string? EnabledWhenExpression
+    {
+        get => _enabledWhenExpression;
+        set
+        {
+            _enabledWhenExpression = value;
+            OnPropertyChanged();
+        }
+    }
+
+    public bool IsDisabled
+    {
+        get => _isDisabled;
+        set
+        {
+            _isDisabled = value;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(IsEffectivelyEnabled));
+            OnPropertyChanged(nameof(IsEnabled));
+        }
+    }
+
+    public bool IsVisible
+    {
+        get => _isVisible;
+        set
+        {
+            if (_isVisible != value)
+            {
+                _isVisible = value;
+                OnPropertyChanged();
+            }
+        }
+    }
+
+    public virtual bool IsEnabled
+    {
+        get => _isEnabled && !_isDisabled;
+        set
+        {
+            if (_isEnabled != value)
+            {
+                _isEnabled = value;
+                OnPropertyChanged();
+                OnPropertyChanged(nameof(IsEffectivelyEnabled));
+            }
+        }
+    }
+
+    public bool IsEffectivelyEnabled => IsEnabled;
+
+    public virtual void RefreshConditions(JsonElement stateRoot)
+    {
+        if (!string.IsNullOrWhiteSpace(VisibleWhenExpression))
+        {
+            IsVisible = StatePathResolver.EvaluateCondition(stateRoot, VisibleWhenExpression, defaultValue: true);
+        }
+
+        if (!string.IsNullOrWhiteSpace(EnabledWhenExpression))
+        {
+            IsEnabled = StatePathResolver.EvaluateCondition(stateRoot, EnabledWhenExpression, defaultValue: true);
+        }
+    }
 
     public abstract void RefreshFromState(JsonElement stateRoot, string hostBaseUrl = "");
 
@@ -56,6 +136,7 @@ public abstract class UiContainerElementModel : UiElementModel
 
     public override void RefreshFromState(JsonElement stateRoot, string hostBaseUrl = "")
     {
+        RefreshConditions(stateRoot);
         foreach (var child in Children)
         {
             child.RefreshFromState(stateRoot, hostBaseUrl);

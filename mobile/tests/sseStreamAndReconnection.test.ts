@@ -779,9 +779,9 @@ describe("sseStreamAndReconnection (MOB-05, MOB-06, APP-18~24, DEV-14)", () => {
     });
   });
 
-  describe("Requirement Conformance Gaps (it.fails strict xfail)", () => {
-    it.fails(
-      "[GAP-MOB-03] ConnectionRepository ignores 'state.changed' SSE events because it only matches 'state_changed'",
+  describe("Requirement Conformance (GAP-MOB-03 resolved)", () => {
+    it(
+      "ConnectionRepository correctly handles 'state.changed' SSE events in addition to 'state_changed'",
       async () => {
         const memoryStore = new InMemorySecureKeyValueStore();
         const sessionStore = new SessionStore(memoryStore);

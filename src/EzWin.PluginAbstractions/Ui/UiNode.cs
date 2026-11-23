@@ -18,6 +18,9 @@ public abstract class UiNode
 {
     [JsonPropertyName("id")]
     public string? Id { get; set; }
+
+    [JsonPropertyName("visibleWhen")]
+    public string? VisibleWhen { get; set; }
 }
 
 public class UiDescriptor

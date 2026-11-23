@@ -139,7 +139,6 @@ public class PluginLifecycleAndPackageScanTests
     }
 
     [Fact]
-    [Trait("Conformance", "Gap")]
     public async Task DisabledPlugin_ExecutingCommand_ReturnsPluginDisabled400()
     {
         // Table 2 (BEHAVIOR-SPEC.md): PLUGIN_DISABLED -> HTTP 400 Bad Request

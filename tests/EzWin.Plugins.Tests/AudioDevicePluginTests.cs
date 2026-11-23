@@ -276,7 +276,6 @@ public class AudioDevicePluginTests
     }
 
     [Fact]
-    [Trait("Conformance", "Gap")]
     public async Task BackendStateChanged_DuplicateIdenticalState_DoesNotPublishRepeatedly()
     {
         // 验证 MEDIA-16 / 原始规范：未变化或完全相同的音频状态不重复刷屏推送

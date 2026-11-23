@@ -417,7 +417,7 @@ export class ConnectionRepository {
   }): Promise<void> {
     const eventType = event.event || "message";
 
-    if (eventType === "state_changed") {
+    if (eventType === "state_changed" || eventType === "state.changed") {
       try {
         const payload: StateChangedEvent = JSON.parse(event.data);
         // Strictly enforce monotonic revision (MEDIA-11)

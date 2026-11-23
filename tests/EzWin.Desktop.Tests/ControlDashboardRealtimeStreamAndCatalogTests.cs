@@ -43,7 +43,6 @@ public class ControlDashboardRealtimeStreamAndCatalogTests
     }
 
     [Fact]
-    [Trait("Conformance", "Gap")]
     public async Task InitializeAsync_ConcurrentFetchOfCatalogAndState_BuildsCardsWithStateBinding()
     {
         // 首次加载并发拉取 /api/v3/catalog 与 /api/v3/state 构建插件卡片列表

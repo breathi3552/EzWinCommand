@@ -494,8 +494,8 @@ describe("declarativeUiAndControls (MOB-07, MOB-08, MOB-09, D-003)", () => {
     });
   });
 
-  describe("Requirement Conformance Gaps: Conditional evaluation (D-003, it.fails strict xfail)", () => {
-    it.fails(
+  describe("Requirement Conformance: Conditional evaluation (D-003, GAP-MOB-01 and GAP-MOB-02 resolved)", () => {
+    it(
       "[GAP-MOB-01] DeclarativeUiEngine lacks visibleWhen conditional visibility evaluation (D-003)",
       async () => {
         // D-003 specifies visibleWhen conditions, e.g. "$state.hasMedia == true"
@@ -519,7 +519,7 @@ describe("declarativeUiAndControls (MOB-07, MOB-08, MOB-09, D-003)", () => {
       }
     );
 
-    it.fails(
+    it(
       "[GAP-MOB-02] DeclarativeUiEngine lacks enabledWhen conditional enabled state evaluation (D-003)",
       async () => {
         // D-003 specifies enabledWhen conditions, e.g. "$state.canSkip != false"

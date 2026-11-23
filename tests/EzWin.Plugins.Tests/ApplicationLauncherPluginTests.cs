@@ -89,7 +89,6 @@ public class ApplicationLauncherPluginTests
         Assert.Equal("custom-app", entries[0].GetProperty("id").GetString());
     }
     [Fact]
-    [Trait("Conformance", "Gap")]
     public async Task OnConfigChangedAsync_DuplicateEntryIdsOrBlankPaths_PerSpec_RejectsOrDeduplicatesInvalidEntries()
     {
         // 验证 Step 2 原始规范：配置变更时拦截空白路径与重复 ID 条目

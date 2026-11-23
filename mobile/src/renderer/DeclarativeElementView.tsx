@@ -39,6 +39,9 @@ export const DeclarativeElementView: React.FC<DeclarativeElementViewProps> = ({ 
     });
     return unsub;
   }, [model]);
+  if (!model.isVisible) {
+    return null;
+  }
 
   if (model instanceof SectionElementModel) {
     return <SectionView model={model} />;
@@ -252,9 +255,9 @@ const ButtonView: React.FC<{ model: ButtonElementModel }> = ({ model }) => {
     return (
       <View style={styles.confirmRow}>
         <TouchableOpacity
-          style={[styles.btnConfirm, styles.btnDanger]}
+          style={[styles.btnConfirm, styles.btnDanger, (!model.isEnabled || model.isLoading) && styles.btnDisabled]}
           onPress={() => model.confirmAndExecute()}
-          disabled={model.isLoading}
+          disabled={!model.isEnabled || model.isLoading}
         >
           {model.isLoading ? (
             <ActivityIndicator size="small" color="#fff" />
@@ -265,8 +268,9 @@ const ButtonView: React.FC<{ model: ButtonElementModel }> = ({ model }) => {
           )}
         </TouchableOpacity>
         <TouchableOpacity
-          style={[styles.btnConfirm, styles.btnSecondary]}
+          style={[styles.btnConfirm, styles.btnSecondary, !model.isEnabled && styles.btnDisabled]}
           onPress={() => model.cancelConfirm()}
+          disabled={!model.isEnabled}
         >
           <Text style={styles.btnSecondaryText}>取消</Text>
         </TouchableOpacity>
@@ -297,29 +301,32 @@ const ButtonView: React.FC<{ model: ButtonElementModel }> = ({ model }) => {
 
 const InputView: React.FC<{ model: InputElementModel }> = ({ model }) => {
   return (
-    <View style={styles.inputWrapper}>
+    <View style={[styles.inputWrapper, !model.isEnabled && styles.viewDisabled]}>
       {model.label ? <Text style={styles.selectLabel}>{model.label}</Text> : null}
       <View style={styles.inputContainer}>
       <TextInput
-        style={styles.textInput}
+        style={[styles.textInput, !model.isEnabled && styles.inputDisabled]}
         placeholder={model.placeholder || "请输入内容..."}
         placeholderTextColor="#94a3b8"
         value={model.currentText}
         onChangeText={(text) => {
+          if (!model.isEnabled) return;
           model.currentText = text;
         }}
         keyboardType={model.inputType === "number" ? "numeric" : "default"}
         secureTextEntry={model.inputType === "password"}
+        editable={model.isEnabled}
         onSubmitEditing={() => {
-          if (model.command) {
+          if (model.command && model.isEnabled) {
             model.submit();
           }
         }}
       />
       {model.command && (
         <TouchableOpacity
-          style={styles.inlineSubmitBtn}
+          style={[styles.inlineSubmitBtn, !model.isEnabled && styles.btnDisabled]}
           onPress={() => model.submit()}
+          disabled={!model.isEnabled}
         >
           <Text style={styles.inlineSubmitText}>发送</Text>
         </TouchableOpacity>
@@ -331,13 +338,17 @@ const InputView: React.FC<{ model: InputElementModel }> = ({ model }) => {
 
 const SwitchView: React.FC<{ model: SwitchElementModel }> = ({ model }) => {
   return (
-    <View style={styles.switchRow}>
+    <View style={[styles.switchRow, !model.isEnabled && styles.viewDisabled]}>
       {model.label ? <Text style={styles.switchLabel}>{model.label}</Text> : null}
       <Switch
         value={model.isChecked}
-        onValueChange={(val) => model.toggle(val)}
+        onValueChange={(val) => {
+          if (!model.isEnabled) return;
+          model.toggle(val);
+        }}
         trackColor={{ false: "#cbd5e1", true: "#3b82f6" }}
         thumbColor={model.isChecked ? "#ffffff" : "#f1f5f9"}
+        disabled={!model.isEnabled}
       />
     </View>
   );
@@ -350,16 +361,20 @@ const SelectView: React.FC<{ model: SelectElementModel }> = ({ model }) => {
   const displayText = selectedOpt?.label || model.selectedValue || "请选择...";
 
   return (
-    <View style={styles.selectContainer}>
+    <View style={[styles.selectContainer, !model.isEnabled && styles.viewDisabled]}>
       {model.label ? <Text style={styles.selectLabel}>{model.label}</Text> : null}
       <TouchableOpacity
-        style={styles.selectButton}
-        onPress={() => setModalVisible(true)}
+        style={[styles.selectButton, !model.isEnabled && styles.btnDisabled]}
+        onPress={() => {
+          if (model.isEnabled) {
+            setModalVisible(true);
+          }
+        }}
+        disabled={!model.isEnabled}
       >
         <Text style={styles.selectButtonText}>{displayText}</Text>
         <Text style={styles.selectArrow}>▼</Text>
       </TouchableOpacity>
-
       <Modal visible={modalVisible} transparent animationType="fade">
         <TouchableOpacity
           style={styles.modalOverlay}
@@ -438,6 +453,7 @@ export const SliderView: React.FC<{ model: SliderElementModel }> = ({ model }) =
 
   const handleStepChange = (delta: number) => {
     const m = modelRef.current;
+    if (!m.isEnabled) return;
     const cur = m.currentValue;
     const nextVal = Math.min(m.max, Math.max(m.min, cur + delta));
     const isInteger = Number.isInteger(m.step) && Number.isInteger(m.min);
@@ -460,10 +476,11 @@ export const SliderView: React.FC<{ model: SliderElementModel }> = ({ model }) =
 
   const panResponder = useRef(
     PanResponder.create({
-      onStartShouldSetPanResponder: () => true,
-      onMoveShouldSetPanResponder: () => true,
+      onStartShouldSetPanResponder: () => Boolean(modelRef.current?.isEnabled),
+      onMoveShouldSetPanResponder: () => Boolean(modelRef.current?.isEnabled),
       onPanResponderGrant: (evt) => {
         const m = modelRef.current;
+        if (!m.isEnabled) return;
         const locX = evt.nativeEvent.locationX;
         startXRef.current = locX;
         m.onDragStart();
@@ -472,18 +489,21 @@ export const SliderView: React.FC<{ model: SliderElementModel }> = ({ model }) =
       },
       onPanResponderMove: (_evt, gestureState) => {
         const m = modelRef.current;
+        if (!m.isEnabled) return;
         const currentX = startXRef.current + gestureState.dx;
         const val = calculateValueFromAbsoluteX(currentX);
         m.onDragDelta(val);
       },
       onPanResponderRelease: (_evt, gestureState) => {
         const m = modelRef.current;
+        if (!m.isEnabled) return;
         const currentX = startXRef.current + gestureState.dx;
         const val = calculateValueFromAbsoluteX(currentX);
         m.onDragEnd(val);
       },
       onPanResponderTerminate: (_evt, gestureState) => {
         const m = modelRef.current;
+        if (!m.isEnabled) return;
         const currentX = startXRef.current + gestureState.dx;
         const val = calculateValueFromAbsoluteX(currentX);
         m.onDragEnd(val);
@@ -497,7 +517,7 @@ export const SliderView: React.FC<{ model: SliderElementModel }> = ({ model }) =
   );
 
   return (
-    <View style={styles.sliderContainer}>
+    <View style={[styles.sliderContainer, !model.isEnabled && styles.viewDisabled]}>
       <View style={styles.sliderHeader}>
         <Text style={styles.sliderLabel}>{model.label || "数值"}</Text>
         <Text style={styles.sliderValue}>
@@ -508,8 +528,9 @@ export const SliderView: React.FC<{ model: SliderElementModel }> = ({ model }) =
 
       <View style={styles.sliderRow}>
         <TouchableOpacity
-          style={styles.stepBtn}
+          style={[styles.stepBtn, !model.isEnabled && styles.btnDisabled]}
           onPress={() => handleStepChange(-step)}
+          disabled={!model.isEnabled}
         >
           <Text style={styles.stepBtnText}>-</Text>
         </TouchableOpacity>
@@ -532,8 +553,9 @@ export const SliderView: React.FC<{ model: SliderElementModel }> = ({ model }) =
         </View>
 
         <TouchableOpacity
-          style={styles.stepBtn}
+          style={[styles.stepBtn, !model.isEnabled && styles.btnDisabled]}
           onPress={() => handleStepChange(step)}
+          disabled={!model.isEnabled}
         >
           <Text style={styles.stepBtnText}>+</Text>
         </TouchableOpacity>
@@ -696,6 +718,13 @@ const styles = StyleSheet.create({
   },
   btnDisabled: {
     opacity: 0.5,
+  },
+  viewDisabled: {
+    opacity: 0.5,
+  },
+  inputDisabled: {
+    backgroundColor: "#f1f5f9",
+    color: "#94a3b8",
   },
   buttonText: {
     textAlign: "center",

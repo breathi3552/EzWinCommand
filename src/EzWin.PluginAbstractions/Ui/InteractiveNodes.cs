@@ -24,6 +24,12 @@ public class ButtonNode : UiNode
 
     [JsonPropertyName("field")]
     public string? Field { get; set; }
+
+    [JsonPropertyName("enabledWhen")]
+    public string? EnabledWhen { get; set; }
+
+    [JsonPropertyName("disabled")]
+    public bool Disabled { get; set; }
 }
 
 public class InputNode : UiNode
@@ -45,6 +51,12 @@ public class InputNode : UiNode
 
     [JsonPropertyName("command")]
     public string? Command { get; set; }
+
+    [JsonPropertyName("enabledWhen")]
+    public string? EnabledWhen { get; set; }
+
+    [JsonPropertyName("disabled")]
+    public bool Disabled { get; set; }
 }
 
 public class SwitchNode : UiNode
@@ -60,6 +72,12 @@ public class SwitchNode : UiNode
 
     [JsonPropertyName("command")]
     public string? Command { get; set; }
+
+    [JsonPropertyName("enabledWhen")]
+    public string? EnabledWhen { get; set; }
+
+    [JsonPropertyName("disabled")]
+    public bool Disabled { get; set; }
 }
 
 public class SelectOption
@@ -90,6 +108,12 @@ public class SelectNode : UiNode
 
     [JsonPropertyName("command")]
     public string? Command { get; set; }
+
+    [JsonPropertyName("enabledWhen")]
+    public string? EnabledWhen { get; set; }
+
+    [JsonPropertyName("disabled")]
+    public bool Disabled { get; set; }
 }
 
 public class SliderNode : UiNode
@@ -117,4 +141,10 @@ public class SliderNode : UiNode
 
     [JsonPropertyName("command")]
     public string? Command { get; set; }
+
+    [JsonPropertyName("enabledWhen")]
+    public string? EnabledWhen { get; set; }
+
+    [JsonPropertyName("disabled")]
+    public bool Disabled { get; set; }
 }

@@ -129,20 +129,22 @@ public class LanAuthAndSecurityBoundaryTests
     }
 
     [Fact]
-    [Trait("Conformance", "Gap")]
     public async Task RemoteLanClient_EvenWithValidDeviceToken_ForbiddenFromRevokingOtherDevices()
     {
-        // Requirement (Step 3.2): 远端已配对 Bearer Token 允许访问控制面，但严禁越权访问管理面（查看/吊销其他设备必须返回 403）
+        // Requirement (Step 3.2): 远端已配对 Bearer Token 允许访问控制面，但严禁越权访问管理面（修改/吊销其他设备必须返回 403）
         using var fixture = new TestHostFixture();
         var (deviceAId, deviceAKey) = RegisterTestDevice(fixture, "Device A");
         var (deviceBId, _) = RegisterTestDevice(fixture, "Device B");
 
-        // Device A attempts to revoke Device B over LAN
+        // Device A attempts to revoke Device B over LAN -> 403 Forbidden
         using var clientA = fixture.CreateRemoteClient(bearerToken: deviceAKey);
-        var response = await clientA.DeleteAsync($"/api/v3/devices/{deviceBId}");
+        var deleteResponse = await clientA.DeleteAsync($"/api/v3/devices/{deviceBId}");
+        Assert.Equal(HttpStatusCode.Forbidden, deleteResponse.StatusCode);
 
-        // According to strict specification, remote client cannot access device management; must return 403 Forbidden!
-        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        // Device A attempts to rename Device B over LAN -> 403 Forbidden
+        var renameContent = new StringContent("{\"deviceName\":\"Hacked Name\"}", System.Text.Encoding.UTF8, "application/json");
+        var renameResponse = await clientA.PutAsync($"/api/v3/devices/{deviceBId}", renameContent);
+        Assert.Equal(HttpStatusCode.Forbidden, renameResponse.StatusCode);
     }
 
     [Fact]

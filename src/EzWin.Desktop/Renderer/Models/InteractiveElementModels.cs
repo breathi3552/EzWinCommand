@@ -9,7 +9,6 @@ namespace EzWin.Desktop.Renderer;
 public class ButtonElementModel : UiElementModel
 {
     private bool _isLoading;
-    private bool _isEnabled = true;
     private bool _isConfirming;
     private string? _label;
     private string? _icon;
@@ -121,12 +120,11 @@ public class ButtonElementModel : UiElementModel
         }
     }
 
-    public bool IsEnabled
+    public override bool IsEnabled
     {
-        get => _isEnabled;
-        set { _isEnabled = value; OnPropertyChanged(); }
+        get => base.IsEnabled && !IsLoading;
+        set => base.IsEnabled = value;
     }
-
     public bool IsConfirming
     {
         get => _isConfirming;
@@ -137,9 +135,9 @@ public class ButtonElementModel : UiElementModel
             OnPropertyChanged(nameof(DisplayContent));
         }
     }
-
     public override void RefreshFromState(JsonElement stateRoot, string hostBaseUrl = "")
     {
+        RefreshConditions(stateRoot);
         if (!string.IsNullOrWhiteSpace(RawIconBinding))
         {
             ResolvedIcon = StatePathResolver.ResolveString(RawIconBinding, stateRoot);
@@ -168,9 +166,8 @@ public class ButtonElementModel : UiElementModel
     {
         if (IsLoading || string.IsNullOrWhiteSpace(Command) || Executor == null) return null;
         IsLoading = true;
-        IsEnabled = false;
         IsConfirming = false;
-
+        OnPropertyChanged(nameof(IsEnabled));
         try
         {
             object? payload = ExplicitArgs;
@@ -194,7 +191,7 @@ public class ButtonElementModel : UiElementModel
         finally
         {
             IsLoading = false;
-            IsEnabled = true;
+            OnPropertyChanged(nameof(IsEnabled));
         }
     }
 }
@@ -254,6 +251,7 @@ public class InputElementModel : UiElementModel
 
     public override void RefreshFromState(JsonElement stateRoot, string hostBaseUrl = "")
     {
+        RefreshConditions(stateRoot);
         if (!_isDirty)
         {
             string? resolved = null;
@@ -335,6 +333,7 @@ public class SwitchElementModel : UiElementModel
 
     public override void RefreshFromState(JsonElement stateRoot, string hostBaseUrl = "")
     {
+        RefreshConditions(stateRoot);
         if (RawValueBinding != null && RawValueBinding.StartsWith("$state"))
         {
             var val = StatePathResolver.ResolveValue(RawValueBinding, stateRoot);
@@ -407,6 +406,7 @@ public class SelectElementModel : UiElementModel
 
     public override void RefreshFromState(JsonElement stateRoot, string hostBaseUrl = "")
     {
+        RefreshConditions(stateRoot);
         // 1. Dynamic options binding
         if (!string.IsNullOrWhiteSpace(OptionsBinding) && OptionsBinding.StartsWith("$state"))
         {
@@ -535,6 +535,7 @@ public class SliderElementModel : UiElementModel
 
     public override void RefreshFromState(JsonElement stateRoot, string hostBaseUrl = "")
     {
+        RefreshConditions(stateRoot);
         if (RawValueBinding != null && RawValueBinding.StartsWith("$state"))
         {
             var val = StatePathResolver.ResolveValue(RawValueBinding, stateRoot);

@@ -87,6 +87,36 @@ export abstract class UiElementModel {
   public id?: string;
   public pluginId: string = "";
   public parentContainer?: UiContainerElementModel;
+  public visibleWhen?: string;
+  public enabledWhen?: string;
+  public disabled?: boolean;
+
+  private _isVisible: boolean = true;
+  private _isEnabled: boolean = true;
+  protected _lastState: Record<string, any> = {};
+
+  public get isVisible(): boolean {
+    return this._isVisible;
+  }
+
+  public set isVisible(val: boolean) {
+    if (this._isVisible !== val) {
+      this._isVisible = val;
+      this.notify();
+    }
+  }
+
+  public get isEnabled(): boolean {
+    return this._isEnabled;
+  }
+
+  public set isEnabled(val: boolean) {
+    if (this._isEnabled !== val) {
+      this._isEnabled = val;
+      this.notify();
+    }
+  }
+
   protected listeners: Set<ModelChangeListener> = new Set();
 
   public subscribe(listener: ModelChangeListener): () => void {
@@ -106,6 +136,26 @@ export abstract class UiElementModel {
     }
   }
 
+  public updateVisibility(state: Record<string, any>): void {
+    if (this.visibleWhen !== undefined && this.visibleWhen !== null && this.visibleWhen !== "") {
+      this.isVisible = StatePathResolver.evaluateCondition(state, this.visibleWhen, true);
+    } else {
+      this.isVisible = true;
+    }
+  }
+
+  public updateEnabled(state: Record<string, any>): void {
+    if (this.disabled === true) {
+      this.isEnabled = false;
+      return;
+    }
+    if (this.enabledWhen !== undefined && this.enabledWhen !== null && this.enabledWhen !== "") {
+      this.isEnabled = StatePathResolver.evaluateCondition(state, this.enabledWhen, true);
+    } else {
+      this.isEnabled = true;
+    }
+  }
+
   public abstract updateState(state: Record<string, any>): void;
 }
 
@@ -116,6 +166,9 @@ export abstract class UiContainerElementModel extends UiElementModel {
   public children: UiElementModel[] = [];
 
   public override updateState(state: Record<string, any>): void {
+    this._lastState = state;
+    this.updateVisibility(state);
+    this.updateEnabled(state);
     for (const child of this.children) {
       child.updateState(state);
     }
@@ -190,6 +243,9 @@ export class TextElementModel extends UiElementModel {
   }
 
   public override updateState(state: Record<string, any>): void {
+    this._lastState = state;
+    this.updateVisibility(state);
+    this.updateEnabled(state);
     this.resolvedText = StatePathResolver.resolveTemplate(this.rawTemplate, state);
   }
 }
@@ -218,6 +274,9 @@ export class ImageElementModel extends UiElementModel {
   }
 
   public override updateState(state: Record<string, any>): void {
+    this._lastState = state;
+    this.updateVisibility(state);
+    this.updateEnabled(state);
     if (this.rawSource && this.rawSource.startsWith("$state")) {
       const val = StatePathResolver.resolveValue(this.rawSource, state);
       this.resolvedSource = val
@@ -261,6 +320,9 @@ export class ProgressElementModel extends UiElementModel {
   }
 
   public override updateState(state: Record<string, any>): void {
+    this._lastState = state;
+    this.updateVisibility(state);
+    this.updateEnabled(state);
     if (typeof this.rawValue === "string" && this.rawValue.startsWith("$state")) {
       const val = StatePathResolver.resolveValue(this.rawValue, state);
       const parsed = parseFloat(String(val));
@@ -290,7 +352,6 @@ export class ButtonElementModel extends UiElementModel {
 
   private _resolvedIcon?: string;
   private _isLoading: boolean = false;
-  private _isEnabled: boolean = true;
   private _isConfirming: boolean = false;
 
   public get resolvedIcon(): string | undefined {
@@ -315,17 +376,6 @@ export class ButtonElementModel extends UiElementModel {
       this.notify();
     }
   }
-
-  public get isEnabled(): boolean {
-    return this._isEnabled;
-  }
-  public set isEnabled(val: boolean) {
-    if (this._isEnabled !== val) {
-      this._isEnabled = val;
-      this.notify();
-    }
-  }
-
   public get isConfirming(): boolean {
     return this._isConfirming;
   }
@@ -337,6 +387,9 @@ export class ButtonElementModel extends UiElementModel {
   }
 
   public override updateState(state: Record<string, any>): void {
+    this._lastState = state;
+    this.updateVisibility(state);
+    this.updateEnabled(state);
     const raw = this.rawIconBinding ?? this.icon;
     if (raw && raw.startsWith("$state")) {
       const val = StatePathResolver.resolveValue(raw, state);
@@ -369,10 +422,9 @@ export class ButtonElementModel extends UiElementModel {
   }
 
   public async confirmAndExecute(): Promise<any> {
-    if (this.isLoading || !this.command || !this.executor) return;
+    if (this.isLoading || !this.isEnabled || !this.command || !this.executor) return;
 
     this.isLoading = true;
-    this.isEnabled = false;
     this.isConfirming = false;
 
     try {
@@ -400,7 +452,7 @@ export class ButtonElementModel extends UiElementModel {
       throw err;
     } finally {
       this.isLoading = false;
-      this.isEnabled = true;
+      this.updateEnabled(this._lastState);
     }
   }
 }
@@ -428,6 +480,9 @@ export class InputElementModel extends UiElementModel {
   }
 
   public override updateState(state: Record<string, any>): void {
+    this._lastState = state;
+    this.updateVisibility(state);
+    this.updateEnabled(state);
     if (
       this.rawDefaultValue &&
       typeof this.rawDefaultValue === "string" &&
@@ -442,8 +497,7 @@ export class InputElementModel extends UiElementModel {
   }
 
   public async submit(): Promise<any> {
-    if (!this.command || !this.executor) return;
-
+    if (!this.isEnabled || !this.command || !this.executor) return;
     const payload = {
       [this.field || "value"]: this.currentText,
     };
@@ -491,6 +545,9 @@ export class SwitchElementModel extends UiElementModel {
   }
 
   public override updateState(state: Record<string, any>): void {
+    this._lastState = state;
+    this.updateVisibility(state);
+    this.updateEnabled(state);
     if (this.rawValueBinding && this.rawValueBinding.startsWith("$state")) {
       const val = StatePathResolver.resolveValue(this.rawValueBinding, state);
       this.authoritativeChecked = Boolean(val);
@@ -499,6 +556,7 @@ export class SwitchElementModel extends UiElementModel {
   }
 
   public async toggle(newValue: boolean): Promise<any> {
+    if (!this.isEnabled) return;
     const previous = this.authoritativeChecked;
     this.isChecked = newValue;
     if (this.command && this.executor) {
@@ -564,6 +622,9 @@ export class SelectElementModel extends UiElementModel {
   }
 
   public override updateState(state: Record<string, any>): void {
+    this._lastState = state;
+    this.updateVisibility(state);
+    this.updateEnabled(state);
     if (this.optionsBinding && this.optionsBinding.startsWith("$state")) {
       const val = StatePathResolver.resolveValue(this.optionsBinding, state);
       if (Array.isArray(val)) {
@@ -592,6 +653,7 @@ export class SelectElementModel extends UiElementModel {
   }
 
   public async select(val: string): Promise<any> {
+    if (!this.isEnabled) return;
     const previous = this.authoritativeValue;
     this.selectedValue = val;
     if (this.command && this.executor) {
@@ -665,6 +727,9 @@ export class SliderElementModel extends UiElementModel {
   }
 
   public override updateState(state: Record<string, any>): void {
+    this._lastState = state;
+    this.updateVisibility(state);
+    this.updateEnabled(state);
     if (this.rawValueBinding && this.rawValueBinding.startsWith("$state")) {
       const val = StatePathResolver.resolveValue(this.rawValueBinding, state);
       const parsed = parseFloat(String(val));
@@ -679,10 +744,12 @@ export class SliderElementModel extends UiElementModel {
   }
 
   public onDragStart(): void {
+    if (!this.isEnabled) return;
     this.isDragging = true;
   }
 
   public onDragDelta(newValue: number): void {
+    if (!this.isEnabled) return;
     this.currentValue = newValue;
 
     const now = Date.now();
@@ -719,6 +786,7 @@ export class SliderElementModel extends UiElementModel {
   }
 
   public async onDragEnd(finalValue?: number): Promise<void> {
+    if (!this.isEnabled) return;
     if (this._throttleTimer) {
       clearTimeout(this._throttleTimer);
       this._throttleTimer = null;
@@ -742,8 +810,7 @@ export class SliderElementModel extends UiElementModel {
   }
 
   private sendValueCommand(val: number): Promise<any> {
-    if (!this.command || !this.executor) return Promise.resolve(null);
-
+    if (!this.isEnabled || !this.command || !this.executor) return Promise.resolve(null);
     const isInteger = Number.isInteger(this.step) && Number.isInteger(this.min);
     const formatted = isInteger ? Math.round(val) : val;
 
@@ -802,6 +869,19 @@ export class DeclarativeUiEngine {
   }
 
   private convertNode(
+    node: UiNode,
+    pluginId: string,
+    executor: CommandExecuteHandler,
+    baseUrl: string,
+    onError?: UiElementErrorHandler
+  ): UiElementModel {
+    const model = this.convertNodeRaw(node, pluginId, executor, baseUrl, onError);
+    model.visibleWhen = node.visibleWhen;
+    model.enabledWhen = node.enabledWhen;
+    model.disabled = node.disabled;
+    return model;
+  }
+  private convertNodeRaw(
     node: UiNode,
     pluginId: string,
     executor: CommandExecuteHandler,

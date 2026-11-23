@@ -86,6 +86,7 @@ public class EsportsModePlugin : IPlugin
     private IPluginHostContext? _hostContext;
     private EsportsModeConfig _config = new();
     private readonly EsportsModePluginState _state = new();
+    private string? _preEntryOutputDeviceId;
 
     public EsportsModePlugin() : this(CreateDefaultBackend())
     {
@@ -400,6 +401,25 @@ public class EsportsModePlugin : IPlugin
         _state.LastError = null;
         PublishState();
 
+        // Snapshot pre-entry default audio device before switching
+        if (_hostContext != null)
+        {
+            var audioState = _hostContext.GetPeerPluginState("ezwin.audio-device");
+            if (audioState.HasValue && audioState.Value.ValueKind == JsonValueKind.Object)
+            {
+                if (audioState.Value.TryGetProperty("defaultOutputId", out var defOutElem) &&
+                    defOutElem.ValueKind == JsonValueKind.String)
+                {
+                    _preEntryOutputDeviceId = defOutElem.GetString();
+                }
+                else if (audioState.Value.TryGetProperty("defaultOutputDeviceId", out var defOutDevElem) &&
+                         defOutDevElem.ValueKind == JsonValueKind.String)
+                {
+                    _preEntryOutputDeviceId = defOutDevElem.GetString();
+                }
+            }
+        }
+
         // 3. Audio Switch Stage
         if (!string.IsNullOrWhiteSpace(_config.EnterAudioDevice))
         {
@@ -547,14 +567,17 @@ public class EsportsModePlugin : IPlugin
             }
         }
 
-        // 3. Restore audio device to exitAudioDevice with roleScope = "all"
-        if (!string.IsNullOrWhiteSpace(_config.ExitAudioDevice))
+        // 3. Restore audio device to exitAudioDevice or pre-entry device with roleScope = "all"
+        var targetRestoreDevice = !string.IsNullOrWhiteSpace(_config.ExitAudioDevice)
+            ? _config.ExitAudioDevice
+            : _preEntryOutputDeviceId;
+        if (!string.IsNullOrWhiteSpace(targetRestoreDevice))
         {
             if (_hostContext != null)
             {
                 var restoreArgs = JsonSerializer.Serialize(new
                 {
-                    endpointId = _config.ExitAudioDevice,
+                    endpointId = targetRestoreDevice,
                     roleScope = "all"
                 }, JsonOptions);
 
@@ -565,7 +588,7 @@ public class EsportsModePlugin : IPlugin
                     _state.FailedStage = "restore_audio";
                     _state.LastError = restoreRes.Message ?? "Audio restore failed";
                     PublishState();
-                    return CommandResult.Fail($"恢复退出音频设备 '{_config.ExitAudioDevice}' 失败：{restoreRes.Message}", "AUDIO_RESTORE_FAILED", new
+                    return CommandResult.Fail($"恢复退出音频设备 '{targetRestoreDevice}' 失败：{restoreRes.Message}", "AUDIO_RESTORE_FAILED", new
                     {
                         terminatedCount = totalTerminated,
                         failedStage = "restore_audio"
@@ -573,6 +596,7 @@ public class EsportsModePlugin : IPlugin
                 }
             }
         }
+        _preEntryOutputDeviceId = null;
 
         _state.Status = "idle";
         _state.LastAction = "exit_esports";

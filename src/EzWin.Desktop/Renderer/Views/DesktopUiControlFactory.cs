@@ -25,7 +25,7 @@ public static class DesktopUiControlFactory
     /// </summary>
     public static UIElement CreateWinUiElement(UiElementModel model)
     {
-        return model switch
+        var element = model switch
         {
             SectionElementModel sec => CreateWinUiSection(sec),
             RowElementModel row => CreateWinUiRow(row),
@@ -40,8 +40,43 @@ public static class DesktopUiControlFactory
             SliderElementModel sl => CreateWinUiSlider(sl),
             _ => new TextBlock { Text = "[Unknown UI Element]" }
         };
-    }
 
+        if (element is FrameworkElement fe)
+        {
+            fe.Visibility = model.IsVisible ? Visibility.Visible : Visibility.Collapsed;
+        }
+
+        if (element is Control ctrl)
+        {
+            ctrl.IsEnabled = model.IsEnabled;
+        }
+
+        model.PropertyChanged += (_, e) =>
+        {
+            void SyncState()
+            {
+                if (e.PropertyName == nameof(model.IsVisible) && element is FrameworkElement targetFe)
+                {
+                    targetFe.Visibility = model.IsVisible ? Visibility.Visible : Visibility.Collapsed;
+                }
+                if (e.PropertyName is nameof(model.IsEnabled) or nameof(model.IsEffectivelyEnabled) && element is Control targetCtrl)
+                {
+                    targetCtrl.IsEnabled = model.IsEnabled;
+                }
+            }
+
+            if (element.DispatcherQueue != null)
+            {
+                element.DispatcherQueue.TryEnqueue(SyncState);
+            }
+            else
+            {
+                SyncState();
+            }
+        };
+
+        return element;
+    }
     public static UIElement CreateControl(UiElementModel model) => CreateWinUiElement(model);
 
     [Obsolete("Use CreateWinUiElement instead.")]

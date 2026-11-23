@@ -320,7 +320,7 @@ public class ApplicationLauncherPlugin : IPlugin
             if (parsed != null)
             {
                 _config = parsed;
-                _config.Entries ??= new List<AppEntryConfig>();
+                _config.Entries = SanitizeEntries(_config.Entries);
                 RefreshState();
             }
         }
@@ -328,6 +328,61 @@ public class ApplicationLauncherPlugin : IPlugin
         {
             // Ignore invalid config
         }
+    }
+
+    private static List<AppEntryConfig> SanitizeEntries(List<AppEntryConfig>? rawEntries)
+    {
+        if (rawEntries == null || rawEntries.Count == 0)
+        {
+            return new List<AppEntryConfig>();
+        }
+
+        var sanitized = new List<AppEntryConfig>();
+        var seenIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var entry in rawEntries)
+        {
+            if (entry == null)
+            {
+                continue;
+            }
+
+            var id = entry.Id?.Trim();
+            var path = entry.ExecutablePath?.Trim();
+            var uri = entry.Uri?.Trim();
+
+            // 非法条目：缺少 id，或者既没有合法可执行路径也没有合法 URI
+            if (string.IsNullOrWhiteSpace(id) || (string.IsNullOrWhiteSpace(path) && string.IsNullOrWhiteSpace(uri)))
+            {
+                continue;
+            }
+
+            // 去重：保留首次出现的合法条目，忽略后续重复 id
+            if (!seenIds.Add(id))
+            {
+                continue;
+            }
+
+            var name = entry.Name?.Trim();
+            if (string.IsNullOrWhiteSpace(name))
+            {
+                name = !string.IsNullOrWhiteSpace(path)
+                    ? Path.GetFileNameWithoutExtension(path)
+                    : id;
+            }
+
+            sanitized.Add(new AppEntryConfig
+            {
+                Id = id,
+                Name = name,
+                ExecutablePath = string.IsNullOrWhiteSpace(path) ? null : path,
+                Uri = string.IsNullOrWhiteSpace(uri) ? null : uri,
+                Arguments = entry.Arguments?.Trim(),
+                ProcessName = entry.ProcessName?.Trim()
+            });
+        }
+
+        return sanitized;
     }
 
     public async Task<CommandResult> ExecuteAsync(string commandId, string? argsJson, CancellationToken cancellationToken)

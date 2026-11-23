@@ -30,6 +30,9 @@ export type UiNodeType =
 export interface BaseUiNode {
   id?: string;
   type: UiNodeType;
+  visibleWhen?: string;
+  enabledWhen?: string;
+  disabled?: boolean;
 }
 
 export interface SectionNode extends BaseUiNode {
@@ -88,6 +91,8 @@ export interface ButtonNode extends BaseUiNode {
   command?: string;
   args?: any;
   field?: string;
+  enabledWhen?: string;
+  disabled?: boolean;
 }
 
 export interface InputNode extends BaseUiNode {
@@ -98,6 +103,8 @@ export interface InputNode extends BaseUiNode {
   placeholder?: string;
   defaultValue?: any;
   command?: string;
+  enabledWhen?: string;
+  disabled?: boolean;
 }
 
 export interface SwitchNode extends BaseUiNode {
@@ -106,6 +113,8 @@ export interface SwitchNode extends BaseUiNode {
   label?: string;
   value?: boolean | string | any;
   command?: string;
+  enabledWhen?: string;
+  disabled?: boolean;
 }
 
 export interface SelectOption {
@@ -121,6 +130,8 @@ export interface SelectNode extends BaseUiNode {
   options?: SelectOption[];
   optionsBinding?: string;
   command?: string;
+  enabledWhen?: string;
+  disabled?: boolean;
 }
 
 export interface SliderNode extends BaseUiNode {
@@ -133,6 +144,8 @@ export interface SliderNode extends BaseUiNode {
   step?: number;
   unit?: string;
   command?: string;
+  enabledWhen?: string;
+  disabled?: boolean;
 }
 
 export type UiNode =

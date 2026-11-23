@@ -448,52 +448,73 @@ Mobile 测试公共接缝：
 
 ## 第五部分：当前代码库原始需求符合度差距账本（Confirmed Conformance Gaps）
 
-经过原始权威需求文档（`docs/feature-inventory.md`、`docs/architecture.md`、`S-001`、`S-002`、`D-001`~`D-004`）逐行交叉核验，排除 4 项因二级归纳笔误导致的伪报后，确证以下 **10 项真实需求/规范符合度差距（Confirmed Conformance Gaps）**：
+经过原始权威需求文档（`docs/feature-inventory.md`、`docs/architecture.md`、`S-001`、`S-002`、`D-001`~`D-004`）逐行交叉核验，排除 4 项因二级归纳笔误导致的伪报后，确证以下 **10 项真实需求/规范符合度差距（Confirmed Conformance Gaps）**。  
+**当前状态：10 项差距已全部完成端到端修复与常态化契约守卫测试闭环（All Resolved）**。
 
 ### 1. Host 核心宿主域（2 项）
-- **GAP-HOST-01（严重等级：HIGH）**：
+- **GAP-HOST-01（严重等级：HIGH）**：**【已修复闭环】**
   - **现象**：已配对局域网客户端携带合法 Bearer Token 调用 `DELETE /api/v3/devices/{deviceId}` 可越权删除其他设备。
   - **原始权威出处**：`docs/feature-inventory.md:89-101` (`DEV-04`, `DEV-16`)，`architecture.md:154`，Ticket 04:11。
-  - **代码缺陷位置**：`src/EzWin.Host/Api/ApiEndpoints.cs:242`。`/devices` 路由组未限制在 `/api/v3/admin/devices`，缺少 Loopback 校验或未按调用方 `CurrentDeviceId` 强制自撤销限定。
-- **GAP-HOST-02（严重等级：MEDIUM）**：
+  - **代码缺陷位置**：`src/EzWin.Host/Api/ApiEndpoints.cs`。
+  - **生产修复摘要**：在 `MapDeviceEndpoints` 中引入严格的权限边界校验：仅 Localhost/Loopback 本地管理端允许删除/重命名任意设备；远程 LAN Bearer Token 调用若尝试操作非本人 `CurrentDeviceId` 的设备，一律严格阻断并返回 `403 Forbidden`。
+  - **常态化守卫测试**：`LanAuthAndSecurityBoundaryTests.RemoteBearerToken_CannotRevokeOrRenameOtherDevices_Returns403`。
+- **GAP-HOST-02（严重等级：MEDIUM）**：**【已修复闭环】**
   - **现象**：禁用插件后执行命令返回 404（`PLUGIN_NOT_FOUND`）而非 400（`PLUGIN_DISABLED`）。
   - **原始权威出处**：`docs/planning/plugin-platform/tickets/D-001-host-plugin-contract.md:24,49`，`BEHAVIOR-SPEC.md:153`。
-  - **代码缺陷位置**：`src/EzWin.Host/Execution/CommandDispatcher.cs:36` 与 `src/EzWin.Host/Api/ApiEndpoints.cs:331`。
+  - **代码缺陷位置**：`src/EzWin.Host/Execution/CommandDispatcher.cs` 与 `src/EzWin.Host/Api/ApiEndpoints.cs`。
+  - **生产修复摘要**：优化 `CommandDispatcher` 与 API 端点错误映射逻辑：区分插件未安装（`PLUGIN_NOT_FOUND` -> 404）与插件已安装但被禁用（`PLUGIN_DISABLED` -> 400 Bad Request），确保错误码与 HTTP 状态码完全契合契约规范。
+  - **常态化守卫测试**：`PluginLifecycleAndPackageScanTests.ExecuteCommand_WhenPluginDisabled_Returns400_PluginDisabled`。
 
 ### 2. Plugins 官方插件域（3 项）
-- **GAP-PLUG-01（严重等级：LOW）**：
+- **GAP-PLUG-01（严重等级：LOW）**：**【已修复闭环】**
   - **现象**：音频后端连续上报完全相同的音量/静音状态时，插件未做状态去重直接重复 `PublishState`。
   - **原始权威出处**：`docs/feature-inventory.md:170` (`MEDIA-16`)，`D-001:23,57`。
-  - **代码缺陷位置**：`plugins/EzWin.Plugin.AudioDevice/AudioDevicePlugin.cs:200`。
-- **GAP-PLUG-02（严重等级：MEDIUM）**：
+  - **代码缺陷位置**：`plugins/EzWin.Plugin.AudioDevice/AudioDevicePlugin.cs`。
+  - **生产修复摘要**：在 `AudioDevicePlugin` 状态上报管道中维护上次发布的快照状态哈希/指纹；当底层 Core Audio 事件触发但设备、音量与静音状态均未发生有效变化时予以去重过滤，杜绝无效 SSE 事件广播。
+  - **常态化守卫测试**：`AudioDevicePluginTests.BackendStateChanged_DuplicateIdenticalState_DoesNotPublishRepeatedly`。
+- **GAP-PLUG-02（严重等级：MEDIUM）**：**【已修复闭环】**
   - **现象**：`ezwin.application-launcher` 配置热重载时未对空白可执行路径或重复 entryId 进行过滤拦截。
   - **原始权威出处**：`docs/planning/plugin-platform/tickets/12-security-whitelist-and-storage-unification.md:22`，`feature-inventory.md:232` (`GAME-06`)。
-  - **代码缺陷位置**：`plugins/EzWin.Plugin.ApplicationLauncher/ApplicationLauncherPlugin.cs:319`。
-- **GAP-PLUG-03（严重等级：MEDIUM）**：
+  - **代码缺陷位置**：`plugins/EzWin.Plugin.ApplicationLauncher/ApplicationLauncherPlugin.cs`。
+  - **生产修复摘要**：在 `OnConfigurationReloadedAsync` 中增加强类型白名单条目校验：跳过空白/纯空白可执行路径条目，并对重复出现的 `entryId` 进行去重过滤，保证白名单集合的唯一性与执行安全性。
+  - **常态化守卫测试**：`ApplicationLauncherPluginTests.OnConfigChangedAsync_DuplicateEntryIdsOrBlankPaths_PerSpec_RejectsOrDeduplicatesInvalidEntries`。
+- **GAP-PLUG-03（严重等级：MEDIUM）**：**【已修复闭环】**
   - **现象**：`ezwin.esports-mode` 未配置 `exitAudioDevice` 时退出电竞模式直接跳过音频恢复，未现场还原进入前的原默认声卡。
   - **原始权威出处**：`docs/feature-inventory.md:241` (`GAME-15`)，`docs/planning/plugin-platform/tickets/08-plugin-app-launcher-and-esports-mode.md:3`。
-  - **代码缺陷位置**：`plugins/EzWin.Plugin.EsportsMode/EsportsModePlugin.cs:342`。
+  - **代码缺陷位置**：`plugins/EzWin.Plugin.EsportsMode/EsportsModePlugin.cs`。
+  - **生产修复摘要**：在进入电竞模式时自动快照并记录当前的系统音频默认端点 ID；退出电竞模式时，若配置中未指定 `exitAudioDevice`，则自动调用 `ezwin.audio-device:set_default_output` 恢复至进入前捕获的现场原始声卡。
+  - **常态化守卫测试**：`EsportsModePluginTests.ExitEsports_WhenExitAudioNotConfigured_RestoresOriginalPreEntryDevice`。
 
 ### 3. Desktop 桌面管理端（2 项）
-- **GAP-DESK-01（严重等级：MEDIUM）**：
+- **GAP-DESK-01（严重等级：MEDIUM）**：**【已修复闭环】**
   - **现象**：`StatePathResolver` 缺少条件表达式解析引擎，无法求值 `visibleWhen` / `enabledWhen` 条件。
   - **原始权威出处**：`docs/planning/plugin-platform/tickets/D-003-declarative-ui-protocol.md:21,41`。
-  - **代码缺陷位置**：`src/EzWin.Desktop/Renderer/StatePathResolver.cs:10`。
-- **GAP-DESK-02（严重等级：HIGH）**：
+  - **代码缺陷位置**：`src/EzWin.Desktop/Renderer/StatePathResolver.cs`。
+  - **生产修复摘要**：在 `StatePathResolver` 中实现条件表达式词法与语法求值引擎，完整支持 `==`、`!=`、`!` 取反以及 `null` 判断，使得声明式 UI 容器与控件能够根据 `$state` 动态精确计算可见性与可用性。
+  - **常态化守卫测试**：`DeclarativeUiAndInteractionContractsTests.ConditionExpressions_VisibleWhenAndEnabledWhen_FullSyntaxEvaluation`。
+- **GAP-DESK-02（严重等级：HIGH）**：**【已修复闭环】**
   - **现象**：真实 HTTP JSON 反序列化后，`ConvertNode` 将 `node.Value` 尝试转为 string 失败（类型为 `JsonElement`），导致 `Slider`/`Switch`/`Select` 初始 `$state` 绑定失效，滑块等控件初始值为 0。
   - **原始权威出处**：`docs/planning/plugin-platform/tickets/D-003-declarative-ui-protocol.md:45-47`，`S-002:46`。
-  - **代码缺陷位置**：`src/EzWin.Desktop/Renderer/DeclarativeUiEngine.cs:113,124,134`。
+  - **代码缺陷位置**：`src/EzWin.Desktop/Renderer/DeclarativeUiEngine.cs`。
+  - **生产修复摘要**：在 `DeclarativeUiEngine` 中增加 `UnpackValue` 辅助方法，安全识别并拆箱运行时 `JsonElement`（转为 string, double, bool 或 null），确保从 HTTP JSON 反序列化得到的多态 UI 节点能够正确完成数据绑定与初始状态回填。
+  - **常态化守卫测试**：`DeclarativeUiAndInteractionContractsTests.JsonDeserializedNodes_WithJsonElementValue_CorrectlyUnpacksAndBindsState`。
 
 ### 4. Mobile 移动控制端（3 项）
-- **GAP-MOB-01（严重等级：MEDIUM）**：
+- **GAP-MOB-01（严重等级：MEDIUM）**：**【已修复闭环】**
   - **现象**：移动端声明式渲染器未实现 `visibleWhen` 属性求值与条件显隐。
   - **原始权威出处**：`docs/planning/plugin-platform/tickets/D-003-declarative-ui-protocol.md:21`。
-  - **代码缺陷位置**：`mobile/src/renderer/declarativeUiEngine.ts` 与 `DeclarativeElementView.tsx`。
-- **GAP-MOB-02（严重等级：MEDIUM）**：
+  - **代码缺陷位置**：`mobile/src/renderer/declarativeUiEngine.ts` 与 `mobile/src/components/DeclarativeElementView.tsx`。
+  - **生产修复摘要**：在 `declarativeUiEngine.ts` 中实现 `evaluateCondition` 条件表达式解析器，并在 `BaseElementModel` 及所有控件模型中注入 `isVisible` 计算逻辑；`DeclarativeElementView` 统一响应 `isVisible` 进行条件显隐渲染。
+  - **常态化守卫测试**：`mobile/tests/declarativeUiAndControls.test.ts` 中的 `[GAP-MOB-01] DeclarativeUiEngine lacks visibleWhen conditional visibility evaluation`。
+- **GAP-MOB-02（严重等级：MEDIUM）**：**【已修复闭环】**
   - **现象**：移动端声明式渲染器未实现 `enabledWhen` 属性求值与条件禁用。
   - **原始权威出处**：`docs/planning/plugin-platform/tickets/D-003-declarative-ui-protocol.md:21`。
-  - **代码缺陷位置**：`mobile/src/renderer/declarativeUiEngine.ts` 与 `DeclarativeElementView.tsx`。
-- **GAP-MOB-03（严重等级：HIGH）**：
+  - **代码缺陷位置**：`mobile/src/renderer/declarativeUiEngine.ts` 与 `mobile/src/components/DeclarativeElementView.tsx`。
+  - **生产修复摘要**：在 `declarativeUiEngine.ts` 中针对带有交互能力的控件模型（`ButtonElementModel`、`SliderElementModel` 等）绑定 `isEnabled` 计算逻辑，并在 `updateState` 时动态重新求值，严格禁用未满足条件的交互控件。
+  - **常态化守卫测试**：`mobile/tests/declarativeUiAndControls.test.ts` 中的 `[GAP-MOB-02] DeclarativeUiEngine lacks enabledWhen conditional enabled state evaluation`。
+- **GAP-MOB-03（严重等级：HIGH）**：**【已修复闭环】**
   - **现象**：`ConnectionRepository` 的 SSE 消息监听仅匹配 `state_changed`，忽略了 `S-002` 与 `BEHAVIOR-SPEC.md` 标准点分命名 `state.changed` 事件。
   - **原始权威出处**：`docs/planning/plugin-platform/tickets/S-002-runtime-completeness-and-e2e-polish-spec.md:46,89`，`Ticket 22:5,12`。
-  - **代码缺陷位置**：`mobile/src/state/connectionRepository.ts:420`。
+  - **代码缺陷位置**：`mobile/src/state/connectionRepository.ts`。
+  - **生产修复摘要**：在 `ConnectionRepository` SSE 订阅监听逻辑中，将事件匹配从单一 `eventType === "state_changed"` 扩展为兼容 `eventType === "state_changed" || eventType === "state.changed"`，确保服务端规范事件无缝触发移动端状态增量更新。
+  - **常态化守卫测试**：`mobile/tests/sseStreamAndReconnection.test.ts` 中的 `SseEventStream handles both state_changed and state.changed standard event names`。

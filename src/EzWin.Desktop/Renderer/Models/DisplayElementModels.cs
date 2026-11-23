@@ -23,6 +23,7 @@ public class TextElementModel : UiElementModel
 
     public override void RefreshFromState(JsonElement stateRoot, string hostBaseUrl = "")
     {
+        RefreshConditions(stateRoot);
         ResolvedText = StatePathResolver.ResolveTemplate(RawTemplate, stateRoot);
     }
 
@@ -73,6 +74,7 @@ public class ImageElementModel : UiElementModel
 
     public override void RefreshFromState(JsonElement stateRoot, string hostBaseUrl = "")
     {
+        RefreshConditions(stateRoot);
         if (!string.IsNullOrEmpty(hostBaseUrl))
         {
             BaseUrl = hostBaseUrl;
@@ -191,6 +193,7 @@ public class ProgressElementModel : UiElementModel
 
     public override void RefreshFromState(JsonElement stateRoot, string hostBaseUrl = "")
     {
+        RefreshConditions(stateRoot);
         if (RawValue is string s && s.StartsWith("$state"))
         {
             var val = StatePathResolver.ResolveValue(s, stateRoot);

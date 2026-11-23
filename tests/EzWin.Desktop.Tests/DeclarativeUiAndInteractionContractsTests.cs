@@ -214,7 +214,6 @@ public class DeclarativeUiAndInteractionContractsTests
     }
 
     [Fact]
-    [Trait("Conformance", "Gap")]
     public void ConditionExpressions_VisibleWhenAndEnabledWhen_FullSyntaxEvaluation()
     {
         // 严格根据 D-003 规范拷问条件表达式语法：相等、不等、布尔取反、空值判断
@@ -538,5 +537,65 @@ public class DeclarativeUiAndInteractionContractsTests
         dashboard.DismissError();
         Assert.False(dashboard.HasError);
         Assert.Null(dashboard.LastErrorMessage);
+    }
+
+    [Fact]
+    public void JsonDeserializedNodes_WithJsonElementValue_CorrectlyUnpacksAndBindsState()
+    {
+        // GAP-DESK-02: 真实 HTTP JSON 反序列化后，node.Value 的动态运行时类型为 JsonElement
+        // DeclarativeUiEngine.UnpackValue 保证将其解包为 string/double/bool，正确初始化 $state 绑定与初始值
+        const string json = """
+        {
+            "type": "Column",
+            "id": "col-json",
+            "children": [
+                { "type": "Slider", "id": "sld-vol", "label": "音量", "field": "volume", "command": "set_vol", "value": "$state.volume", "min": 0, "max": 100 },
+                { "type": "Switch", "id": "sw-mute", "label": "静音", "field": "mute", "command": "set_mute", "value": "$state.isMuted" },
+                { "type": "Select", "id": "sel-dev", "label": "设备", "field": "dev", "command": "set_dev", "optionsBinding": "$state.devices", "value": "$state.curDev" },
+                { "type": "Input", "id": "inp-txt", "field": "name", "defaultValue": "$state.defaultName" }
+            ]
+        }
+        """;
+
+        var options = new System.Text.Json.JsonSerializerOptions
+        {
+            PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.CamelCase,
+            PropertyNameCaseInsensitive = true
+        };
+
+        var rootNode = System.Text.Json.JsonSerializer.Deserialize<UiNode>(json, options);
+        Assert.NotNull(rootNode);
+
+        var state = System.Text.Json.JsonDocument.Parse("""
+        {
+            "volume": 75,
+            "isMuted": true,
+            "curDev": "headphone",
+            "defaultName": "InitialPC",
+            "devices": [
+                { "id": "speaker", "name": "扬声器" },
+                { "id": "headphone", "name": "耳机" }
+            ]
+        }
+        """).RootElement;
+
+        var rootModel = _engine.BuildElement(rootNode!, "ezwin.test", state, (_, _, _) => Task.FromResult(CommandResult.Ok()));
+        Assert.NotNull(rootModel);
+
+        var slider = rootModel.FindDescendant<SliderElementModel>(m => m.Id == "sld-vol");
+        Assert.NotNull(slider);
+        Assert.Equal(75, slider!.CurrentValue);
+
+        var sw = rootModel.FindDescendant<SwitchElementModel>(m => m.Id == "sw-mute");
+        Assert.NotNull(sw);
+        Assert.True(sw!.IsChecked);
+
+        var select = rootModel.FindDescendant<SelectElementModel>(m => m.Id == "sel-dev");
+        Assert.NotNull(select);
+        Assert.Equal("headphone", select!.SelectedValue);
+
+        var input = rootModel.FindDescendant<InputElementModel>(m => m.Id == "inp-txt");
+        Assert.NotNull(input);
+        Assert.Equal("InitialPC", input!.CurrentText);
     }
 }

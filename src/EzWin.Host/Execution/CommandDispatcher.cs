@@ -31,9 +31,14 @@ public class CommandDispatcher : ICommandDispatcher
         CancellationToken callerCancellationToken = default)
     {
         var plugin = _pluginManager.GetPlugin(pluginId);
-        if (plugin == null || !plugin.IsEnabled)
+        if (plugin == null)
         {
-            return CommandResult.Fail($"Plugin '{pluginId}' was not found or is disabled", "PLUGIN_NOT_FOUND");
+            return CommandResult.Fail($"未找到插件“{pluginId}”。", "PLUGIN_NOT_FOUND");
+        }
+
+        if (!plugin.IsEnabled)
+        {
+            return CommandResult.Fail($"插件“{pluginId}”当前已被禁用。", "PLUGIN_DISABLED");
         }
 
         var command = plugin.Descriptor.Commands.FirstOrDefault(c => string.Equals(c.Id, commandId, StringComparison.OrdinalIgnoreCase));

@@ -42,9 +42,10 @@ public class AudioDeviceDto
 public class AudioDevicePlugin : IPlugin
 {
     private readonly IAudioDeviceBackend _backend;
+    private readonly object _lock = new();
     private IPluginHostContext? _hostContext;
     private bool _isStopped;
-
+    private string? _lastPublishedStateJson;
     public AudioDevicePlugin() : this(CreateDefaultBackend())
     {
     }
@@ -185,8 +186,12 @@ public class AudioDevicePlugin : IPlugin
 
     public Task InitializeAsync(IPluginHostContext hostContext, CancellationToken cancellationToken)
     {
-        _hostContext = hostContext;
-        _isStopped = false;
+        lock (_lock)
+        {
+            _hostContext = hostContext;
+            _isStopped = false;
+            _lastPublishedStateJson = null;
+        }
         _backend.StateChanged += OnBackendStateChanged;
 
         PublishCurrentState();
@@ -384,7 +389,11 @@ public class AudioDevicePlugin : IPlugin
 
     public Task StopAsync(CancellationToken cancellationToken)
     {
-        _isStopped = true;
+        lock (_lock)
+        {
+            _isStopped = true;
+            _lastPublishedStateJson = null;
+        }
         _backend.StateChanged -= OnBackendStateChanged;
         _backend.Dispose();
         return Task.CompletedTask;
@@ -398,66 +407,74 @@ public class AudioDevicePlugin : IPlugin
 
     private void PublishCurrentState()
     {
-        if (_hostContext == null || _isStopped) return;
-
-        var sysState = _backend.GetCurrentState();
-        var outputs = sysState.OutputDevices.Select(d => new AudioDeviceDto
+        lock (_lock)
         {
-            Id = d.Id,
-            Name = d.Name,
-            IsDefault = d.IsDefault
-        }).ToList();
-
-        var inputs = sysState.InputDevices.Select(d => new AudioDeviceDto
-        {
-            Id = d.Id,
-            Name = d.Name,
-            IsDefault = d.IsDefault
-        }).ToList();
-
-        var defaultOutId = sysState.DefaultOutputId;
-        var defaultInId = sysState.DefaultInputId;
-
-        if (outputs.Count == 0)
-        {
-            outputs.Add(new AudioDeviceDto
+            if (_hostContext == null || _isStopped) return;
+            var sysState = _backend.GetCurrentState();
+            var outputs = sysState.OutputDevices.Select(d => new AudioDeviceDto
             {
-                Id = "none",
-                Name = "未检测到可用音频输出设备",
-                IsDefault = true
-            });
-            defaultOutId = "none";
-        }
-        else if (string.IsNullOrEmpty(defaultOutId))
-        {
-            defaultOutId = outputs.FirstOrDefault(d => d.IsDefault)?.Id ?? outputs[0].Id;
-        }
+                Id = d.Id,
+                Name = d.Name,
+                IsDefault = d.IsDefault
+            }).ToList();
 
-        if (inputs.Count == 0)
-        {
-            inputs.Add(new AudioDeviceDto
+            var inputs = sysState.InputDevices.Select(d => new AudioDeviceDto
             {
-                Id = "none",
-                Name = "未检测到可用音频输入设备",
-                IsDefault = true
-            });
-            defaultInId = "none";
-        }
-        else if (string.IsNullOrEmpty(defaultInId))
-        {
-            defaultInId = inputs.FirstOrDefault(d => d.IsDefault)?.Id ?? inputs[0].Id;
-        }
+                Id = d.Id,
+                Name = d.Name,
+                IsDefault = d.IsDefault
+            }).ToList();
 
-        var stateDto = new AudioDevicePluginState
-        {
-            Volume = sysState.Volume,
-            IsMuted = sysState.IsMuted,
-            DefaultOutputId = defaultOutId,
-            DefaultInputId = defaultInId,
-            OutputDevices = outputs,
-            InputDevices = inputs
-        };
+            var defaultOutId = sysState.DefaultOutputId;
+            var defaultInId = sysState.DefaultInputId;
 
-        _hostContext.PublishState(stateDto);
+            if (outputs.Count == 0)
+            {
+                outputs.Add(new AudioDeviceDto
+                {
+                    Id = "none",
+                    Name = "未检测到可用音频输出设备",
+                    IsDefault = true
+                });
+                defaultOutId = "none";
+            }
+            else if (string.IsNullOrEmpty(defaultOutId))
+            {
+                defaultOutId = outputs.FirstOrDefault(d => d.IsDefault)?.Id ?? outputs[0].Id;
+            }
+
+            if (inputs.Count == 0)
+            {
+                inputs.Add(new AudioDeviceDto
+                {
+                    Id = "none",
+                    Name = "未检测到可用音频输入设备",
+                    IsDefault = true
+                });
+                defaultInId = "none";
+            }
+            else if (string.IsNullOrEmpty(defaultInId))
+            {
+                defaultInId = inputs.FirstOrDefault(d => d.IsDefault)?.Id ?? inputs[0].Id;
+            }
+
+            var stateDto = new AudioDevicePluginState
+            {
+                Volume = sysState.Volume,
+                IsMuted = sysState.IsMuted,
+                DefaultOutputId = defaultOutId,
+                DefaultInputId = defaultInId,
+                OutputDevices = outputs,
+                InputDevices = inputs
+            };
+            var stateJson = System.Text.Json.JsonSerializer.Serialize(stateDto);
+            if (string.Equals(_lastPublishedStateJson, stateJson, StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            _lastPublishedStateJson = stateJson;
+            _hostContext.PublishState(stateDto);
+        }
     }
 }

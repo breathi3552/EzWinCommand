@@ -235,7 +235,6 @@ public class EsportsModePluginTests
     }
 
     [Fact]
-    [Trait("Conformance", "Gap")]
     public async Task ExitEsports_WhenExitAudioNotConfigured_RestoresOriginalPreEntryDevice()
     {
         // 验证 Step 2 规范需求：若未配置显式 exitAudioDevice，退出电竞模式应自动恢复进入前记录的原始音频设备

@@ -209,8 +209,22 @@ public static class ApiEndpoints
             return Results.Ok(new DeviceListResponse { Devices = dtos });
         });
 
-        devicesGroup.MapPut("/{deviceId}", (string deviceId, UpdateDeviceRequest req, IDeviceStore deviceStore, IStateHub stateHub) =>
+        static IResult UpdateDeviceHandler(
+            string deviceId,
+            UpdateDeviceRequest req,
+            HttpContext context,
+            IDeviceStore deviceStore,
+            IStateHub stateHub)
         {
+            var isLoopback = context.Items.TryGetValue(EzWinAuthMiddleware.IsLoopbackItemKey, out var lb) && (bool)lb!;
+            var currentDeviceId = context.Items.TryGetValue(EzWinAuthMiddleware.CurrentDeviceIdItemKey, out var cdId) ? (string?)cdId : null;
+
+            // Non-loopback clients are strictly forbidden from modifying other devices
+            if (!isLoopback && !string.Equals(currentDeviceId, deviceId, StringComparison.OrdinalIgnoreCase))
+            {
+                return Results.Json(new { message = "Forbidden. 远端客户端无权修改其他设备信息。" }, statusCode: StatusCodes.Status403Forbidden);
+            }
+
             if (string.IsNullOrWhiteSpace(req?.DeviceName))
             {
                 return Results.BadRequest(new { message = "Device name cannot be empty." });
@@ -235,12 +249,25 @@ public static class ApiEndpoints
                 DeviceName = record.DeviceName,
                 CreatedAt = record.CreatedAt,
                 LastSeenAt = record.LastSeenAt,
-                IsCurrent = false
+                IsCurrent = !isLoopback && currentDeviceId != null && string.Equals(record.DeviceId, currentDeviceId, StringComparison.OrdinalIgnoreCase)
             });
-        });
+        }
 
-        devicesGroup.MapDelete("/{deviceId}", (string deviceId, IDeviceStore deviceStore, IStateHub stateHub) =>
+        static IResult DeleteDeviceHandler(
+            string deviceId,
+            HttpContext context,
+            IDeviceStore deviceStore,
+            IStateHub stateHub)
         {
+            var isLoopback = context.Items.TryGetValue(EzWinAuthMiddleware.IsLoopbackItemKey, out var lb) && (bool)lb!;
+            var currentDeviceId = context.Items.TryGetValue(EzWinAuthMiddleware.CurrentDeviceIdItemKey, out var cdId) ? (string?)cdId : null;
+
+            // Non-loopback clients are strictly forbidden from revoking other devices
+            if (!isLoopback && !string.Equals(currentDeviceId, deviceId, StringComparison.OrdinalIgnoreCase))
+            {
+                return Results.Json(new { message = "Forbidden. 远端客户端无权撤销其他设备授权。" }, statusCode: StatusCodes.Status403Forbidden);
+            }
+
             var removed = deviceStore.RemoveDevice(deviceId);
             if (!removed)
             {
@@ -256,7 +283,32 @@ public static class ApiEndpoints
             });
 
             return Results.Ok(new { success = true });
+        }
+
+        devicesGroup.MapPut("/{deviceId}", UpdateDeviceHandler);
+        devicesGroup.MapDelete("/{deviceId}", DeleteDeviceHandler);
+
+        // Also map /api/v3/admin/devices for desktop admin compatibility
+        var adminDevicesGroup = group.MapGroup("/admin/devices");
+        adminDevicesGroup.MapGet("/", (HttpContext context, IDeviceStore deviceStore) =>
+        {
+            var isLoopback = context.Items.TryGetValue(EzWinAuthMiddleware.IsLoopbackItemKey, out var lb) && (bool)lb!;
+            var currentDeviceId = context.Items.TryGetValue(EzWinAuthMiddleware.CurrentDeviceIdItemKey, out var cdId) ? (string?)cdId : null;
+
+            var records = deviceStore.GetAll();
+            var dtos = records.Select(r => new DeviceDto
+            {
+                DeviceId = r.DeviceId,
+                DeviceName = r.DeviceName,
+                CreatedAt = r.CreatedAt,
+                LastSeenAt = r.LastSeenAt,
+                IsCurrent = !isLoopback && currentDeviceId != null && string.Equals(r.DeviceId, currentDeviceId, StringComparison.OrdinalIgnoreCase)
+            }).ToList();
+
+            return Results.Ok(new DeviceListResponse { Devices = dtos });
         });
+        adminDevicesGroup.MapPut("/{deviceId}", UpdateDeviceHandler);
+        adminDevicesGroup.MapDelete("/{deviceId}", DeleteDeviceHandler);
 
         group.MapGet("/catalog", (PluginManager pluginManager) =>
         {
@@ -329,6 +381,7 @@ public static class ApiEndpoints
             return result.ErrorCode switch
             {
                 "PLUGIN_NOT_FOUND" => Results.NotFound(result),
+                "PLUGIN_DISABLED" => Results.BadRequest(result),
                 "COMMAND_NOT_FOUND" => Results.NotFound(result),
                 "INVALID_ARGUMENTS" => Results.BadRequest(result),
                 "TIMEOUT" => Results.Json(result, statusCode: StatusCodes.Status504GatewayTimeout),
