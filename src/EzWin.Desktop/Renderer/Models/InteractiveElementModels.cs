@@ -151,23 +151,22 @@ public class ButtonElementModel : UiElementModel
     public override DesktopUiControlDescriptor DescribeControl() =>
         new(typeof(Button), nameof(Button), "Action", this);
 
-    public async Task ExecuteAsync()
+    public async Task<CommandResult?> ExecuteAsync()
     {
-        if (IsLoading || !IsEnabled) return;
+        if (IsLoading || !IsEnabled) return null;
 
         if (!string.IsNullOrWhiteSpace(ConfirmText) && !IsConfirming)
         {
             IsConfirming = true;
-            return;
+            return null;
         }
 
-        await ConfirmAndExecuteAsync();
+        return await ConfirmAndExecuteAsync();
     }
 
-    public async Task ConfirmAndExecuteAsync()
+    public async Task<CommandResult?> ConfirmAndExecuteAsync()
     {
-        if (IsLoading || string.IsNullOrWhiteSpace(Command) || Executor == null) return;
-
+        if (IsLoading || string.IsNullOrWhiteSpace(Command) || Executor == null) return null;
         IsLoading = true;
         IsEnabled = false;
         IsConfirming = false;
@@ -190,7 +189,7 @@ public class ButtonElementModel : UiElementModel
                 }
             }
 
-            await Executor(PluginId, Command, payload);
+            return await Executor(PluginId, Command, payload);
         }
         finally
         {
@@ -255,12 +254,33 @@ public class InputElementModel : UiElementModel
 
     public override void RefreshFromState(JsonElement stateRoot, string hostBaseUrl = "")
     {
-        if (!_isDirty && !string.IsNullOrEmpty(DefaultValue))
+        if (!_isDirty)
         {
-            var resolved = StatePathResolver.ResolveString(DefaultValue, stateRoot);
-            _currentText = resolved;
-            OnPropertyChanged(nameof(CurrentText));
-            OnPropertyChanged(nameof(Value));
+            string? resolved = null;
+            if (!string.IsNullOrEmpty(DefaultValue) && DefaultValue.StartsWith("$state"))
+            {
+                resolved = StatePathResolver.ResolveString(DefaultValue, stateRoot);
+            }
+            else if (!string.IsNullOrEmpty(Field))
+            {
+                var val = StatePathResolver.ResolveValue($"$state.{Field}", stateRoot);
+                if (val != null)
+                {
+                    resolved = val.ToString();
+                }
+            }
+
+            if (resolved == null && !string.IsNullOrEmpty(DefaultValue))
+            {
+                resolved = StatePathResolver.ResolveString(DefaultValue, stateRoot);
+            }
+
+            if (resolved != null && resolved != _currentText)
+            {
+                _currentText = resolved;
+                OnPropertyChanged(nameof(CurrentText));
+                OnPropertyChanged(nameof(Value));
+            }
         }
     }
 
@@ -332,8 +352,9 @@ public class SwitchElementModel : UiElementModel
     public override DesktopUiControlDescriptor DescribeControl() =>
         new(typeof(ToggleSwitch), nameof(ToggleSwitch), "Input", this);
 
-    public async Task ToggleAsync(bool newValue)
+    public async Task<CommandResult?> ToggleAsync(bool newValue)
     {
+        var previous = IsChecked;
         IsChecked = newValue;
         if (!string.IsNullOrWhiteSpace(Command) && Executor != null)
         {
@@ -341,8 +362,22 @@ public class SwitchElementModel : UiElementModel
             {
                 [Field ?? "value"] = newValue
             };
-            await Executor(PluginId, Command, payload);
+            try
+            {
+                var result = await Executor(PluginId, Command, payload);
+                if (result == null || !result.Success)
+                {
+                    IsChecked = previous; // Rollback
+                }
+                return result;
+            }
+            catch
+            {
+                IsChecked = previous; // Rollback
+                throw;
+            }
         }
+        return null;
     }
 }
 
@@ -412,8 +447,9 @@ public class SelectElementModel : UiElementModel
     public override DesktopUiControlDescriptor DescribeControl() =>
         new(typeof(ComboBox), nameof(ComboBox), "Input", this);
 
-    public async Task SelectAsync(string value)
+    public async Task<CommandResult?> SelectAsync(string value)
     {
+        var previous = SelectedValue;
         SelectedValue = value;
         if (!string.IsNullOrWhiteSpace(Command) && Executor != null)
         {
@@ -421,8 +457,22 @@ public class SelectElementModel : UiElementModel
             {
                 [Field ?? "value"] = value
             };
-            await Executor(PluginId, Command, payload);
+            try
+            {
+                var result = await Executor(PluginId, Command, payload);
+                if (result == null || !result.Success)
+                {
+                    SelectedValue = previous; // Rollback
+                }
+                return result;
+            }
+            catch
+            {
+                SelectedValue = previous; // Rollback
+                throw;
+            }
         }
+        return null;
     }
 }
 
@@ -432,10 +482,10 @@ public class SliderElementModel : UiElementModel
     private double _authoritativeValue;
     private bool _isDragging;
     private string? _unit;
+    private readonly object _coalesceLock = new();
+    private bool _isCommandInFlight;
+    private double? _pendingTargetValue;
     private DateTimeOffset _lastSentAt = DateTimeOffset.MinValue;
-    private double? _pendingThrottledValue;
-    private CancellationTokenSource? _throttleCts;
-
     public string? Field { get; set; }
     public string? Label { get; set; }
     public string? Command { get; set; }
@@ -444,6 +494,7 @@ public class SliderElementModel : UiElementModel
     public double Max { get; set; } = 100.0;
     public double Step { get; set; } = 1.0;
 
+    public bool IsIntegerStep => Math.Abs(Step - Math.Round(Step)) < 1e-9 && Math.Abs(Min - Math.Round(Min)) < 1e-9;
     public string? Unit
     {
         get => _unit;
@@ -510,63 +561,92 @@ public class SliderElementModel : UiElementModel
     public void OnDragDelta(double newValue)
     {
         CurrentValue = newValue;
-
-        // Throttling: send at most once per 100ms
         var now = DateTimeOffset.UtcNow;
         if (now - _lastSentAt >= TimeSpan.FromMilliseconds(100))
         {
             _lastSentAt = now;
-            _ = SendValueCommandAsync(newValue);
+            _ = SubmitValueAsync(newValue);
         }
         else
         {
-            _pendingThrottledValue = newValue;
-            SchedulePendingSend();
-        }
-    }
-
-    private void SchedulePendingSend()
-    {
-        _throttleCts?.Cancel();
-        _throttleCts = new CancellationTokenSource();
-        var token = _throttleCts.Token;
-
-        _ = Task.Delay(100, token).ContinueWith(async t =>
-        {
-            if (t.IsCompletedSuccessfully && !token.IsCancellationRequested && _pendingThrottledValue.HasValue)
+            lock (_coalesceLock)
             {
-                var val = _pendingThrottledValue.Value;
-                _pendingThrottledValue = null;
-                _lastSentAt = DateTimeOffset.UtcNow;
-                await SendValueCommandAsync(val);
+                _pendingTargetValue = newValue;
             }
-        }, TaskScheduler.Default);
+        }
     }
 
-    public async Task OnDragEndAsync(double? finalValue = null)
+    public async Task<CommandResult?> OnDragEndAsync(double? finalValue = null)
     {
-        _throttleCts?.Cancel();
         IsDragging = false;
-
-        var val = finalValue ?? _pendingThrottledValue ?? CurrentValue;
-        _pendingThrottledValue = null;
+        var val = finalValue ?? CurrentValue;
         _lastSentAt = DateTimeOffset.UtcNow;
+        return await SubmitValueAsync(val);
+    }
 
-        var result = await SendValueCommandAsync(val);
-        if (result != null && !result.Success)
+
+    public async Task<CommandResult?> SubmitValueAsync(double targetValue)
+    {
+        CurrentValue = targetValue;
+
+        lock (_coalesceLock)
         {
-            // Auto rollback to authoritative value on failure (AUDIO-05)
-            CurrentValue = AuthoritativeValue;
+            if (_isCommandInFlight)
+            {
+                _pendingTargetValue = targetValue;
+                return null;
+            }
+            _isCommandInFlight = true;
         }
+
+        CommandResult? lastResult = null;
+        try
+        {
+            double currentToSend = targetValue;
+            while (true)
+            {
+                lastResult = await SendValueCommandAsync(currentToSend);
+                if (lastResult != null && !lastResult.Success)
+                {
+                    CurrentValue = AuthoritativeValue;
+                    break;
+                }
+
+                double nextToSend;
+                lock (_coalesceLock)
+                {
+                    if (_pendingTargetValue.HasValue)
+                    {
+                        nextToSend = _pendingTargetValue.Value;
+                        _pendingTargetValue = null;
+                    }
+                    else
+                    {
+                        break;
+                    }
+                }
+                currentToSend = nextToSend;
+            }
+        }
+        finally
+        {
+            lock (_coalesceLock)
+            {
+                _isCommandInFlight = false;
+            }
+        }
+
+        return lastResult;
     }
 
     private async Task<CommandResult?> SendValueCommandAsync(double value)
     {
         if (string.IsNullOrWhiteSpace(Command) || Executor == null) return null;
 
+        object valToSend = IsIntegerStep ? (object)(int)Math.Round(value) : (object)value;
         var payload = new Dictionary<string, object?>
         {
-            [Field ?? "value"] = value
+            [Field ?? "value"] = valToSend
         };
 
         try

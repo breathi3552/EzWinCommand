@@ -101,7 +101,7 @@ public class DeclarativeUiEngine
                     Command = inp.Command,
                     Executor = executor
                 };
-                if (!string.IsNullOrEmpty(m.DefaultValue))
+                if (!string.IsNullOrEmpty(m.DefaultValue) && !m.DefaultValue.StartsWith("$state"))
                 {
                     m.SetInitialText(m.DefaultValue);
                 }

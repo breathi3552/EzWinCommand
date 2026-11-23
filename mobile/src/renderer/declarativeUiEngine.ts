@@ -22,6 +22,31 @@ export type CommandExecuteHandler = (
 ) => Promise<any>;
 
 export type ModelChangeListener = () => void;
+export type UiElementErrorHandler = (errorMessage: string) => void;
+
+export function resolveErrorMessage(errOrRes: unknown, fallbackMessage: string): string {
+  if (!errOrRes) return fallbackMessage;
+  if (typeof errOrRes === "string") return errOrRes;
+  if (errOrRes instanceof Error) return errOrRes.message || fallbackMessage;
+  if (typeof errOrRes === "object") {
+    const obj = errOrRes as Record<string, unknown>;
+    if (typeof obj.message === "string" && obj.message.trim().length > 0) return obj.message;
+    if (typeof obj.errorMessage === "string" && obj.errorMessage.trim().length > 0) return obj.errorMessage;
+    if (typeof obj.error === "string" && obj.error.trim().length > 0) return obj.error;
+    if (
+      typeof obj.error === "object" &&
+      obj.error !== null &&
+      typeof (obj.error as Record<string, unknown>).message === "string"
+    ) {
+      return (obj.error as Record<string, unknown>).message as string;
+    }
+    if (typeof obj.detail === "string" && obj.detail.trim().length > 0) return obj.detail;
+    if (typeof obj.title === "string" && obj.title.trim().length > 0) {
+      return typeof obj.detail === "string" ? `${obj.title}: ${obj.detail}` : obj.title;
+    }
+  }
+  return fallbackMessage;
+}
 
 const SEMANTIC_ICON_MAP: Record<string, string> = {
   play: "▶",
@@ -261,6 +286,7 @@ export class ButtonElementModel extends UiElementModel {
   public explicitArgs?: any;
   public field?: string;
   public executor?: CommandExecuteHandler;
+  public onError?: UiElementErrorHandler;
 
   private _resolvedIcon?: string;
   private _isLoading: boolean = false;
@@ -362,7 +388,16 @@ export class ButtonElementModel extends UiElementModel {
         }
       }
 
-      return await this.executor(this.pluginId, this.command, payload);
+      const res = await this.executor(this.pluginId, this.command, payload);
+      if (res && res.success === false) {
+        const msg = resolveErrorMessage(res, "操作执行失败");
+        this.onError?.(msg);
+      }
+      return res;
+    } catch (err: unknown) {
+      const msg = resolveErrorMessage(err, "操作执行失败");
+      this.onError?.(msg);
+      throw err;
     } finally {
       this.isLoading = false;
       this.isEnabled = true;
@@ -378,6 +413,7 @@ export class InputElementModel extends UiElementModel {
   public command?: string;
   public rawDefaultValue?: any;
   public executor?: CommandExecuteHandler;
+  public onError?: UiElementErrorHandler;
 
   private _currentText: string = "";
 
@@ -411,7 +447,18 @@ export class InputElementModel extends UiElementModel {
     const payload = {
       [this.field || "value"]: this.currentText,
     };
-    return await this.executor(this.pluginId, this.command, payload);
+    try {
+      const res = await this.executor(this.pluginId, this.command, payload);
+      if (res && res.success === false) {
+        const msg = resolveErrorMessage(res, "输入提交失败");
+        this.onError?.(msg);
+      }
+      return res;
+    } catch (err: unknown) {
+      const msg = resolveErrorMessage(err, "输入提交失败");
+      this.onError?.(msg);
+      throw err;
+    }
   }
 }
 
@@ -421,8 +468,10 @@ export class SwitchElementModel extends UiElementModel {
   public command?: string;
   public rawValueBinding?: string;
   public executor?: CommandExecuteHandler;
+  public onError?: UiElementErrorHandler;
 
   private _isChecked: boolean = false;
+  private _authoritativeChecked: boolean = false;
 
   public get isChecked(): boolean {
     return this._isChecked;
@@ -434,20 +483,44 @@ export class SwitchElementModel extends UiElementModel {
     }
   }
 
+  public get authoritativeChecked(): boolean {
+    return this._authoritativeChecked;
+  }
+  public set authoritativeChecked(val: boolean) {
+    this._authoritativeChecked = val;
+  }
+
   public override updateState(state: Record<string, any>): void {
     if (this.rawValueBinding && this.rawValueBinding.startsWith("$state")) {
       const val = StatePathResolver.resolveValue(this.rawValueBinding, state);
+      this.authoritativeChecked = Boolean(val);
       this.isChecked = Boolean(val);
     }
   }
 
   public async toggle(newValue: boolean): Promise<any> {
+    const previous = this.authoritativeChecked;
     this.isChecked = newValue;
     if (this.command && this.executor) {
-      const payload = {
-        [this.field || "value"]: newValue,
-      };
-      return await this.executor(this.pluginId, this.command, payload);
+      try {
+        const payload = {
+          [this.field || "value"]: newValue,
+        };
+        const res = await this.executor(this.pluginId, this.command, payload);
+        if (res && res.success === false) {
+          this.isChecked = previous;
+          const msg = resolveErrorMessage(res, "开关设置失败");
+          this.onError?.(msg);
+          return res;
+        }
+        this.authoritativeChecked = newValue;
+        return res;
+      } catch (err: unknown) {
+        this.isChecked = previous;
+        const msg = resolveErrorMessage(err, "开关设置失败");
+        this.onError?.(msg);
+        throw err;
+      }
     }
   }
 }
@@ -459,9 +532,11 @@ export class SelectElementModel extends UiElementModel {
   public optionsBinding?: string;
   public rawValueBinding?: string;
   public executor?: CommandExecuteHandler;
+  public onError?: UiElementErrorHandler;
 
   private _options: SelectOption[] = [];
   private _selectedValue?: string;
+  private _authoritativeValue?: string;
 
   public get options(): SelectOption[] {
     return this._options;
@@ -479,6 +554,13 @@ export class SelectElementModel extends UiElementModel {
       this._selectedValue = val;
       this.notify();
     }
+  }
+
+  public get authoritativeValue(): string | undefined {
+    return this._authoritativeValue;
+  }
+  public set authoritativeValue(val: string | undefined) {
+    this._authoritativeValue = val;
   }
 
   public override updateState(state: Record<string, any>): void {
@@ -503,18 +585,35 @@ export class SelectElementModel extends UiElementModel {
     if (this.rawValueBinding && this.rawValueBinding.startsWith("$state")) {
       const val = StatePathResolver.resolveValue(this.rawValueBinding, state);
       if (val !== null && val !== undefined) {
+        this.authoritativeValue = String(val);
         this.selectedValue = String(val);
       }
     }
   }
 
   public async select(val: string): Promise<any> {
+    const previous = this.authoritativeValue;
     this.selectedValue = val;
     if (this.command && this.executor) {
-      const payload = {
-        [this.field || "value"]: val,
-      };
-      return await this.executor(this.pluginId, this.command, payload);
+      try {
+        const payload = {
+          [this.field || "value"]: val,
+        };
+        const res = await this.executor(this.pluginId, this.command, payload);
+        if (res && res.success === false) {
+          this.selectedValue = previous;
+          const msg = resolveErrorMessage(res, "选项设置失败");
+          this.onError?.(msg);
+          return res;
+        }
+        this.authoritativeValue = val;
+        return res;
+      } catch (err: unknown) {
+        this.selectedValue = previous;
+        const msg = resolveErrorMessage(err, "选项设置失败");
+        this.onError?.(msg);
+        throw err;
+      }
     }
   }
 }
@@ -529,6 +628,7 @@ export class SliderElementModel extends UiElementModel {
   public step: number = 1;
   public unit?: string;
   public executor?: CommandExecuteHandler;
+  public onError?: UiElementErrorHandler;
 
   private _currentValue: number = 0;
   private _authoritativeValue: number = 0;
@@ -536,6 +636,9 @@ export class SliderElementModel extends UiElementModel {
   private _lastSentAt: number = 0;
   private _pendingThrottledValue: number | null = null;
   private _throttleTimer: any = null;
+  private _inFlight: boolean = false;
+  private _queuedValue: number | null = null;
+  private _activePromise: Promise<unknown> | null = null;
 
   public get currentValue(): number {
     return this._currentValue;
@@ -585,7 +688,11 @@ export class SliderElementModel extends UiElementModel {
     const now = Date.now();
     if (now - this._lastSentAt >= 100) {
       this._lastSentAt = now;
-      this.sendValueCommand(newValue);
+      if (this._inFlight) {
+        this._queuedValue = newValue;
+      } else {
+        this.sendValueCommand(newValue);
+      }
     } else {
       this._pendingThrottledValue = newValue;
       this.schedulePendingSend();
@@ -626,30 +733,54 @@ export class SliderElementModel extends UiElementModel {
     this._pendingThrottledValue = null;
     this._lastSentAt = Date.now();
 
-    const res = await this.sendValueCommand(val);
-    if (res && res.success === false) {
-      // Auto rollback to authoritative value on failure (AUDIO-05)
-      this.currentValue = this.authoritativeValue;
+    if (this._inFlight) {
+      this._queuedValue = val;
+      await this._activePromise;
+    } else {
+      await this.sendValueCommand(val);
     }
   }
 
-  private async sendValueCommand(val: number): Promise<any> {
-    if (!this.command || !this.executor) return null;
+  private sendValueCommand(val: number): Promise<any> {
+    if (!this.command || !this.executor) return Promise.resolve(null);
+
+    const isInteger = Number.isInteger(this.step) && Number.isInteger(this.min);
+    const formatted = isInteger ? Math.round(val) : val;
 
     const payload = {
-      [this.field || "value"]: val,
+      [this.field || "value"]: formatted,
     };
 
-    try {
-      const res = await this.executor(this.pluginId, this.command, payload);
-      if (res && res.success === false) {
+    this._inFlight = true;
+    const promise = Promise.resolve(this.executor(this.pluginId, this.command, payload))
+      .then((res) => {
+        if (res && res.success === false) {
+          this.currentValue = this.authoritativeValue;
+          const msg = resolveErrorMessage(res, "滑动条设置失败");
+          this.onError?.(msg);
+        } else {
+          this.authoritativeValue = formatted;
+        }
+        return res;
+      })
+      .catch((err: unknown) => {
         this.currentValue = this.authoritativeValue;
-      }
-      return res;
-    } catch {
-      this.currentValue = this.authoritativeValue;
-      return { success: false, errorMessage: "Command failed" };
-    }
+        const msg = resolveErrorMessage(err, "滑动条设置失败");
+        this.onError?.(msg);
+        return { success: false, errorMessage: msg };
+      })
+      .finally(() => {
+        this._inFlight = false;
+        this._activePromise = null;
+        if (this._queuedValue !== null) {
+          const next = this._queuedValue;
+          this._queuedValue = null;
+          this.sendValueCommand(next);
+        }
+      });
+
+    this._activePromise = promise;
+    return promise;
   }
 }
 
@@ -662,9 +793,10 @@ export class DeclarativeUiEngine {
     pluginId: string,
     initialState: Record<string, any>,
     executor: CommandExecuteHandler,
-    baseUrl: string = ""
+    baseUrl: string = "",
+    onError?: UiElementErrorHandler
   ): UiElementModel {
-    const model = this.convertNode(node, pluginId, executor, baseUrl);
+    const model = this.convertNode(node, pluginId, executor, baseUrl, onError);
     model.updateState(initialState);
     return model;
   }
@@ -673,7 +805,8 @@ export class DeclarativeUiEngine {
     node: UiNode,
     pluginId: string,
     executor: CommandExecuteHandler,
-    baseUrl: string
+    baseUrl: string,
+    onError?: UiElementErrorHandler
   ): UiElementModel {
     const type = (node.type || "").toLowerCase();
 
@@ -783,6 +916,7 @@ export class DeclarativeUiEngine {
         m.explicitArgs = btn.args;
         m.field = btn.field;
         m.executor = executor;
+        m.onError = onError;
         return m;
       }
 
@@ -802,6 +936,7 @@ export class DeclarativeUiEngine {
             : "";
         m.command = inp.command;
         m.executor = executor;
+        m.onError = onError;
         return m;
       }
 
@@ -814,6 +949,7 @@ export class DeclarativeUiEngine {
         m.label = sw.label;
         m.command = sw.command;
         m.executor = executor;
+        m.onError = onError;
         if (typeof sw.value === "string" && sw.value.startsWith("$state")) {
           m.rawValueBinding = sw.value;
         } else if (typeof sw.value === "boolean") {
@@ -833,6 +969,7 @@ export class DeclarativeUiEngine {
         m.optionsBinding = sel.optionsBinding;
         m.options = Array.isArray(sel.options) ? [...sel.options] : [];
         m.executor = executor;
+        m.onError = onError;
         if (typeof sel.value === "string" && sel.value.startsWith("$state")) {
           m.rawValueBinding = sel.value;
         } else if (sel.value !== undefined && sel.value !== null) {
@@ -854,6 +991,7 @@ export class DeclarativeUiEngine {
         m.step = sl.step ?? 1;
         m.unit = sl.unit;
         m.executor = executor;
+        m.onError = onError;
         if (typeof sl.value === "string" && sl.value.startsWith("$state")) {
           m.rawValueBinding = sl.value;
         } else if (sl.value !== undefined && sl.value !== null) {

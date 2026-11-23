@@ -3,8 +3,12 @@ namespace EzWin.Plugin.ApplicationLauncher.Internal;
 public class FallbackProcessLauncherBackend : IProcessLauncherBackend
 {
     public bool ValidateUriHandler(string uriScheme, out string? resolvedExecutablePath)
+        => ValidateUriHandler(uriScheme, out resolvedExecutablePath, out _);
+
+    public bool ValidateUriHandler(string uriScheme, out string? resolvedExecutablePath, out string? errorMessage)
     {
         resolvedExecutablePath = null;
+        errorMessage = "URI 协议检测仅支持 Windows 系统。";
         return false;
     }
 

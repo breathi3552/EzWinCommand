@@ -1,3 +1,4 @@
+#nullable enable
 using System.ComponentModel;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
@@ -22,6 +23,22 @@ public abstract class UiElementModel : INotifyPropertyChanged
     {
         RefreshFromState(state, hostBaseUrl);
     }
+    public T? FindDescendant<T>(Func<T, bool>? predicate = null) where T : UiElementModel
+    {
+        if (this is T match && (predicate == null || predicate(match)))
+        {
+            return match;
+        }
+        if (this is UiContainerElementModel container)
+        {
+            foreach (var child in container.Children)
+            {
+                var nested = child.FindDescendant(predicate);
+                if (nested != null) return nested;
+            }
+        }
+        return null;
+    }
 
     public event PropertyChangedEventHandler? PropertyChanged;
     protected void OnPropertyChanged([CallerMemberName] string? propertyName = null)
@@ -31,6 +48,11 @@ public abstract class UiElementModel : INotifyPropertyChanged
 public abstract class UiContainerElementModel : UiElementModel
 {
     public List<UiElementModel> Children { get; } = new();
+    public void AddChild(UiElementModel child)
+    {
+        child.ParentContainer = this;
+        Children.Add(child);
+    }
 
     public override void RefreshFromState(JsonElement stateRoot, string hostBaseUrl = "")
     {
@@ -48,22 +70,6 @@ public abstract class UiContainerElementModel : UiElementModel
         }
     }
 
-    public T? FindDescendant<T>(Func<T, bool>? predicate = null) where T : UiElementModel
-    {
-        foreach (var child in Children)
-        {
-            if (child is T match && (predicate == null || predicate(match)))
-            {
-                return match;
-            }
-            if (child is UiContainerElementModel container)
-            {
-                var nested = container.FindDescendant(predicate);
-                if (nested != null) return nested;
-            }
-        }
-        return null;
-    }
 
     public void CollectFields(Dictionary<string, object?> target)
     {

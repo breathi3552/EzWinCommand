@@ -12,6 +12,7 @@ import type {
   StateChangedEvent,
   StateSnapshotResponse,
 } from "../api/protocol";
+import type { MdnsDiscoveryClient } from "../discovery/mdnsDiscoveryClient";
 import type { PairedSession, SessionStore } from "../storage/sessionStore";
 
 export type ConnectionStatus =
@@ -32,125 +33,30 @@ export interface ConnectionState {
   isBackgrounded: boolean;
 }
 
-export interface ISseConnection {
-  close(): void;
-}
-
-export type SseEventHandler = (event: {
-  event?: string;
-  data: string;
-  id?: string;
-}) => void | Promise<void>;
-
-export type SseErrorHandler = (error: any) => void;
-
-export interface ISseClient {
-  connect(
-    url: string,
-    headers: Record<string, string>,
-    onEvent: SseEventHandler,
-    onError: SseErrorHandler
-  ): ISseConnection;
-}
-
-/**
- * Standard fetch-based SSE client implementation for runtime
- */
-export class FetchSseClient implements ISseClient {
-  constructor(private readonly fetchFn: typeof fetch = globalThis.fetch) {}
-
-  connect(
-    url: string,
-    headers: Record<string, string>,
-    onEvent: SseEventHandler,
-    onError: SseErrorHandler
-  ): ISseConnection {
-    const controller = new AbortController();
-
-    (async () => {
-      try {
-        const response = await this.fetchFn(url, {
-          headers: {
-            Accept: "text/event-stream",
-            ...headers,
-          },
-          signal: controller.signal,
-        });
-
-        if (!response.ok) {
-          onError(new ApiError(response.status, response.statusText));
-          return;
-        }
-
-        if (!response.body) {
-          return;
-        }
-
-        const reader = response.body.getReader();
-        const decoder = new TextDecoder();
-        let buffer = "";
-
-        while (!controller.signal.aborted) {
-          const { done, value } = await reader.read();
-          if (done) break;
-
-          buffer += decoder.decode(value, { stream: true });
-          const lines = buffer.split("\n");
-          buffer = lines.pop() ?? "";
-
-          let currentEvent = "";
-          let currentData = "";
-          let currentId = "";
-
-          for (const line of lines) {
-            const trimmed = line.trim();
-            if (trimmed === "") {
-              if (currentData) {
-                onEvent({
-                  event: currentEvent || undefined,
-                  data: currentData,
-                  id: currentId || undefined,
-                });
-                currentEvent = "";
-                currentData = "";
-                currentId = "";
-              }
-              continue;
-            }
-
-            if (trimmed.startsWith(":")) {
-              // Comment / keepalive
-              continue;
-            }
-
-            if (trimmed.startsWith("event:")) {
-              currentEvent = trimmed.slice(6).trim();
-            } else if (trimmed.startsWith("data:")) {
-              currentData = currentData
-                ? `${currentData}\n${trimmed.slice(5).trim()}`
-                : trimmed.slice(5).trim();
-            } else if (trimmed.startsWith("id:")) {
-              currentId = trimmed.slice(3).trim();
-            }
-          }
-        }
-      } catch (err) {
-        if (!controller.signal.aborted) {
-          onError(err);
-        }
-      }
-    })();
-
-    return {
-      close: () => controller.abort(),
-    };
-  }
-}
+export {
+  type SseEvent,
+  type SseEventHandler,
+  type SseErrorHandler,
+  type ISseConnection,
+  type ISseClient,
+  FetchSseClient,
+  XhrSseClient,
+  createDefaultSseClient,
+} from "../api/sseClient";
+import {
+  type ISseConnection,
+  type ISseClient,
+  createDefaultSseClient,
+} from "../api/sseClient";
 
 export interface ConnectionRepositoryOptions {
   sessionStore: SessionStore;
   fetchFn?: typeof fetch;
   sseClient?: ISseClient;
+  reconnectDelays?: number[];
+  scheduleTimer?: (fn: () => void, delay: number) => unknown;
+  clearTimer?: (handle: unknown) => void;
+  discoveryClient?: MdnsDiscoveryClient;
 }
 
 export type StateListener = (state: ConnectionState) => void;
@@ -166,6 +72,9 @@ export class ConnectionRepository {
   private readonly sessionStore: SessionStore;
   private readonly fetchFn?: typeof fetch;
   private readonly sseClient: ISseClient;
+  private readonly reconnectDelays: number[];
+  private readonly scheduleTimer: (fn: () => void, delay: number) => unknown;
+  private readonly clearTimer: (handle: unknown) => void;
 
   private state: ConnectionState = {
     status: "idle",
@@ -181,11 +90,38 @@ export class ConnectionRepository {
   private activeSseConnection: ISseConnection | null = null;
   private pendingPairing: PendingPairingContext | null = null;
   private isSelfRevoking = false;
+  private reconnectAttempt = 0;
+  private reconnectTimer: unknown = null;
+  private connectionEpoch = 0;
+  private unsubDiscovery: (() => void) | null = null;
 
   constructor(options: ConnectionRepositoryOptions) {
     this.sessionStore = options.sessionStore;
     this.fetchFn = options.fetchFn;
-    this.sseClient = options.sseClient ?? new FetchSseClient(this.fetchFn);
+    this.sseClient = options.sseClient ?? createDefaultSseClient(this.fetchFn);
+    this.reconnectDelays = options.reconnectDelays ?? [1000, 2000, 4000, 8000, 15000];
+    this.scheduleTimer =
+      options.scheduleTimer ?? ((fn, delay) => setTimeout(fn, delay));
+    this.clearTimer =
+      options.clearTimer ??
+      ((handle) => {
+        clearTimeout(handle as number);
+      });
+
+    if (options.discoveryClient) {
+      this.unsubDiscovery = options.discoveryClient.onServersChanged(async (servers) => {
+        const currentSession = this.state.session;
+        if (!currentSession) return;
+        const matched = servers.find((s) => s.serverId === currentSession.serverId);
+        if (matched && matched.hostUrl !== currentSession.hostUrl) {
+          await this.sessionStore.updateSessionHost(matched.serverId, matched.hostUrl);
+          if (this.state.status === "reconnecting" || this.state.status === "connecting") {
+            const updated = { ...currentSession, hostUrl: matched.hostUrl };
+            await this.connectWithSession(updated);
+          }
+        }
+      });
+    }
   }
 
   public getState(): ConnectionState {
@@ -231,6 +167,9 @@ export class ConnectionRepository {
   }
 
   public async connectWithSession(session: PairedSession): Promise<void> {
+    this.connectionEpoch++;
+    this.clearReconnectTimer();
+    this.reconnectAttempt = 0;
     this.closeSse();
     this.updateState({
       status: "connecting",
@@ -241,7 +180,7 @@ export class ConnectionRepository {
     if (!validateLanAddress(session.hostUrl)) {
       this.updateState({
         status: "idle",
-        errorMessage: `Target address '${session.hostUrl}' is not a valid LAN address.`,
+        errorMessage: `目标地址 '${session.hostUrl}' 不是有效的局域网地址。`,
       });
       return;
     }
@@ -258,8 +197,9 @@ export class ConnectionRepository {
       if (identity.serverId !== session.serverId) {
         this.updateState({
           status: "reconnecting",
-          errorMessage: `Server identity mismatch. Expected ${session.serverId}, got ${identity.serverId}`,
+          errorMessage: `服务器标识不匹配：期望 ${session.serverId}，收到 ${identity.serverId}`,
         });
+        this.scheduleReconnect();
         return;
       }
 
@@ -287,14 +227,16 @@ export class ConnectionRepository {
       if (!this.state.isBackgrounded) {
         this.startSse(session, snapshot.revision || 0);
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
         await this.handleAuthFailure(err);
       } else {
         this.updateState({
           status: "reconnecting",
-          errorMessage: err.message || "Failed to connect to server.",
+          errorMessage:
+            err instanceof Error ? err.message : "连接服务器失败，正在重试...",
         });
+        this.scheduleReconnect();
       }
     }
   }
@@ -348,36 +290,62 @@ export class ConnectionRepository {
       fetchFn: this.fetchFn,
     });
 
-    const completeRes = await client.completePairing({
-      pairingId: pending.pairingId,
-      serverId: pending.serverId,
-      code: trimmedCode,
-    });
+    try {
+      const completeRes = await client.completePairing({
+        pairingId: pending.pairingId,
+        serverId: pending.serverId,
+        code: trimmedCode,
+      });
 
-    const session: PairedSession = {
-      serverId: completeRes.serverId,
-      serverDisplayName: pending.serverDisplayName,
-      hostUrl: pending.hostUrl,
-      deviceId: completeRes.deviceId,
-      deviceKey: completeRes.deviceKey,
-      pairedAt: new Date().toISOString(),
-      lastConnectedAt: new Date().toISOString(),
-    };
+      const session: PairedSession = {
+        serverId: completeRes.serverId,
+        serverDisplayName: pending.serverDisplayName,
+        hostUrl: pending.hostUrl,
+        deviceId: completeRes.deviceId,
+        deviceKey: completeRes.deviceKey,
+        pairedAt: new Date().toISOString(),
+        lastConnectedAt: new Date().toISOString(),
+      };
 
-    // Save with read-back verification (PAIR-12)
-    await this.sessionStore.saveSession(session);
-    this.pendingPairing = null;
+      // Save with read-back verification (PAIR-12)
+      await this.sessionStore.saveSession(session);
+      this.pendingPairing = null;
 
-    await this.connectWithSession(session);
+      await this.connectWithSession(session);
+    } catch (err: unknown) {
+      if (this.pendingPairing) {
+        this.updateState({
+          status: "pairing",
+          errorMessage: err instanceof Error ? err.message : "配对验证失败",
+        });
+      }
+      throw err;
+    }
   }
 
   public cancelPairing(): void {
+    this.connectionEpoch++;
+    const pending = this.pendingPairing;
     this.pendingPairing = null;
+    this.clearReconnectTimer();
+
+    if (pending) {
+      const client = new EzWinApiClient({
+        baseUrl: pending.hostUrl,
+        fetchFn: this.fetchFn,
+      });
+      client.cancelPairing(pending.pairingId).catch(() => {});
+    }
+
     this.updateState({ status: "idle", errorMessage: null });
   }
 
   public disconnect(): void {
+    this.connectionEpoch++;
+    this.clearReconnectTimer();
+    this.reconnectAttempt = 0;
     this.closeSse();
+    this.sessionStore.setActiveServerId(null).catch(() => {});
     this.updateState({
       status: "idle",
       session: null,
@@ -386,6 +354,33 @@ export class ConnectionRepository {
       revision: 0,
       errorMessage: null,
     });
+  }
+
+  public acknowledgeTerminated(): void {
+    const currentSession = this.state.session;
+    this.disconnect();
+    if (currentSession) {
+      this.sessionStore.removeSession(currentSession.serverId).catch(() => {});
+    }
+  }
+
+  public destroy(): void {
+    this.clearReconnectTimer();
+    this.closeSse();
+    if (this.unsubDiscovery) {
+      this.unsubDiscovery();
+      this.unsubDiscovery = null;
+    }
+  }
+
+
+  public clearReconnectTimer(): void {
+    if (this.reconnectTimer) {
+      try {
+        this.clearTimer(this.reconnectTimer);
+      } catch {}
+      this.reconnectTimer = null;
+    }
   }
 
   private startSse(session: PairedSession, sinceRevision: number): void {
@@ -441,13 +436,22 @@ export class ConnectionRepository {
       } catch {
         // ignore invalid JSON
       }
-    } else if (eventType === "catalog_changed") {
+    } else if (eventType === "catalog_changed" || eventType === "plugin.catalog_changed") {
       await this.refreshCatalog();
+    } else if (eventType === "device.revoked" || eventType === "device_revoked") {
+      try {
+        const payload = typeof event.data === "string" ? JSON.parse(event.data) : event.data;
+        if (payload?.deviceId && this.state.session?.deviceId === payload.deviceId) {
+          await this.handleAuthFailure(new ApiError(401, "此设备的访问授权已被电脑端移除"));
+        }
+      } catch {
+        // ignore JSON parse error
+      }
     }
   }
 
-  private async handleSseError(error: any): Promise<void> {
-    if (this.isSelfRevoking || this.state.status === "idle") {
+  private async handleSseError(error: unknown): Promise<void> {
+    if (this.isSelfRevoking || this.state.status === "idle" || this.state.status === "terminated") {
       return;
     }
 
@@ -456,14 +460,136 @@ export class ConnectionRepository {
       return;
     }
 
-    // Reconnecting state with backoff
+    // Reconnecting state with exponential backoff (MEDIA-12, MEDIA-15)
     this.updateState({
       status: "reconnecting",
-      errorMessage: error?.message || "Event stream disconnected",
+      errorMessage:
+        error instanceof Error ? error.message : "事件流连接已断开，正在重试...",
     });
+
+    this.scheduleReconnect();
   }
 
-  private async handleAuthFailure(err: any): Promise<void> {
+  public scheduleReconnect(): void {
+    this.clearReconnectTimer();
+
+    if (
+      this.state.status === "idle" ||
+      this.state.status === "terminated" ||
+      this.state.isBackgrounded ||
+      !this.state.session
+    ) {
+      return;
+    }
+
+    const delayIndex = Math.min(this.reconnectAttempt, this.reconnectDelays.length - 1);
+    const delay = this.reconnectDelays[delayIndex];
+    this.reconnectAttempt++;
+
+    this.reconnectTimer = this.scheduleTimer(async () => {
+      this.reconnectTimer = null;
+      await this.attemptReconnect();
+    }, delay);
+  }
+
+  private shouldAbortReconnect(epoch: number, serverId?: string): boolean {
+    const currentState = this.getState();
+    if (this.connectionEpoch !== epoch) return true;
+    if (currentState.status === "idle" || currentState.status === "terminated") return true;
+    if (currentState.isBackgrounded) return true;
+    if (serverId && currentState.session?.serverId !== serverId) return true;
+    return false;
+  }
+
+  public async attemptReconnect(): Promise<void> {
+    const currentSession = this.getState().session;
+    if (!currentSession || this.shouldAbortReconnect(this.connectionEpoch)) {
+      return;
+    }
+
+    const epoch = this.connectionEpoch;
+
+    // NET-14 Scenario B: Always fetch latest session from sessionStore before reconnecting
+    const freshSession = await this.sessionStore.getSession(currentSession.serverId);
+    if (this.shouldAbortReconnect(epoch, currentSession.serverId)) {
+      return;
+    }
+
+    const session = freshSession ?? currentSession;
+    if (freshSession && freshSession.hostUrl !== currentSession.hostUrl) {
+      this.updateState({ session: freshSession });
+    }
+
+    try {
+      const probeClient = new EzWinApiClient({
+        baseUrl: session.hostUrl,
+        fetchFn: this.fetchFn,
+      });
+
+      const identity = await probeClient.getIdentity();
+
+      if (this.shouldAbortReconnect(epoch, session.serverId)) {
+        return;
+      }
+
+      if (identity.serverId !== session.serverId) {
+        this.updateState({
+          status: "reconnecting",
+          errorMessage: `服务器标识不匹配：期望 ${session.serverId}，收到 ${identity.serverId}`,
+        });
+        this.scheduleReconnect();
+        return;
+      }
+
+      if (identity.displayName && identity.displayName !== session.serverDisplayName) {
+        session.serverDisplayName = identity.displayName;
+        await this.sessionStore.saveSession(session);
+      }
+
+      const client = this.getApiClient(session);
+      if (!client) return;
+
+      const [catalog, snapshot] = await Promise.all([
+        client.getCatalog(),
+        client.getState(),
+      ]);
+
+      if (this.shouldAbortReconnect(epoch, session.serverId)) {
+        return;
+      }
+
+      this.reconnectAttempt = 0;
+      this.updateState({
+        status: "connected",
+        session,
+        catalog,
+        states: snapshot.states || {},
+        revision: snapshot.revision || 0,
+        errorMessage: null,
+      });
+
+      if (!this.getState().isBackgrounded) {
+        this.startSse(session, snapshot.revision || 0);
+      }
+    } catch (err: unknown) {
+      if (this.shouldAbortReconnect(epoch, session.serverId)) {
+        return;
+      }
+
+      if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+        await this.handleAuthFailure(err);
+      } else {
+        this.updateState({
+          status: "reconnecting",
+          errorMessage:
+            err instanceof Error ? err.message : "无法连接至服务器，正在重试...",
+        });
+        this.scheduleReconnect();
+      }
+    }
+  }
+
+  private async handleAuthFailure(err: unknown): Promise<void> {
     const currentSession = this.state.session;
     if (!currentSession) {
       this.updateState({ status: "idle", errorMessage: "Authentication failed" });
@@ -480,15 +606,16 @@ export class ConnectionRepository {
 
       if (identity.serverId === currentSession.serverId) {
         // Same server confirmed online, meaning our credentials were truly revoked! (DEV-12)
+        this.clearReconnectTimer();
         this.closeSse();
         await this.sessionStore.removeSession(currentSession.serverId);
         this.updateState({
           status: "terminated",
-          session: null,
+          session: currentSession,
           catalog: null,
           states: {},
           revision: 0,
-          errorMessage: "Device credentials revoked by the host.",
+          errorMessage: "此设备的访问授权已被电脑端移除或已失效",
         });
         return;
       }
@@ -499,8 +626,9 @@ export class ConnectionRepository {
     // Retain session and stay in reconnecting
     this.updateState({
       status: "reconnecting",
-      errorMessage: "Authentication error. Retrying...",
+      errorMessage: "凭据校验异常，正在重试连接...",
     });
+    this.scheduleReconnect();
   }
 
   public async refreshCatalog(): Promise<void> {
@@ -522,7 +650,8 @@ export class ConnectionRepository {
     this.updateState({ isBackgrounded: backgrounded });
 
     if (backgrounded) {
-      // Disconnect SSE while backgrounded (APP-15)
+      // Disconnect SSE and cancel pending reconnect timer while backgrounded (APP-15)
+      this.clearReconnectTimer();
       this.closeSse();
     } else {
       // Returning to foreground: restore state and reconnect SSE
@@ -532,6 +661,42 @@ export class ConnectionRepository {
     }
   }
 
+  /**
+   * Dispatches refresh commands to active plugins and pulls full state snapshot (MEDIA-14).
+   */
+  public async refreshAll(): Promise<void> {
+    const client = this.getApiClient();
+    if (!client) {
+      throw new Error("当前未连接到服务器");
+    }
+
+    if (this.state.catalog?.plugins) {
+      for (const plugin of this.state.catalog.plugins) {
+        const cmdNames = (plugin.commands || []).map((c) => c.id);
+        if (cmdNames.includes("refresh")) {
+          try {
+            await client.executeCommand(plugin.id, "refresh");
+          } catch {}
+        } else if (cmdNames.includes("refresh_devices")) {
+          try {
+            await client.executeCommand(plugin.id, "refresh_devices");
+          } catch {}
+        }
+      }
+    }
+
+    const [catalog, snapshot] = await Promise.all([
+      client.getCatalog(),
+      client.getState(),
+    ]);
+
+    this.updateState({
+      catalog,
+      states: snapshot.states || {},
+      revision: Math.max(this.state.revision, snapshot.revision || 0),
+      errorMessage: null,
+    });
+  }
   public async getDevices(): Promise<DeviceDto[]> {
     const client = this.getApiClient();
     if (!client) return [];

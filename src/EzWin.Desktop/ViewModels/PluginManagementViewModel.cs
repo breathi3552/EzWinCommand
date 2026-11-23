@@ -5,6 +5,7 @@ using System.IO;
 using System.Runtime.CompilerServices;
 using System.Text.Encodings.Web;
 using System.Text.Json;
+using EzWin.Desktop.Renderer;
 using EzWin.Desktop.Clients;
 using EzWin.Desktop.Hosting;
 using EzWin.Protocol;
@@ -72,6 +73,34 @@ public class PluginManagementViewModel : INotifyPropertyChanged
         set { _currentConfigJson = value; OnPropertyChanged(); }
     }
 
+    public ObservableCollection<ConfigFieldViewModel> ConfigFields { get; } = new();
+
+    public void RebuildConfigForm()
+    {
+        ConfigFields.Clear();
+        var fields = ConfigSchemaFormBuilder.BuildForm(SelectedPlugin?.ConfigSchema);
+        foreach (var f in fields)
+        {
+            f.PropertyChanged += (_, _) =>
+            {
+                _currentConfigJson = ConfigSchemaFormBuilder.FormToJson(ConfigFields);
+                OnPropertyChanged(nameof(CurrentConfigJson));
+            };
+            ConfigFields.Add(f);
+        }
+        ConfigSchemaFormBuilder.PopulateFormFromJson(ConfigFields, CurrentConfigJson);
+    }
+
+    public void SyncJsonToForm()
+    {
+        ConfigSchemaFormBuilder.PopulateFormFromJson(ConfigFields, CurrentConfigJson);
+    }
+
+    public void SyncFormToJson()
+    {
+        CurrentConfigJson = ConfigSchemaFormBuilder.FormToJson(ConfigFields);
+    }
+
     public string? StatusMessage
     {
         get => _statusMessage;
@@ -128,10 +157,12 @@ public class PluginManagementViewModel : INotifyPropertyChanged
             if (enable)
             {
                 await _client.EnablePluginAsync(pluginId);
+                StatusMessage = $"插件【{pluginId}】已启用。";
             }
             else
             {
                 await _client.DisablePluginAsync(pluginId);
+                StatusMessage = $"插件【{pluginId}】已禁用。";
             }
             await InitializeAsync();
         }
@@ -143,25 +174,31 @@ public class PluginManagementViewModel : INotifyPropertyChanged
 
     public async Task UninstallPluginAsync(string pluginId)
     {
+        var target = Plugins.FirstOrDefault(p => string.Equals(p.Id, pluginId, StringComparison.OrdinalIgnoreCase));
+        if (target != null && target.IsBundled)
+        {
+            StatusMessage = $"系统内置插件【{pluginId}】不允许卸载。";
+            return;
+        }
         IsLoading = true;
         try
         {
             var res = await _client.UninstallPluginAsync(pluginId);
             StatusMessage = res.RestartRequired
-                ? $"Plugin '{pluginId}' marked for deletion. It will be removed when EzWinCommand restarts."
-                : $"Plugin '{pluginId}' uninstalled.";
+                ? $"插件【{pluginId}】已标记删除，重启服务后将彻底清理。"
+                : $"插件【{pluginId}】已成功卸载。";
 
             if (res.RestartRequired && _waitForHostRestartAsync != null)
             {
-                StatusMessage = $"Plugin '{pluginId}' marked for deletion. Waiting for host to restart...";
+                StatusMessage = $"插件【{pluginId}】已标记删除，正在等待后台服务重启...";
                 try
                 {
                     await _waitForHostRestartAsync(CancellationToken.None);
-                    StatusMessage = $"Plugin '{pluginId}' uninstalled and host restarted.";
+                    StatusMessage = $"插件【{pluginId}】已卸载，后台服务重启完成。";
                 }
                 catch (Exception ex)
                 {
-                    StatusMessage = $"Host restart wait failed: {ex.Message}";
+                    StatusMessage = $"等待后台服务重启失败：{ex.Message}";
                 }
             }
 
@@ -181,21 +218,21 @@ public class PluginManagementViewModel : INotifyPropertyChanged
             var res = await _client.ImportPluginAsync(stream, fileName);
             StatusMessage = res.Success
                 ? (res.RestartRequired
-                    ? $"Plugin '{res.PluginId}' staged for update. Restarts required."
-                    : $"Plugin '{res.PluginId}' imported and ready.")
-                : $"Import failed: {res.Message}";
+                    ? $"插件【{res.PluginId}】已暂存更新，将在服务重启后生效。"
+                    : $"插件【{res.PluginId}】导入成功并已就绪。")
+                : $"导入插件失败：{res.Message}";
 
             if (res.Success && res.RestartRequired && _waitForHostRestartAsync != null)
             {
-                StatusMessage = $"Plugin '{res.PluginId}' staged for update. Waiting for host to restart...";
+                StatusMessage = $"插件【{res.PluginId}】已暂存更新，正在等待后台服务重启...";
                 try
                 {
                     await _waitForHostRestartAsync(CancellationToken.None);
-                    StatusMessage = $"Plugin '{res.PluginId}' updated and host restarted.";
+                    StatusMessage = $"插件【{res.PluginId}】更新完成，后台服务重启就绪。";
                 }
                 catch (Exception ex)
                 {
-                    StatusMessage = $"Host restart wait failed: {ex.Message}";
+                    StatusMessage = $"等待后台服务重启失败：{ex.Message}";
                 }
             }
 
@@ -213,10 +250,11 @@ public class PluginManagementViewModel : INotifyPropertyChanged
         try
         {
             CurrentConfigJson = await _client.GetPluginConfigJsonAsync(pluginId);
+            RebuildConfigForm();
         }
         catch (Exception ex)
         {
-            StatusMessage = $"Failed to load config: {ex.Message}";
+            StatusMessage = $"加载插件配置失败：{ex.Message}";
         }
     }
 
@@ -228,75 +266,9 @@ public class PluginManagementViewModel : INotifyPropertyChanged
 
     public void ApplyDefaultConfigTemplate()
     {
-        var pluginId = SelectedPlugin?.Id;
-        CurrentConfigJson = pluginId switch
-        {
-            "ezwin.application-launcher" => JsonSerializer.Serialize(new
-            {
-                entries = new object[]
-                {
-                    new
-                    {
-                        id = "notepad",
-                        name = "Windows 记事本",
-                        executablePath = Path.Combine(Environment.SystemDirectory, "notepad.exe"),
-                        processName = "notepad"
-                    },
-                    new
-                    {
-                        id = "calc",
-                        name = "Windows 计算器",
-                        executablePath = Path.Combine(Environment.SystemDirectory, "calc.exe"),
-                        processName = "CalculatorApp"
-                    },
-                    new
-                    {
-                        id = "steam",
-                        name = "Steam 客户端",
-                        executablePath = @"C:\Program Files (x86)\Steam\steam.exe",
-                        uri = "steam://open/main",
-                        processName = "steam"
-                    }
-                }
-            }, IndentedJsonOptions),
-
-            "ezwin.esports-mode" => JsonSerializer.Serialize(new
-            {
-                targetVolume = 50,
-                enableOledProtection = true,
-                steamEntryId = "steam",
-                audioOutputEndpointId = "",
-                yyRoomId = "123456",
-                gameAppId = "730",
-                gameLaunchArgs = "-perfectworld",
-                gameProcessName = "cs2",
-                yyProcessName = "YY",
-                enterAudioDevice = "",
-                exitAudioDevice = ""
-            }, IndentedJsonOptions),
-
-            "ezwin.oled-screen-saver" => JsonSerializer.Serialize(new
-            {
-                idleTimeoutMinutes = 10,
-                intervalMinutes = 60,
-                durationSeconds = 60
-            }, IndentedJsonOptions),
-
-            "ezwin.audio-device" => JsonSerializer.Serialize(new
-            {
-                preferredOutputDevice = "",
-                preferredInputDevice = ""
-            }, IndentedJsonOptions),
-
-            "ezwin.media-playback" => JsonSerializer.Serialize(new
-            {
-                enableCoverCache = true
-            }, IndentedJsonOptions),
-
-            _ => "{\n}"
-        };
-
-        StatusMessage = "Default configuration template applied. Click Save to persist.";
+        CurrentConfigJson = ConfigSchemaFormBuilder.BuildDefaultJson(SelectedPlugin?.ConfigSchema);
+        RebuildConfigForm();
+        StatusMessage = "已基于插件配置规范生成默认配置，点击【保存配置】生效。";
     }
 
     public async Task<bool> SavePluginConfigAsync(string pluginId, string configJson)
@@ -307,7 +279,7 @@ public class PluginManagementViewModel : INotifyPropertyChanged
         }
         catch (JsonException ex)
         {
-            StatusMessage = $"Invalid JSON format: {ex.Message}";
+            StatusMessage = $"JSON 格式校验失败：{ex.Message}";
             return false;
         }
 
@@ -315,16 +287,17 @@ public class PluginManagementViewModel : INotifyPropertyChanged
         try
         {
             var success = await _client.UpdatePluginConfigAsync(pluginId, configJson);
-            StatusMessage = success ? "Configuration saved." : "Failed to save configuration.";
+            StatusMessage = success ? "配置已成功保存并生效。" : "保存配置失败。";
             if (success)
             {
                 CurrentConfigJson = configJson;
+                SyncJsonToForm();
             }
             return success;
         }
         catch (Exception ex)
         {
-            StatusMessage = $"Failed to save configuration: {ex.Message}";
+            StatusMessage = $"保存配置异常：{ex.Message}";
             return false;
         }
         finally
@@ -335,35 +308,45 @@ public class PluginManagementViewModel : INotifyPropertyChanged
 
     public void OpenPluginsDirectory()
     {
-        var targetDir = FindPluginsDirectory();
+        string? targetDir = null;
+        try
+        {
+            var settings = _client.GetSystemSettingsAsync().GetAwaiter().GetResult();
+            if (!string.IsNullOrWhiteSpace(settings?.PluginsDirectory))
+            {
+                targetDir = settings.PluginsDirectory;
+            }
+        }
+        catch
+        {
+            // Fallback to local discovery
+        }
+
+        if (string.IsNullOrWhiteSpace(targetDir))
+        {
+            targetDir = ResolveDefaultPluginsDirectory();
+        }
+
+        if (!Directory.Exists(targetDir))
+        {
+            try
+            {
+                Directory.CreateDirectory(targetDir);
+            }
+            catch { }
+        }
+
         _fsLauncher.OpenDirectory(targetDir);
     }
 
-    private static string FindPluginsDirectory()
+    public static string ResolvePluginsDirectory(string? overrideBaseDir = null)
     {
-        var baseDir = AppContext.BaseDirectory;
-        var candidates = new[]
-        {
-            Path.Combine(baseDir, "plugins"),
-            Path.Combine(baseDir, "..", "plugins"),
-            Path.Combine(baseDir, "artifacts", "dev-plugins")
-        };
+        return HostEndpointResolver.ResolvePluginsDirectory(null, overrideBaseDir);
+    }
 
-        foreach (var c in candidates)
-        {
-            var full = Path.GetFullPath(c);
-            if (Directory.Exists(full)) return full;
-        }
-
-        var current = new DirectoryInfo(baseDir);
-        while (current != null)
-        {
-            var dev = Path.Combine(current.FullName, "artifacts", "dev-plugins");
-            if (Directory.Exists(dev)) return dev;
-            current = current.Parent;
-        }
-
-        return Path.Combine(baseDir, "plugins");
+    private static string ResolveDefaultPluginsDirectory()
+    {
+        return ResolvePluginsDirectory();
     }
 
     public event PropertyChangedEventHandler? PropertyChanged;

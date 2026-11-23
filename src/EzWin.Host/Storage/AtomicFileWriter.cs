@@ -19,7 +19,7 @@ public static class AtomicFileWriter
         }
 
         var tempFile = filePath + "." + Guid.NewGuid().ToString("N") + ".tmp";
-        encoding ??= Encoding.UTF8;
+        encoding ??= new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
 
         try
         {

@@ -21,8 +21,10 @@ public class MainWindowViewModel : INotifyPropertyChanged, IDisposable
     private DesktopNavigationPage _currentPage = DesktopNavigationPage.Dashboard;
     private bool _isConnecting;
     private bool _isConnected;
-    private string _connectionStatusText = "Disconnected";
+    private string _connectionStatusText = "未连接";
+    private bool _isPairingBannerVisible;
 
+    public event Action? RequestClose;
     private CancellationTokenSource? _sseCts;
     private Task? _sseTask;
 
@@ -53,10 +55,35 @@ public class MainWindowViewModel : INotifyPropertyChanged, IDisposable
         private set { _connectionStatusText = value; OnPropertyChanged(); }
     }
 
+    public bool IsPairingBannerVisible
+    {
+        get => _isPairingBannerVisible;
+        private set { _isPairingBannerVisible = value; OnPropertyChanged(); }
+    }
+
+    public string PairingBannerText =>
+        $"收到来自设备【{Pairing.CurrentPairingDeviceName ?? "移动设备"}】的配对请求！配对码：【{Pairing.CurrentPairingCode}】（剩余 {Pairing.RemainingSeconds} 秒）";
+
+    public void DismissPairingBanner()
+    {
+        IsPairingBannerVisible = false;
+    }
     public DesktopNavigationPage CurrentPage
     {
         get => _currentPage;
-        set { _currentPage = value; OnPropertyChanged(); }
+        set
+        {
+            _currentPage = value;
+            OnPropertyChanged();
+            if (value == DesktopNavigationPage.Pairing)
+            {
+                IsPairingBannerVisible = false;
+            }
+            else if (Pairing.HasActivePairing)
+            {
+                IsPairingBannerVisible = true;
+            }
+        }
     }
 
     public MainWindowViewModel(IEzWinHostClient client, HostProcessSupervisor? supervisor = null)
@@ -67,25 +94,43 @@ public class MainWindowViewModel : INotifyPropertyChanged, IDisposable
         Plugins = new PluginManagementViewModel(client, supervisor: supervisor);
         Pairing = new DevicePairingViewModel(client);
         Settings = new SystemSettingsViewModel(client);
+        Pairing.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName is nameof(Pairing.HasActivePairing) or nameof(Pairing.CurrentPairingCode) or nameof(Pairing.RemainingSeconds))
+            {
+                OnPropertyChanged(nameof(PairingBannerText));
+                if (Pairing.HasActivePairing && CurrentPage != DesktopNavigationPage.Pairing)
+                {
+                    IsPairingBannerVisible = true;
+                }
+                else if (!Pairing.HasActivePairing)
+                {
+                    IsPairingBannerVisible = false;
+                }
+            }
+        };
+
+        Settings.OnHostRestartedAsync = () => ReconnectWithUpdatedEndpointAsync();
     }
 
     public async Task InitializeAsync()
     {
         StopSseStream();
         IsConnecting = true;
-        ConnectionStatusText = "Connecting to Host...";
+        ConnectionStatusText = "正在连接后台服务...";
 
         try
         {
             if (_supervisor != null)
             {
-                await _supervisor.EnsureHostRunningAsync();
+                await _supervisor.EnsureHostRunningAsync(_client.BaseAddress);
             }
 
             await Dashboard.InitializeAsync();
             IsConnected = true;
             IsConnecting = false;
-            ConnectionStatusText = "Connected (127.0.0.1:8080)";
+            var hostDisplay = _client.BaseAddress.Replace("http://", "").Replace("https://", "").TrimEnd('/');
+            ConnectionStatusText = $"已连接 ({hostDisplay})";
 
             StartSseStream();
         }
@@ -93,7 +138,7 @@ public class MainWindowViewModel : INotifyPropertyChanged, IDisposable
         {
             IsConnected = false;
             IsConnecting = false;
-            ConnectionStatusText = $"Offline: {ex.Message}";
+            ConnectionStatusText = $"离线：{ex.Message}";
         }
     }
 
@@ -198,7 +243,9 @@ public class MainWindowViewModel : INotifyPropertyChanged, IDisposable
             }
         }
         else if (string.Equals(eventType, "catalog.changed", StringComparison.OrdinalIgnoreCase) ||
-                 string.Equals(eventType, "catalog_changed", StringComparison.OrdinalIgnoreCase))
+                 string.Equals(eventType, "catalog_changed", StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(eventType, "plugin.catalog_changed", StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(eventType, "plugin_catalog_changed", StringComparison.OrdinalIgnoreCase))
         {
             await Dashboard.InitializeAsync();
             if (CurrentPage == DesktopNavigationPage.Plugins || Plugins.Plugins.Count > 0)
@@ -212,6 +259,14 @@ public class MainWindowViewModel : INotifyPropertyChanged, IDisposable
                  eventType.StartsWith("device_", StringComparison.OrdinalIgnoreCase))
         {
             await Pairing.HandleEventAsync(eventType, dataJson);
+        }
+        else if (string.Equals(eventType, "host.shutting_down", StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(eventType, "host_shutting_down", StringComparison.OrdinalIgnoreCase))
+        {
+            StopSseStream();
+            IsConnected = false;
+            ConnectionStatusText = "后台服务正在退出...";
+            RequestClose?.Invoke();
         }
     }
 
@@ -231,6 +286,15 @@ public class MainWindowViewModel : INotifyPropertyChanged, IDisposable
     }
 
     public Task ReconnectAsync() => InitializeAsync();
+
+    public Task ReconnectWithUpdatedEndpointAsync() => ReconnectWithUpdatedEndpointAsync(null);
+
+    public async Task ReconnectWithUpdatedEndpointAsync(string? newBaseAddress)
+    {
+        var target = newBaseAddress ?? HostEndpointResolver.ResolveBaseAddress();
+        _client.UpdateBaseAddress(target);
+        await InitializeAsync();
+    }
 
     public async Task NavigateToAsync(DesktopNavigationPage page)
     {

@@ -93,8 +93,8 @@ public class OledScreenSaverPlugin : IPlugin
                         },
                         new ProgressNode
                         {
-                            Value = "$state.remainingSeconds",
-                            Max = 60.0,
+                            Value = "$state.progressPercent",
+                            Max = 100.0,
                             Label = "护屏倒计时（秒）"
                         },
                         new RowNode
@@ -413,12 +413,14 @@ public class OledScreenSaverPlugin : IPlugin
 
     private void PublishCurrentState()
     {
+        var percent = _totalSeconds > 0 ? Math.Round(_remainingSeconds * 100.0 / _totalSeconds, 1) : 0;
         var state = new OledScreenSaverPluginState
         {
             Phase = _phase,
             IsActive = _phase != OledPhase.Idle,
             RemainingSeconds = _remainingSeconds,
             TotalSeconds = _totalSeconds,
+            ProgressPercent = percent,
             StatusText = _statusText
         };
         _hostContext?.PublishState(state);

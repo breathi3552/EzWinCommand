@@ -291,6 +291,8 @@ public class ApplicationLauncherPlugin : IPlugin
     public Task OnConfigChangedAsync(string configJson, CancellationToken cancellationToken)
     {
         ApplyConfigJson(configJson);
+        _hostContext?.NotifyCatalogChanged();
+        RefreshState();
         return Task.CompletedTask;
     }
 
@@ -335,7 +337,7 @@ public class ApplicationLauncherPlugin : IPlugin
             "launch_app" => await HandleLaunchAppAsync(argsJson, cancellationToken),
             "open_uri" => await HandleOpenUriAsync(argsJson, cancellationToken),
             "terminate_process" => HandleTerminateProcess(argsJson),
-            _ => CommandResult.Fail($"Unknown command: {commandId}", "COMMAND_NOT_FOUND")
+            _ => CommandResult.Fail($"未知命令：{commandId}", "COMMAND_NOT_FOUND")
         };
     }
 
@@ -348,10 +350,11 @@ public class ApplicationLauncherPlugin : IPlugin
     {
         if (string.IsNullOrWhiteSpace(argsJson))
         {
-            return CommandResult.Fail("Arguments JSON is required with entryId.", "INVALID_ARGUMENTS");
+            return CommandResult.Fail("缺少参数 JSON。", "INVALID_ARGUMENTS");
         }
 
         string? entryId = null;
+        string? executablePath = null;
         string? arguments = null;
         string? waitForProcessName = null;
         int timeoutMs = 15000;
@@ -364,6 +367,11 @@ public class ApplicationLauncherPlugin : IPlugin
             if (root.TryGetProperty("entryId", out var entryProp) && entryProp.ValueKind == JsonValueKind.String)
             {
                 entryId = entryProp.GetString();
+            }
+
+            if (root.TryGetProperty("executablePath", out var exeProp) && exeProp.ValueKind == JsonValueKind.String)
+            {
+                executablePath = exeProp.GetString();
             }
 
             if (root.TryGetProperty("arguments", out var argProp) && argProp.ValueKind == JsonValueKind.String)
@@ -383,47 +391,52 @@ public class ApplicationLauncherPlugin : IPlugin
         }
         catch (JsonException)
         {
-            return CommandResult.Fail("Invalid JSON payload.", "INVALID_ARGUMENTS");
+            return CommandResult.Fail("JSON 负载格式无效。", "INVALID_ARGUMENTS");
+        }
+
+        if (!string.IsNullOrWhiteSpace(executablePath))
+        {
+            return CommandResult.Fail("不支持直接通过 executablePath 启动，请使用白名单 entryId。", "INVALID_ARGUMENTS");
         }
 
         if (string.IsNullOrWhiteSpace(entryId))
         {
-            return CommandResult.Fail("entryId is required.", "INVALID_ARGUMENTS");
+            return CommandResult.Fail("缺少 entryId 参数。", "INVALID_ARGUMENTS");
         }
 
         var matchedEntry = _config.Entries.FirstOrDefault(e => string.Equals(e.Id, entryId, StringComparison.OrdinalIgnoreCase));
         if (matchedEntry == null)
         {
-            return CommandResult.Fail($"Entry '{entryId}' not found in launcher configuration.", "ENTRY_NOT_FOUND");
+            return CommandResult.Fail($"启动项配置中未找到条目 '{entryId}'。", "ENTRY_NOT_FOUND");
         }
 
         var targetExecutable = matchedEntry.ExecutablePath;
         var targetArguments = arguments ?? matchedEntry.Arguments;
         var targetWaitProcess = waitForProcessName ?? matchedEntry.ProcessName;
-
+        var targetUri = matchedEntry.Uri;
         ProcessLaunchResult launchResult;
         if (!string.IsNullOrWhiteSpace(targetExecutable))
         {
             launchResult = _backend.LaunchExecutable(targetExecutable, targetArguments);
-            if (!launchResult.Success && !string.IsNullOrWhiteSpace(matchedEntry.Uri))
+            if (!launchResult.Success && !string.IsNullOrWhiteSpace(targetUri))
             {
-                launchResult = _backend.OpenUri(matchedEntry.Uri);
+                launchResult = _backend.OpenUri(targetUri);
             }
         }
-        else if (!string.IsNullOrWhiteSpace(matchedEntry.Uri))
+        else if (!string.IsNullOrWhiteSpace(targetUri))
         {
-            launchResult = _backend.OpenUri(matchedEntry.Uri);
+            launchResult = _backend.OpenUri(targetUri);
         }
         else
         {
-            return CommandResult.Fail("Neither executablePath nor uri configured for entry.", "INVALID_ENTRY");
+            return CommandResult.Fail("条目未配置 executablePath 或 uri。", "INVALID_ENTRY");
         }
 
         if (!launchResult.Success)
         {
             _state.LastResult = launchResult.Error;
             RefreshState();
-            return CommandResult.Fail(launchResult.Error ?? "Failed to launch executable.", "LAUNCH_FAILED");
+            return CommandResult.Fail(launchResult.Error ?? "启动可执行程序失败。", "LAUNCH_FAILED");
         }
 
         if (!string.IsNullOrWhiteSpace(targetWaitProcess))
@@ -433,7 +446,7 @@ public class ApplicationLauncherPlugin : IPlugin
             {
                 _state.LastResult = $"Timed out waiting for process '{targetWaitProcess}'.";
                 RefreshState();
-                return CommandResult.Fail($"Process '{targetWaitProcess}' did not start within {timeoutMs}ms.", "PROCESS_TIMEOUT");
+                return CommandResult.Fail($"进程 '{targetWaitProcess}' 在 {timeoutMs} 毫秒内未启动。", "PROCESS_TIMEOUT");
             }
         }
 
@@ -453,7 +466,7 @@ public class ApplicationLauncherPlugin : IPlugin
     {
         if (string.IsNullOrWhiteSpace(argsJson))
         {
-            return CommandResult.Fail("Arguments JSON is required.", "INVALID_ARGUMENTS");
+            return CommandResult.Fail("缺少参数 JSON。", "INVALID_ARGUMENTS");
         }
 
         string? uri;
@@ -467,13 +480,13 @@ public class ApplicationLauncherPlugin : IPlugin
 
             if (!root.TryGetProperty("uri", out var uriProp) || uriProp.ValueKind != JsonValueKind.String)
             {
-                return CommandResult.Fail("uri is required.", "INVALID_ARGUMENTS");
+                return CommandResult.Fail("缺少 uri 参数。", "INVALID_ARGUMENTS");
             }
 
             uri = uriProp.GetString();
             if (string.IsNullOrWhiteSpace(uri))
             {
-                return CommandResult.Fail("uri cannot be empty.", "INVALID_ARGUMENTS");
+                return CommandResult.Fail("uri 不能为空。", "INVALID_ARGUMENTS");
             }
 
             if (root.TryGetProperty("waitForProcessName", out var waitProp) && waitProp.ValueKind == JsonValueKind.String)
@@ -488,25 +501,25 @@ public class ApplicationLauncherPlugin : IPlugin
         }
         catch (JsonException)
         {
-            return CommandResult.Fail("Invalid JSON payload.", "INVALID_ARGUMENTS");
+            return CommandResult.Fail("JSON 负载格式无效。", "INVALID_ARGUMENTS");
         }
 
         var colonIdx = uri.IndexOf(':');
         if (colonIdx <= 0)
         {
-            return CommandResult.Fail("Malformed URI.", "INVALID_ARGUMENTS");
+            return CommandResult.Fail("URI 格式错误。", "INVALID_ARGUMENTS");
         }
 
         var scheme = uri.Substring(0, colonIdx);
-        if (!_backend.ValidateUriHandler(scheme, out _))
+        if (!_backend.ValidateUriHandler(scheme, out _, out var handlerError))
         {
-            return CommandResult.Fail($"URI scheme '{scheme}' does not have a registered valid handler.", "URI_HANDLER_NOT_AVAILABLE");
+            return CommandResult.Fail(handlerError ?? $"URI 协议 '{scheme}' 没有已注册的有效处理程序。", "URI_HANDLER_NOT_AVAILABLE");
         }
 
         var openResult = _backend.OpenUri(uri);
         if (!openResult.Success)
         {
-            return CommandResult.Fail(openResult.Error ?? "Failed to open URI.", "OPEN_URI_FAILED");
+            return CommandResult.Fail(openResult.Error ?? "打开 URI 失败。", "OPEN_URI_FAILED");
         }
 
         if (!string.IsNullOrWhiteSpace(waitForProcessName))
@@ -514,7 +527,7 @@ public class ApplicationLauncherPlugin : IPlugin
             var started = await _backend.WaitForProcessAsync(waitForProcessName, TimeSpan.FromMilliseconds(timeoutMs), cancellationToken);
             if (!started)
             {
-                return CommandResult.Fail($"Process '{waitForProcessName}' did not start within {timeoutMs}ms.", "PROCESS_TIMEOUT");
+                return CommandResult.Fail($"进程 '{waitForProcessName}' 在 {timeoutMs} 毫秒内未启动。", "PROCESS_TIMEOUT");
             }
         }
 
@@ -533,7 +546,7 @@ public class ApplicationLauncherPlugin : IPlugin
     {
         if (string.IsNullOrWhiteSpace(argsJson))
         {
-            return CommandResult.Fail("Arguments JSON is required.", "INVALID_ARGUMENTS");
+            return CommandResult.Fail("缺少参数 JSON。", "INVALID_ARGUMENTS");
         }
 
         string? processName;
@@ -542,17 +555,17 @@ public class ApplicationLauncherPlugin : IPlugin
             using var doc = JsonDocument.Parse(argsJson);
             if (!doc.RootElement.TryGetProperty("processName", out var procProp) || procProp.ValueKind != JsonValueKind.String)
             {
-                return CommandResult.Fail("processName is required.", "INVALID_ARGUMENTS");
+                return CommandResult.Fail("缺少 processName 参数。", "INVALID_ARGUMENTS");
             }
             processName = procProp.GetString();
             if (string.IsNullOrWhiteSpace(processName))
             {
-                return CommandResult.Fail("processName cannot be empty.", "INVALID_ARGUMENTS");
+                return CommandResult.Fail("processName 不能为空。", "INVALID_ARGUMENTS");
             }
         }
         catch (JsonException)
         {
-            return CommandResult.Fail("Invalid JSON payload.", "INVALID_ARGUMENTS");
+            return CommandResult.Fail("JSON 负载格式无效。", "INVALID_ARGUMENTS");
         }
 
         var count = _backend.TerminateProcessByName(processName);

@@ -58,7 +58,7 @@ public class WindowsCoreAudioBackend : IAudioDeviceBackend
             try
             {
                 var defaultOutId = TryGetDefaultDeviceId(EDataFlow.eRender, ERole.eMultimedia);
-                var defaultInId = TryGetDefaultDeviceId(EDataFlow.eCapture, ERole.eConsole);
+                var defaultInId = TryGetDefaultDeviceId(EDataFlow.eCapture, ERole.eMultimedia);
 
                 var outputs = EnumDevices(EDataFlow.eRender, defaultOutId);
                 var inputs = EnumDevices(EDataFlow.eCapture, defaultInId);

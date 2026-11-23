@@ -129,6 +129,12 @@ public class AudioDevicePlugin : IPlugin
                         "required": ["endpointId"]
                     }
                     """
+                },
+                new()
+                {
+                    Id = "refresh",
+                    Title = "刷新",
+                    Description = "重新枚举系统音频设备并刷新当前音量状态"
                 }
             },
             Ui = new UiDescriptor
@@ -200,16 +206,24 @@ public class AudioDevicePlugin : IPlugin
             "set_volume" => Task.FromResult(HandleSetVolume(argsJson)),
             "set_mute" => Task.FromResult(HandleSetMute(argsJson)),
             "set_default_output" => Task.FromResult(HandleSetDefaultOutput(argsJson)),
+            "set_output_device" => Task.FromResult(HandleSetDefaultOutput(argsJson)),
             "set_default_input" => Task.FromResult(HandleSetDefaultInput(argsJson)),
-            _ => Task.FromResult(CommandResult.Fail($"Unknown command: {commandId}", "COMMAND_NOT_FOUND"))
+            "refresh" => Task.FromResult(HandleRefresh()),
+            _ => Task.FromResult(CommandResult.Fail($"未知命令：{commandId}", "COMMAND_NOT_FOUND"))
         };
+    }
+
+    private CommandResult HandleRefresh()
+    {
+        PublishCurrentState();
+        return CommandResult.Ok("音频设备状态已刷新。");
     }
 
     private CommandResult HandleSetMute(string? argsJson)
     {
         if (string.IsNullOrWhiteSpace(argsJson))
         {
-            return CommandResult.Fail("Arguments JSON is required.", "INVALID_ARGUMENTS");
+            return CommandResult.Fail("缺少参数 JSON。", "INVALID_ARGUMENTS");
         }
 
         try
@@ -219,7 +233,7 @@ public class AudioDevicePlugin : IPlugin
                 (muteElement.ValueKind != System.Text.Json.JsonValueKind.True &&
                  muteElement.ValueKind != System.Text.Json.JsonValueKind.False))
             {
-                return CommandResult.Fail("isMuted must be a boolean.", "INVALID_ARGUMENTS");
+                return CommandResult.Fail("isMuted 必须为布尔值。", "INVALID_ARGUMENTS");
             }
 
             var isMuted = muteElement.GetBoolean();
@@ -229,7 +243,7 @@ public class AudioDevicePlugin : IPlugin
         }
         catch (System.Text.Json.JsonException)
         {
-            return CommandResult.Fail("Invalid JSON payload.", "INVALID_ARGUMENTS");
+            return CommandResult.Fail("JSON 负载格式无效。", "INVALID_ARGUMENTS");
         }
     }
 
@@ -237,7 +251,7 @@ public class AudioDevicePlugin : IPlugin
     {
         if (string.IsNullOrWhiteSpace(argsJson))
         {
-            return CommandResult.Fail("Arguments JSON is required.", "INVALID_ARGUMENTS");
+            return CommandResult.Fail("缺少参数 JSON。", "INVALID_ARGUMENTS");
         }
 
         try
@@ -246,13 +260,13 @@ public class AudioDevicePlugin : IPlugin
             if (!doc.RootElement.TryGetProperty("endpointId", out var endpointElem) ||
                 endpointElem.ValueKind != System.Text.Json.JsonValueKind.String)
             {
-                return CommandResult.Fail("endpointId is required.", "INVALID_ARGUMENTS");
+                return CommandResult.Fail("缺少 endpointId 参数。", "INVALID_ARGUMENTS");
             }
 
             var endpointId = endpointElem.GetString();
             if (string.IsNullOrWhiteSpace(endpointId))
             {
-                return CommandResult.Fail("endpointId cannot be empty.", "INVALID_ARGUMENTS");
+                return CommandResult.Fail("endpointId 不能为空。", "INVALID_ARGUMENTS");
             }
 
             var roleScope = "default";
@@ -273,7 +287,7 @@ public class AudioDevicePlugin : IPlugin
                     PublishCurrentState();
                     return CommandResult.Ok(new { endpointId = "none", roleScope });
                 }
-                return CommandResult.Fail($"Output device '{endpointId}' was not found.", "DEVICE_NOT_FOUND");
+                return CommandResult.Fail($"未找到音频输出设备 '{endpointId}'。", "DEVICE_NOT_FOUND");
             }
 
             AudioRole[] roles = roleScope.Equals("all", StringComparison.OrdinalIgnoreCase)
@@ -287,7 +301,7 @@ public class AudioDevicePlugin : IPlugin
         }
         catch (System.Text.Json.JsonException)
         {
-            return CommandResult.Fail("Invalid JSON payload.", "INVALID_ARGUMENTS");
+            return CommandResult.Fail("JSON 负载格式无效。", "INVALID_ARGUMENTS");
         }
     }
 
@@ -295,7 +309,7 @@ public class AudioDevicePlugin : IPlugin
     {
         if (string.IsNullOrWhiteSpace(argsJson))
         {
-            return CommandResult.Fail("Arguments JSON is required.", "INVALID_ARGUMENTS");
+            return CommandResult.Fail("缺少参数 JSON。", "INVALID_ARGUMENTS");
         }
 
         try
@@ -304,13 +318,13 @@ public class AudioDevicePlugin : IPlugin
             if (!doc.RootElement.TryGetProperty("endpointId", out var endpointElem) ||
                 endpointElem.ValueKind != System.Text.Json.JsonValueKind.String)
             {
-                return CommandResult.Fail("endpointId is required.", "INVALID_ARGUMENTS");
+                return CommandResult.Fail("缺少 endpointId 参数。", "INVALID_ARGUMENTS");
             }
 
             var endpointId = endpointElem.GetString();
             if (string.IsNullOrWhiteSpace(endpointId))
             {
-                return CommandResult.Fail("endpointId cannot be empty.", "INVALID_ARGUMENTS");
+                return CommandResult.Fail("endpointId 不能为空。", "INVALID_ARGUMENTS");
             }
 
             var currentState = _backend.GetCurrentState();
@@ -324,7 +338,7 @@ public class AudioDevicePlugin : IPlugin
                     PublishCurrentState();
                     return CommandResult.Ok(new { endpointId = "none" });
                 }
-                return CommandResult.Fail($"Input device '{endpointId}' was not found.", "DEVICE_NOT_FOUND");
+                return CommandResult.Fail($"未找到音频输入设备 '{endpointId}'。", "DEVICE_NOT_FOUND");
             }
 
             AudioRole[] roles = new[] { AudioRole.Console, AudioRole.Multimedia, AudioRole.Communications };
@@ -336,7 +350,7 @@ public class AudioDevicePlugin : IPlugin
         }
         catch (System.Text.Json.JsonException)
         {
-            return CommandResult.Fail("Invalid JSON payload.", "INVALID_ARGUMENTS");
+            return CommandResult.Fail("JSON 负载格式无效。", "INVALID_ARGUMENTS");
         }
     }
 
@@ -344,7 +358,7 @@ public class AudioDevicePlugin : IPlugin
     {
         if (string.IsNullOrWhiteSpace(argsJson))
         {
-            return CommandResult.Fail("Arguments JSON is required.", "INVALID_ARGUMENTS");
+            return CommandResult.Fail("缺少参数 JSON。", "INVALID_ARGUMENTS");
         }
 
         try
@@ -355,7 +369,7 @@ public class AudioDevicePlugin : IPlugin
                 !volElement.TryGetInt32(out var vol) ||
                 vol < 0 || vol > 100)
             {
-                return CommandResult.Fail("Volume must be an integer between 0 and 100.", "INVALID_ARGUMENTS");
+                return CommandResult.Fail("音量值必须为 0 到 100 之间的整数。", "INVALID_ARGUMENTS");
             }
 
             _backend.SetVolume(vol);
@@ -364,7 +378,7 @@ public class AudioDevicePlugin : IPlugin
         }
         catch (System.Text.Json.JsonException)
         {
-            return CommandResult.Fail("Invalid JSON payload.", "INVALID_ARGUMENTS");
+            return CommandResult.Fail("JSON 负载格式无效。", "INVALID_ARGUMENTS");
         }
     }
 

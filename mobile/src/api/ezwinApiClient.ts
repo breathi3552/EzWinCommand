@@ -15,16 +15,30 @@ export class ApiError extends Error {
   constructor(
     public readonly status: number,
     public readonly statusText: string,
-    public readonly errorBody?: any,
+    public readonly errorBody?: unknown,
     message?: string
   ) {
-    super(
+    const body = errorBody as Record<string, unknown> | undefined;
+    const extractedMessage =
       message ??
-        (errorBody?.message ? String(errorBody.message) : `HTTP ${status}: ${statusText}`)
-    );
+      (typeof body?.message === "string" ? body.message : undefined) ??
+      (typeof body?.errorMessage === "string" ? body.errorMessage : undefined) ??
+      (typeof body?.error === "string"
+        ? body.error
+        : typeof (body?.error as Record<string, unknown> | undefined)?.message === "string"
+        ? ((body?.error as Record<string, unknown>).message as string)
+        : undefined) ??
+      (typeof body?.detail === "string" ? body.detail : undefined) ??
+      (typeof body?.title === "string"
+        ? `${body.title}${typeof body.detail === "string" ? `: ${body.detail}` : ""}`
+        : undefined) ??
+      `HTTP ${status}: ${statusText}`;
+    super(String(extractedMessage));
     this.name = "ApiError";
   }
 }
+
+export { ApiError as EzWinApiError };
 
 /**
  * Normalizes host address into full URL form http://ip:port without trailing slashes.
@@ -187,6 +201,26 @@ export class EzWinApiClient {
       method: "POST",
       body: JSON.stringify(req),
     });
+  }
+  /**
+   * Cancels active pairing request synchronously on host (PAIR-10).
+   */
+  public async cancelPairing(requestId: string): Promise<void> {
+    await this.request<void>("/api/pair/cancel", {
+      method: "POST",
+      body: JSON.stringify({ requestId }),
+    });
+  }
+
+  public static async cancelPairing(
+    host: string,
+    port: number | string,
+    requestId: string,
+    fetchFn?: typeof fetch
+  ): Promise<void> {
+    const baseUrl = normalizeHostUrl(`http://${host}:${port}`);
+    const client = new EzWinApiClient({ baseUrl, fetchFn });
+    await client.cancelPairing(requestId);
   }
 
   public async getCatalog(): Promise<CatalogResponse> {

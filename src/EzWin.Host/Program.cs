@@ -1,3 +1,5 @@
+using Microsoft.Extensions.Options;
+using System.Text.Json;
 using EzWin.Host.Api;
 using EzWin.Host.Auth;
 using EzWin.Host.Devices;
@@ -8,34 +10,35 @@ using EzWin.Host.Identity;
 using EzWin.Host.Plugins;
 using EzWin.Host.Resources;
 using EzWin.Host.State;
-
+using EzWin.Host.Storage;
+using EzWin.Protocol;
 var builder = WebApplication.CreateBuilder(args);
 
 var isTestProcess = System.Diagnostics.Process.GetCurrentProcess().ProcessName.Contains("testhost", StringComparison.OrdinalIgnoreCase);
-var configuredUrls = builder.Configuration["urls"]
-    ?? builder.Configuration["ASPNETCORE_URLS"]
-    ?? Environment.GetEnvironmentVariable("ASPNETCORE_URLS");
+var configuredDataDir = builder.Configuration["Plugins:DataDirectory"];
+var hostConfigPath = !string.IsNullOrWhiteSpace(configuredDataDir) ? Path.Combine(configuredDataDir, "config", "host.json") : null;
+var resolvedEndpoint = HostConfigurationResolver.Resolve(args, builder.Configuration, hostConfigPath);
 
-var ezwinPortEnv = Environment.GetEnvironmentVariable("EZWIN_PORT");
-int defaultPort = 8080;
-if (!string.IsNullOrWhiteSpace(ezwinPortEnv) && int.TryParse(ezwinPortEnv, out var parsedPort) && parsedPort > 0)
+if (!isTestProcess)
 {
-    defaultPort = parsedPort;
-}
-else if (builder.Configuration.GetValue<int?>("Mdns:Port") is { } cfgPort && cfgPort > 0)
-{
-    defaultPort = cfgPort;
+    builder.WebHost.UseUrls($"http://{resolvedEndpoint.Host}:{resolvedEndpoint.Port}");
 }
 
-if (!isTestProcess && string.IsNullOrWhiteSpace(configuredUrls))
+var initialPluginOptions = new PluginOptions { DataDirectory = configuredDataDir ?? string.Empty };
+builder.Services.AddSingleton<ILoggerProvider>(sp =>
 {
-    builder.WebHost.UseUrls($"http://0.0.0.0:{defaultPort}");
-}
-
+    var opts = sp.GetService<IOptions<PluginOptions>>()?.Value;
+    var path = HostStoragePaths.ResolveHostLogFilePath(opts);
+    return new FileLoggerProvider(path);
+});
 builder.Services.Configure<PluginOptions>(builder.Configuration.GetSection(PluginOptions.SectionName));
 builder.Services.Configure<StateHubOptions>(builder.Configuration.GetSection(StateHubOptions.SectionName));
 builder.Services.Configure<AuthOptions>(builder.Configuration.GetSection(AuthOptions.SectionName));
 builder.Services.Configure<MdnsOptions>(builder.Configuration.GetSection(MdnsOptions.SectionName));
+builder.Services.PostConfigure<MdnsOptions>(opt =>
+{
+    opt.Port = resolvedEndpoint.Port;
+});
 
 builder.Services.AddSingleton<IResourceStore, ResourceStore>();
 builder.Services.AddSingleton<IStateHub, StateHub>();
@@ -61,10 +64,12 @@ builder.Services.AddSingleton<ISystemTrayHost>(sp =>
     var config = sp.GetRequiredService<IConfiguration>();
     var lifetime = sp.GetRequiredService<IHostApplicationLifetime>();
     var launcher = sp.GetService<IDesktopProcessLauncher>();
+    var restartCoord = sp.GetService<IHostRestartCoordinator>();
+    var stateHub = sp.GetService<IStateHub>();
     var logger = sp.GetService<ILogger<SystemTrayHost>>();
     var isTest = isTestProcess;
     var enableTray = config.GetValue<bool>("Hosting:EnableNativeTray", !isTest);
-    return new SystemTrayHost(lifetime, launcher, logger, enableTray);
+    return new SystemTrayHost(lifetime, launcher, restartCoord, stateHub, logger, enableTray);
 });
 builder.Services.AddHostedService(sp => (SystemTrayHost)sp.GetRequiredService<ISystemTrayHost>());
 
@@ -85,6 +90,42 @@ if (singleInstanceEnabled)
 app.UseMiddleware<EzWinAuthMiddleware>();
 
 app.MapEzWinApi();
+
+var endpointFile = HostStoragePaths.ResolveHostEndpointFilePath(initialPluginOptions);
+try
+{
+    var endpointRecord = new HostEndpointRecord
+    {
+        Host = resolvedEndpoint.Host,
+        Port = resolvedEndpoint.Port,
+        Pid = Environment.ProcessId,
+        StartedAt = DateTimeOffset.UtcNow
+    };
+    AtomicFileWriter.WriteAllText(endpointFile, JsonSerializer.Serialize(endpointRecord, new JsonSerializerOptions { WriteIndented = true }));
+}
+catch { }
+
+app.Lifetime.ApplicationStopping.Register(() =>
+{
+    try
+    {
+        var hub = app.Services.GetService<IStateHub>();
+        hub?.BroadcastEvent("host.shutting_down", new { reason = "Host process terminating." }, loopbackOnly: true);
+    }
+    catch { }
+});
+
+app.Lifetime.ApplicationStopped.Register(() =>
+{
+    try
+    {
+        if (File.Exists(endpointFile))
+        {
+            File.Delete(endpointFile);
+        }
+    }
+    catch { }
+});
 
 app.Run();
 

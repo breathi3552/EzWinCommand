@@ -1,3 +1,4 @@
+using EzWin.Host.State;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using Microsoft.Extensions.Hosting;
@@ -24,6 +25,21 @@ public class DefaultDesktopProcessLauncher : IDesktopProcessLauncher
     {
         try
         {
+            if (OperatingSystem.IsWindows())
+            {
+                try
+                {
+                    using var evt = EventWaitHandle.OpenExisting(@"Local\EzWinCommand.Desktop.BringToFront.Event");
+                    evt.Set();
+                    _logger.LogInformation("Sent BringToFront event to existing EzWin.Desktop instance.");
+                    return true;
+                }
+                catch
+                {
+                    // 桌面端未运行，继续拉起新进程
+                }
+            }
+
             var desktopPath = FindDesktopExecutable();
             if (desktopPath == null)
             {
@@ -35,6 +51,7 @@ public class DefaultDesktopProcessLauncher : IDesktopProcessLauncher
             var psi = new ProcessStartInfo
             {
                 FileName = desktopPath,
+                WorkingDirectory = Path.GetDirectoryName(desktopPath) ?? AppContext.BaseDirectory,
                 UseShellExecute = true
             };
             Process.Start(psi);
@@ -79,6 +96,8 @@ public class DefaultDesktopProcessLauncher : IDesktopProcessLauncher
                 Path.Combine(current.FullName, "src", "EzWin.Desktop", "bin", "Debug", "net8.0-windows10.0.19041.0", "win-x64", "EzWin.Desktop.exe"),
                 Path.Combine(current.FullName, "src", "EzWin.Desktop", "bin", "Debug", "net8.0-windows10.0.19041.0", "EzWin.Desktop.exe"),
                 Path.Combine(current.FullName, "src", "EzWin.Desktop", "bin", "Debug", "net8.0-windows", "EzWin.Desktop.exe"),
+                Path.Combine(current.FullName, "artifacts", "publish", "desktop", "EzWin.Desktop.exe"),
+                Path.Combine(current.FullName, "artifacts", "publish", "EzWin.Desktop.exe"),
             };
 
             foreach (var cand in devCandidates)
@@ -105,12 +124,15 @@ public interface ISystemTrayHost : IDisposable
     void OpenDesktopManagement();
     void RequestExit();
     void RequestShutdown();
+    void RestartHost();
 }
 
 public class SystemTrayHost : ISystemTrayHost, IHostedService
 {
     private readonly IHostApplicationLifetime _lifetime;
     private readonly IDesktopProcessLauncher _desktopLauncher;
+    private readonly IHostRestartCoordinator? _restartCoordinator;
+    private readonly IStateHub? _stateHub;
     private readonly ILogger<SystemTrayHost> _logger;
     private readonly bool _enableNativeTray;
     private readonly WndProcDelegate _wndProcDelegate;
@@ -130,9 +152,22 @@ public class SystemTrayHost : ISystemTrayHost, IHostedService
         IDesktopProcessLauncher? desktopLauncher = null,
         ILogger<SystemTrayHost>? logger = null,
         bool enableNativeTray = true)
+        : this(lifetime, desktopLauncher, null, null, logger, enableNativeTray)
+    {
+    }
+
+    public SystemTrayHost(
+        IHostApplicationLifetime lifetime,
+        IDesktopProcessLauncher? desktopLauncher,
+        IHostRestartCoordinator? restartCoordinator,
+        IStateHub? stateHub,
+        ILogger<SystemTrayHost>? logger = null,
+        bool enableNativeTray = true)
     {
         _lifetime = lifetime;
         _desktopLauncher = desktopLauncher ?? new DefaultDesktopProcessLauncher();
+        _restartCoordinator = restartCoordinator;
+        _stateHub = stateHub;
         _logger = logger ?? NullLogger<SystemTrayHost>.Instance;
         _enableNativeTray = enableNativeTray;
         _wndProcDelegate = TrayWndProc;
@@ -189,12 +224,56 @@ public class SystemTrayHost : ISystemTrayHost, IHostedService
     public void RequestExit()
     {
         _logger.LogInformation("System tray requested platform exit. Initiating graceful shutdown.");
+        try
+        {
+            _stateHub?.BroadcastEvent("host.shutting_down", new { reason = "System tray requested platform exit." }, loopbackOnly: true);
+            // 稍作等待，让 SSE 广播事件完整推送至桌面端，使其主动停止重连并开始优雅关闭
+            Thread.Sleep(250);
+        }
+        catch { }
+
+        try
+        {
+            CloseRunningDesktopProcesses();
+        }
+        catch { }
+
         _lifetime.StopApplication();
     }
 
     public void RequestShutdown()
     {
         RequestExit();
+    }
+
+    public void RestartHost()
+    {
+        _logger.LogInformation("System tray requested host restart.");
+        _restartCoordinator?.ScheduleRestart("Manual restart via system tray");
+    }
+
+    private static void CloseRunningDesktopProcesses()
+    {
+        try
+        {
+            var desktopProcesses = Process.GetProcessesByName("EzWin.Desktop");
+            foreach (var p in desktopProcesses)
+            {
+                try
+                {
+                    if (!p.HasExited)
+                    {
+                        p.CloseMainWindow();
+                        if (!p.WaitForExit(1000))
+                        {
+                            p.Kill();
+                        }
+                    }
+                }
+                catch { }
+            }
+        }
+        catch { }
     }
 
     private void RunTrayMessageLoop()
@@ -264,7 +343,7 @@ public class SystemTrayHost : ISystemTrayHost, IHostedService
                 uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP,
                 uCallbackMessage = WM_TRAYICON,
                 hIcon = LoadIconW(IntPtr.Zero, IDI_APPLICATION),
-                szTip = "EzWinCommand",
+                szTip = "EzWinCommand 后台服务",
                 szInfo = string.Empty,
                 szInfoTitle = string.Empty
             };
@@ -326,6 +405,11 @@ public class SystemTrayHost : ISystemTrayHost, IHostedService
                     OpenDesktopManagement();
                     return IntPtr.Zero;
                 }
+                if (cmdId == CMD_RESTART)
+                {
+                    RestartHost();
+                    return IntPtr.Zero;
+                }
                 if (cmdId == CMD_EXIT)
                 {
                     RequestShutdown();
@@ -356,7 +440,8 @@ public class SystemTrayHost : ISystemTrayHost, IHostedService
 
         try
         {
-            AppendMenuW(hMenu, MF_STRING, (IntPtr)CMD_OPEN_MANAGEMENT, "打开 EzWinCommand 管理端");
+            AppendMenuW(hMenu, MF_STRING, (IntPtr)CMD_OPEN_MANAGEMENT, "打开管理界面");
+            AppendMenuW(hMenu, MF_STRING, (IntPtr)CMD_RESTART, "重启后台服务");
             AppendMenuW(hMenu, MF_SEPARATOR, IntPtr.Zero, string.Empty);
             AppendMenuW(hMenu, MF_STRING, (IntPtr)CMD_EXIT, "退出 EzWinCommand");
 
@@ -464,7 +549,8 @@ public class SystemTrayHost : ISystemTrayHost, IHostedService
     private const uint WM_TRAYICON = 0x8000 + 100;
 
     private const int CMD_OPEN_MANAGEMENT = 1001;
-    private const int CMD_EXIT = 1002;
+    private const int CMD_RESTART = 1002;
+    private const int CMD_EXIT = 1003;
 
     [StructLayout(LayoutKind.Sequential)]
     private struct POINT

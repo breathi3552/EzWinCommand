@@ -1,8 +1,9 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Image,
   Modal,
+  PanResponder,
   StyleSheet,
   Switch,
   Text,
@@ -301,7 +302,7 @@ const InputView: React.FC<{ model: InputElementModel }> = ({ model }) => {
       <View style={styles.inputContainer}>
       <TextInput
         style={styles.textInput}
-        placeholder={model.placeholder || "Enter value..."}
+        placeholder={model.placeholder || "请输入内容..."}
         placeholderTextColor="#94a3b8"
         value={model.currentText}
         onChangeText={(text) => {
@@ -395,17 +396,100 @@ const SelectView: React.FC<{ model: SelectElementModel }> = ({ model }) => {
     </View>
   );
 };
+export function computeSliderValueFromOffset(
+  x: number,
+  trackWidth: number,
+  min: number,
+  max: number,
+  step: number,
+  fallbackCurrentValue: number
+): number {
+  if (trackWidth <= 0) return fallbackCurrentValue;
+  const ratio = Math.max(0, Math.min(1, x / trackWidth));
+  const raw = min + ratio * (max - min);
+  const stepped = Math.round((raw - min) / step) * step + min;
+  const clamped = Math.max(min, Math.min(max, stepped));
+  const isInteger = Number.isInteger(step) && Number.isInteger(min);
+  return isInteger ? Math.round(clamped) : clamped;
+}
 
-const SliderView: React.FC<{ model: SliderElementModel }> = ({ model }) => {
+export const SliderView: React.FC<{ model: SliderElementModel }> = ({ model }) => {
+  const [, setTick] = useState(0);
+  const [trackWidth, setTrackWidth] = useState(0);
+
+  useEffect(() => {
+    return model.subscribe(() => setTick((t) => t + 1));
+  }, [model]);
+
   const step = model.step || 1;
   const current = model.currentValue;
 
+  const trackWidthRef = useRef(trackWidth);
+  trackWidthRef.current = trackWidth;
+
+  const modelRef = useRef(model);
+  modelRef.current = model;
+
+  const stepRef = useRef(step);
+  stepRef.current = step;
+
+  // Start position for delta-based move calculation
+  const startXRef = useRef(0);
+
   const handleStepChange = (delta: number) => {
-    const nextVal = Math.min(model.max, Math.max(model.min, current + delta));
-    model.onDragStart();
-    model.onDragDelta(nextVal);
-    model.onDragEnd(nextVal);
+    const m = modelRef.current;
+    const cur = m.currentValue;
+    const nextVal = Math.min(m.max, Math.max(m.min, cur + delta));
+    const isInteger = Number.isInteger(m.step) && Number.isInteger(m.min);
+    const finalVal = isInteger ? Math.round(nextVal) : nextVal;
+    m.onDragStart();
+    m.onDragDelta(finalVal);
+    m.onDragEnd(finalVal);
   };
+
+  const calculateValueFromAbsoluteX = (x: number) => {
+    return computeSliderValueFromOffset(
+      x,
+      trackWidthRef.current,
+      modelRef.current.min,
+      modelRef.current.max,
+      stepRef.current || 1,
+      modelRef.current.currentValue
+    );
+  };
+
+  const panResponder = useRef(
+    PanResponder.create({
+      onStartShouldSetPanResponder: () => true,
+      onMoveShouldSetPanResponder: () => true,
+      onPanResponderGrant: (evt) => {
+        const m = modelRef.current;
+        const locX = evt.nativeEvent.locationX;
+        startXRef.current = locX;
+        m.onDragStart();
+        const val = calculateValueFromAbsoluteX(locX);
+        m.onDragDelta(val);
+      },
+      onPanResponderMove: (_evt, gestureState) => {
+        const m = modelRef.current;
+        const currentX = startXRef.current + gestureState.dx;
+        const val = calculateValueFromAbsoluteX(currentX);
+        m.onDragDelta(val);
+      },
+      onPanResponderRelease: (_evt, gestureState) => {
+        const m = modelRef.current;
+        const currentX = startXRef.current + gestureState.dx;
+        const val = calculateValueFromAbsoluteX(currentX);
+        m.onDragEnd(val);
+      },
+      onPanResponderTerminate: (_evt, gestureState) => {
+        const m = modelRef.current;
+        const currentX = startXRef.current + gestureState.dx;
+        const val = calculateValueFromAbsoluteX(currentX);
+        m.onDragEnd(val);
+      },
+    })
+  ).current;
 
   const percentage = Math.min(
     100,
@@ -430,8 +514,21 @@ const SliderView: React.FC<{ model: SliderElementModel }> = ({ model }) => {
           <Text style={styles.stepBtnText}>-</Text>
         </TouchableOpacity>
 
-        <View style={styles.sliderTrack}>
-          <View style={[styles.sliderFill, { width: `${percentage}%` }]} />
+        <View
+          style={styles.sliderTrackWrapper}
+          onLayout={(e) => setTrackWidth(e.nativeEvent.layout.width)}
+          {...panResponder.panHandlers}
+        >
+          <View style={styles.sliderTrack} pointerEvents="none">
+            <View style={[styles.sliderFill, { width: `${percentage}%` }]} pointerEvents="none" />
+          </View>
+          <View
+            style={[
+              styles.sliderThumb,
+              { left: `${percentage}%` },
+            ]}
+            pointerEvents="none"
+          />
         </View>
 
         <TouchableOpacity
@@ -744,8 +841,13 @@ const styles = StyleSheet.create({
     alignItems: "center",
     gap: 10,
   },
-  sliderTrack: {
+  sliderTrackWrapper: {
     flex: 1,
+    height: 36,
+    justifyContent: "center",
+    position: "relative",
+  },
+  sliderTrack: {
     height: 8,
     backgroundColor: "#e2e8f0",
     borderRadius: 4,
@@ -754,6 +856,22 @@ const styles = StyleSheet.create({
   sliderFill: {
     height: "100%",
     backgroundColor: "#2563eb",
+    borderRadius: 4,
+  },
+  sliderThumb: {
+    position: "absolute",
+    width: 20,
+    height: 20,
+    borderRadius: 10,
+    backgroundColor: "#ffffff",
+    borderWidth: 3,
+    borderColor: "#2563eb",
+    marginLeft: -10,
+    top: 8,
+    shadowColor: "#000",
+    shadowOpacity: 0.15,
+    shadowRadius: 3,
+    elevation: 3,
   },
   stepBtn: {
     width: 32,

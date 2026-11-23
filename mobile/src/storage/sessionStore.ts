@@ -72,6 +72,7 @@ export class ExpoSecureKeyValueStore implements ISecureKeyValueStore {
 
 const SESSIONS_STORAGE_KEY = "ezwin_paired_sessions_v1";
 const ACTIVE_SERVER_ID_KEY = "ezwin_active_server_id_v1";
+const CUSTOM_DEVICE_NAME_KEY = "ezwin_custom_device_name_v1";
 
 export class SessionStore {
   constructor(private readonly store: ISecureKeyValueStore) {}
@@ -94,13 +95,11 @@ export class SessionStore {
 
   public async getActiveSession(): Promise<PairedSession | null> {
     const activeId = await this.store.getItemAsync(ACTIVE_SERVER_ID_KEY);
-    const sessions = await this.getSessions();
-    if (activeId) {
-      const found = sessions.find((s) => s.serverId === activeId);
-      if (found) return found;
+    if (!activeId) {
+      return null;
     }
-    // Fall back to first session if activeId is unset or missing
-    return sessions.length > 0 ? sessions[0] : null;
+    const sessions = await this.getSessions();
+    return sessions.find((s) => s.serverId === activeId) ?? null;
   }
 
   public async setActiveServerId(serverId: string | null): Promise<void> {
@@ -108,6 +107,21 @@ export class SessionStore {
       await this.store.setItemAsync(ACTIVE_SERVER_ID_KEY, serverId);
     } else {
       await this.store.deleteItemAsync(ACTIVE_SERVER_ID_KEY);
+    }
+  }
+
+  public async getCustomDeviceName(): Promise<string | null> {
+    try {
+      return await this.store.getItemAsync(CUSTOM_DEVICE_NAME_KEY);
+    } catch {
+      return null;
+    }
+  }
+
+  public async saveCustomDeviceName(name: string): Promise<void> {
+    const trimmed = name.trim();
+    if (trimmed.length > 0) {
+      await this.store.setItemAsync(CUSTOM_DEVICE_NAME_KEY, trimmed);
     }
   }
 
@@ -157,16 +171,27 @@ export class SessionStore {
    */
   public async updateSessionHost(
     serverId: string,
-    newHostUrl: string
+    hostOrUrl: string,
+    port?: number
   ): Promise<void> {
     const session = await this.getSession(serverId);
     if (!session) {
       return;
     }
 
+    let normalizedHostUrl: string;
+    if (port !== undefined) {
+      normalizedHostUrl = `http://${hostOrUrl}:${port}`;
+    } else if (!/^https?:\/\//i.test(hostOrUrl)) {
+      normalizedHostUrl = `http://${hostOrUrl}`;
+    } else {
+      normalizedHostUrl = hostOrUrl;
+    }
+    normalizedHostUrl = normalizedHostUrl.replace(/\/+$/, "");
+
     const updated: PairedSession = {
       ...session,
-      hostUrl: newHostUrl,
+      hostUrl: normalizedHostUrl,
       lastConnectedAt: new Date().toISOString(),
     };
 

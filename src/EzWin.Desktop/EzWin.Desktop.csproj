@@ -22,4 +22,9 @@
     <ProjectReference Include="..\EzWin.PluginAbstractions\EzWin.PluginAbstractions.csproj" />
     <ProjectReference Include="..\EzWin.Protocol\EzWin.Protocol.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <AssemblyAttribute Include="System.Runtime.CompilerServices.InternalsVisibleToAttribute">
+      <_Parameter1>EzWin.Desktop.Tests</_Parameter1>
+    </AssemblyAttribute>
+  </ItemGroup>
 </Project>

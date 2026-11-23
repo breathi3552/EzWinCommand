@@ -1,3 +1,5 @@
+using System.Text.Json;
+using EzWin.Host.Storage;
 using EzWin.Host.Auth;
 using EzWin.Host.Devices;
 using EzWin.Host.Discovery;
@@ -23,6 +25,46 @@ public static class ApiEndpoints
     public static IEndpointRouteBuilder MapEzWinApi(this IEndpointRouteBuilder endpoints)
     {
         var group = endpoints.MapGroup("/api/v3");
+        // Health Check (Public - SYS-15)
+        endpoints.MapGet("/ping", (IServerIdentityStore identityStore, IOptions<MdnsOptions> mdnsOptions, HttpContext context, IServer? server) =>
+        {
+            var port = ResolveCurrentPort(server, context, mdnsOptions);
+            return Results.Ok(new PingResponse
+            {
+                Status = "ok",
+                ServerId = identityStore.Identity.ServerId,
+                ServerName = identityStore.Identity.DisplayName,
+                Port = port,
+                ApiVersion = "v1"
+            });
+        });
+
+        endpoints.MapGet("/api/ping", (IServerIdentityStore identityStore, IOptions<MdnsOptions> mdnsOptions, HttpContext context, IServer? server) =>
+        {
+            var port = ResolveCurrentPort(server, context, mdnsOptions);
+            return Results.Ok(new PingResponse
+            {
+                Status = "ok",
+                ServerId = identityStore.Identity.ServerId,
+                ServerName = identityStore.Identity.DisplayName,
+                Port = port,
+                ApiVersion = "v1"
+            });
+        });
+
+        group.MapGet("/ping", (IServerIdentityStore identityStore, IOptions<MdnsOptions> mdnsOptions, HttpContext context, IServer? server) =>
+        {
+            var port = ResolveCurrentPort(server, context, mdnsOptions);
+            return Results.Ok(new PingResponse
+            {
+                Status = "ok",
+                ServerId = identityStore.Identity.ServerId,
+                ServerName = identityStore.Identity.DisplayName,
+                Port = port,
+                ApiVersion = "v1"
+            });
+        });
+
 
         // Identity (Public)
         group.MapGet("/identity", (
@@ -112,6 +154,39 @@ public static class ApiEndpoints
                 _ => Results.BadRequest(new { message = result.ErrorMessage })
             };
         });
+        pairingGroup.MapPost("/cancel", (PairingCancelRequest req, IPairingManager pairingManager) =>
+        {
+            var id = req?.RequestId ?? req?.PairingId;
+            if (string.IsNullOrWhiteSpace(id))
+            {
+                return Results.BadRequest(new { message = "requestId is required." });
+            }
+
+            var success = pairingManager.CancelRequest(id);
+            if (!success)
+            {
+                return Results.NotFound(new { message = "Pairing request not found or cannot be cancelled." });
+            }
+
+            return Results.Ok(new { success = true });
+        });
+
+        endpoints.MapPost("/api/pair/cancel", (PairingCancelRequest req, IPairingManager pairingManager) =>
+        {
+            var id = req?.RequestId ?? req?.PairingId;
+            if (string.IsNullOrWhiteSpace(id))
+            {
+                return Results.BadRequest(new { message = "requestId is required." });
+            }
+
+            var success = pairingManager.CancelRequest(id);
+            if (!success)
+            {
+                return Results.NotFound(new { message = "Pairing request not found or cannot be cancelled." });
+            }
+
+            return Results.Ok(new { success = true });
+        });
 
         // Devices Management
         var devicesGroup = group.MapGroup("/devices");
@@ -134,7 +209,7 @@ public static class ApiEndpoints
             return Results.Ok(new DeviceListResponse { Devices = dtos });
         });
 
-        devicesGroup.MapPut("/{deviceId}", (string deviceId, UpdateDeviceRequest req, IDeviceStore deviceStore) =>
+        devicesGroup.MapPut("/{deviceId}", (string deviceId, UpdateDeviceRequest req, IDeviceStore deviceStore, IStateHub stateHub) =>
         {
             if (string.IsNullOrWhiteSpace(req?.DeviceName))
             {
@@ -148,9 +223,15 @@ public static class ApiEndpoints
             }
 
             var record = deviceStore.FindById(deviceId);
+            stateHub.BroadcastEvent("device.updated", new
+            {
+                deviceId = record!.DeviceId,
+                deviceName = record.DeviceName
+            });
+
             return Results.Ok(new DeviceDto
             {
-                DeviceId = record!.DeviceId,
+                DeviceId = record.DeviceId,
                 DeviceName = record.DeviceName,
                 CreatedAt = record.CreatedAt,
                 LastSeenAt = record.LastSeenAt,
@@ -168,6 +249,11 @@ public static class ApiEndpoints
 
             // Invalidate all active SSE connections for this device immediately
             stateHub.DisconnectDevice(deviceId);
+
+            stateHub.BroadcastEvent("device.revoked", new
+            {
+                deviceId = deviceId
+            });
 
             return Results.Ok(new { success = true });
         });
@@ -206,7 +292,10 @@ public static class ApiEndpoints
             context.Response.Headers.CacheControl = "no-cache";
             context.Response.Headers["X-Accel-Buffering"] = "no";
 
-            await stateHub.SubscribeAsync(context.Response, since, deviceId, cancellationToken);
+            var isLoopback = context.Items.TryGetValue(EzWinAuthMiddleware.IsLoopbackItemKey, out var lb) && (bool)lb!;
+            var isLoopbackManagement = isLoopback && string.IsNullOrWhiteSpace(deviceId);
+
+            await stateHub.SubscribeAsync(context.Response, since, deviceId, isLoopbackManagement, cancellationToken);
         });
 
         group.MapGet("/resources/{hash}", (string hash, IResourceStore resourceStore, HttpContext context) =>
@@ -292,6 +381,10 @@ public static class ApiEndpoints
             {
                 return Results.NotFound(result);
             }
+            if (!result.Success)
+            {
+                return Results.BadRequest(result);
+            }
             return Results.Ok(result);
         });
 
@@ -301,6 +394,10 @@ public static class ApiEndpoints
             if (!result.Success && result.Message?.Contains("not found", StringComparison.OrdinalIgnoreCase) == true)
             {
                 return Results.NotFound(result);
+            }
+            if (!result.Success)
+            {
+                return Results.BadRequest(result);
             }
             return Results.Ok(result);
         });
@@ -433,6 +530,127 @@ public static class ApiEndpoints
             });
         });
 
+        systemGroup.MapGet("/settings", (HttpContext context, IOptions<MdnsOptions> mdnsOptions, IOptions<PluginOptions> pluginOptions, IServer? server) =>
+        {
+            var currentPort = ResolveCurrentPort(server, context, mdnsOptions);
+            var currentHost = "0.0.0.0";
+            var (cfgHost, cfgPort) = ReadConfiguredHostAndPort(pluginOptions?.Value);
+
+            return Results.Ok(new SystemSettingsDto
+            {
+                Host = currentHost,
+                Port = currentPort,
+                ConfiguredHost = cfgHost ?? currentHost,
+                ConfiguredPort = cfgPort ?? currentPort,
+                DataDirectory = HostStoragePaths.ResolveDataDirectory(pluginOptions?.Value),
+                LogFilePath = HostStoragePaths.ResolveHostLogFilePath(pluginOptions?.Value),
+                IsPortable = HostStoragePaths.IsPortableMode(),
+                RequiresRestart = (cfgPort.HasValue && cfgPort.Value != currentPort) ||
+                                  (cfgHost != null && !string.Equals(cfgHost, currentHost, StringComparison.OrdinalIgnoreCase))
+            });
+        });
+
+        systemGroup.MapPut("/settings", (UpdateSystemSettingsRequest req, HttpContext context, IOptions<MdnsOptions> mdnsOptions, IOptions<PluginOptions> pluginOptions, IServer? server) =>
+        {
+            if (req == null || !req.Port.HasValue || req.Port.Value is < 1 or > 65535)
+            {
+                return Results.BadRequest(new { message = "Invalid port. Port must be between 1 and 65535." });
+            }
+
+            var currentPort = ResolveCurrentPort(server, context, mdnsOptions);
+            var currentHost = "0.0.0.0";
+            var targetHost = !string.IsNullOrWhiteSpace(req.Host) ? req.Host.Trim() : currentHost;
+            var targetPort = req.Port.Value;
+
+            var configFilePath = HostStoragePaths.ResolveHostConfigFilePath(pluginOptions?.Value);
+            var json = JsonSerializer.Serialize(new { host = targetHost, port = targetPort }, new JsonSerializerOptions { WriteIndented = true });
+            AtomicFileWriter.WriteAllText(configFilePath, json);
+
+            var requiresRestart = targetPort != currentPort || !string.Equals(targetHost, currentHost, StringComparison.OrdinalIgnoreCase);
+
+            return Results.Ok(new UpdateSystemSettingsResponse
+            {
+                Success = true,
+                RequiresRestart = requiresRestart,
+                ConfiguredHost = targetHost,
+                ConfiguredPort = targetPort
+            });
+        });
+
+        systemGroup.MapGet("/logs", ([FromQuery] int? lines, IOptions<PluginOptions> pluginOptions) =>
+        {
+            var count = lines is >= 1 and <= 2000 ? lines.Value : 200;
+            var logFilePath = HostStoragePaths.ResolveHostLogFilePath(pluginOptions?.Value);
+            var tail = FileLoggerProvider.ReadTailLines(logFilePath, count);
+            return Results.Ok(new SystemLogsResponse
+            {
+                Lines = tail,
+                TotalCount = tail.Count
+            });
+        });
+
+        endpoints.MapGet("/api/system/settings", (HttpContext context, IOptions<MdnsOptions> mdnsOptions, IOptions<PluginOptions> pluginOptions, IServer? server) =>
+        {
+            var currentPort = ResolveCurrentPort(server, context, mdnsOptions);
+            var currentHost = "0.0.0.0";
+            var (cfgHost, cfgPort) = ReadConfiguredHostAndPort(pluginOptions?.Value);
+            var pluginsDir = HostStoragePaths.ResolvePluginsDirectory(pluginOptions?.Value);
+            Directory.CreateDirectory(pluginsDir);
+
+            return Results.Ok(new SystemSettingsDto
+            {
+                Host = currentHost,
+                Port = currentPort,
+                ConfiguredHost = cfgHost ?? currentHost,
+                ConfiguredPort = cfgPort ?? currentPort,
+                DataDirectory = HostStoragePaths.ResolveDataDirectory(pluginOptions?.Value),
+                PluginsDirectory = pluginsDir,
+                LogFilePath = HostStoragePaths.ResolveHostLogFilePath(pluginOptions?.Value),
+                IsPortable = HostStoragePaths.IsPortableMode(),
+                RequiresRestart = (cfgPort.HasValue && cfgPort.Value != currentPort) ||
+                                  (cfgHost != null && !string.Equals(cfgHost, currentHost, StringComparison.OrdinalIgnoreCase))
+            });
+        });
+
+        endpoints.MapPut("/api/system/settings", (UpdateSystemSettingsRequest req, HttpContext context, IOptions<MdnsOptions> mdnsOptions, IOptions<PluginOptions> pluginOptions, IServer? server) =>
+        {
+            if (req == null || !req.Port.HasValue || req.Port.Value is < 1 or > 65535)
+            {
+                return Results.BadRequest(new { message = "Invalid port. Port must be between 1 and 65535." });
+            }
+
+            var currentPort = ResolveCurrentPort(server, context, mdnsOptions);
+            var currentHost = "0.0.0.0";
+            var targetHost = !string.IsNullOrWhiteSpace(req.Host) ? req.Host.Trim() : currentHost;
+            var targetPort = req.Port.Value;
+
+            var configFilePath = HostStoragePaths.ResolveHostConfigFilePath(pluginOptions?.Value);
+            var json = JsonSerializer.Serialize(new { host = targetHost, port = targetPort }, new JsonSerializerOptions { WriteIndented = true });
+            AtomicFileWriter.WriteAllText(configFilePath, json);
+
+            var requiresRestart = targetPort != currentPort || !string.Equals(targetHost, currentHost, StringComparison.OrdinalIgnoreCase);
+
+            return Results.Ok(new UpdateSystemSettingsResponse
+            {
+                Success = true,
+                RequiresRestart = requiresRestart,
+                ConfiguredHost = targetHost,
+                ConfiguredPort = targetPort
+            });
+        });
+
+        endpoints.MapGet("/api/system/logs", ([FromQuery] int? lines, IOptions<PluginOptions> pluginOptions) =>
+        {
+            var count = lines is >= 1 and <= 2000 ? lines.Value : 200;
+            var logFilePath = HostStoragePaths.ResolveHostLogFilePath(pluginOptions?.Value);
+            var tail = FileLoggerProvider.ReadTailLines(logFilePath, count);
+            return Results.Ok(new SystemLogsResponse
+            {
+                Lines = tail,
+                TotalCount = tail.Count
+            });
+        });
+
         return endpoints;
     }
 
@@ -462,5 +680,45 @@ public static class ApiEndpoints
         }
 
         return false;
+    }
+
+    private static int ResolveCurrentPort(IServer? server, HttpContext context, IOptions<MdnsOptions> mdnsOptions)
+    {
+        var addressesFeature = server?.Features.Get<IServerAddressesFeature>()
+            ?? context.Features.Get<IServerAddressesFeature>();
+
+        if (addressesFeature != null && addressesFeature.Addresses.Count > 0)
+        {
+            foreach (var address in addressesFeature.Addresses)
+            {
+                if (TryParsePort(address, out var port))
+                {
+                    return port;
+                }
+            }
+        }
+
+        return mdnsOptions.Value?.Port > 0 ? mdnsOptions.Value.Port : 8080;
+    }
+
+    private static (string? Host, int? Port) ReadConfiguredHostAndPort(PluginOptions? pluginOptions = null)
+    {
+        var cfgFile = HostStoragePaths.ResolveHostConfigFilePath(pluginOptions);
+        if (!File.Exists(cfgFile)) return (null, null);
+
+        try
+        {
+            var text = File.ReadAllText(cfgFile);
+            using var doc = JsonDocument.Parse(text);
+            string? h = null;
+            int? p = null;
+            if (doc.RootElement.TryGetProperty("host", out var hProp)) h = hProp.GetString();
+            if (doc.RootElement.TryGetProperty("port", out var pProp) && pProp.TryGetInt32(out var pVal)) p = pVal;
+            return (h, p);
+        }
+        catch
+        {
+            return (null, null);
+        }
     }
 }

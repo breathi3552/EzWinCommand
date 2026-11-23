@@ -2,6 +2,7 @@ import type {
   CommandExecutionResponse,
   PluginCatalogItemDto,
 } from "../api/protocol";
+import { resolveErrorMessage } from "../renderer/declarativeUiEngine";
 import type {
   ConnectionRepository,
   ConnectionState,
@@ -21,7 +22,7 @@ export class ControlDashboardController {
   public status: ConnectionStatus = "idle";
   public errorMessage: string | null = null;
   public revision: number = 0;
-
+  public isRefreshing: boolean = false;
   constructor(public readonly connectionRepo: ConnectionRepository) {
     this.syncFromRepoState(this.connectionRepo.getState());
     this.unsubRepo = this.connectionRepo.subscribe((repoState) => {
@@ -33,13 +34,14 @@ export class ControlDashboardController {
   private syncFromRepoState(repoState: ConnectionState): void {
     this.plugins = repoState.catalog?.plugins || [];
     this.states = repoState.states || {};
-    this.serverDisplayName = repoState.session?.serverDisplayName || "Windows Host";
+    this.serverDisplayName = repoState.session?.serverDisplayName || "Windows 主机";
     this.hostUrl = repoState.session?.hostUrl || "";
     this.status = repoState.status;
-    this.errorMessage = repoState.errorMessage;
+    if (repoState.errorMessage && !this.errorMessage) {
+      this.errorMessage = repoState.errorMessage;
+    }
     this.revision = repoState.revision;
   }
-
   public subscribe(listener: DashboardListener): () => void {
     this.listeners.add(listener);
     return () => {
@@ -57,12 +59,44 @@ export class ControlDashboardController {
     }
   }
 
+  public setErrorMessage(msg: string | null): void {
+    this.errorMessage = msg;
+    this.notify();
+  }
+
+  public async refreshAll(): Promise<void> {
+    this.isRefreshing = true;
+    this.notify();
+    try {
+      await this.connectionRepo.refreshAll();
+    } catch (err: unknown) {
+      this.errorMessage = err instanceof Error ? err.message : "刷新失败";
+    } finally {
+      this.isRefreshing = false;
+      this.notify();
+    }
+  }
+
   public async executeCommand(
     pluginId: string,
     commandId: string,
     args?: any
   ): Promise<CommandExecutionResponse> {
-    return await this.connectionRepo.executeCommand(pluginId, commandId, args);
+    try {
+      const res = await this.connectionRepo.executeCommand(pluginId, commandId, args);
+      if (res && res.success === false) {
+        this.setErrorMessage(resolveErrorMessage(res, "操作执行失败"));
+      }
+      return res;
+    } catch (err: unknown) {
+      const msg = resolveErrorMessage(err, "操作执行失败");
+      this.setErrorMessage(msg);
+      throw err;
+    }
+  }
+
+  public handleAcknowledgeTerminated(): void {
+    this.connectionRepo.acknowledgeTerminated();
   }
 
   public disconnect(): void {

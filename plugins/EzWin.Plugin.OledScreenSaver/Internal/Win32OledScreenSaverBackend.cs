@@ -112,19 +112,12 @@ public sealed class Win32OledScreenSaverBackend : IOledScreenSaverBackend
             _pressedKeys.Clear();
             _isMonitoring = true;
 
-            // Register Raw Input devices for Keyboard and Mouse
-            var devices = new RAWINPUTDEVICE[2];
+            // Register Raw Input device for Keyboard only (eliminating high-frequency mouse WM_INPUT)
+            var devices = new RAWINPUTDEVICE[1];
             devices[0] = new RAWINPUTDEVICE
             {
                 usUsagePage = 0x01,
                 usUsage = 0x06, // Keyboard
-                dwFlags = RIDEV_INPUTSINK,
-                hwndTarget = _msgHwnd
-            };
-            devices[1] = new RAWINPUTDEVICE
-            {
-                usUsagePage = 0x01,
-                usUsage = 0x02, // Mouse
                 dwFlags = RIDEV_INPUTSINK,
                 hwndTarget = _msgHwnd
             };
@@ -162,18 +155,11 @@ public sealed class Win32OledScreenSaverBackend : IOledScreenSaverBackend
 
             if (_msgHwnd != IntPtr.Zero)
             {
-                var devices = new RAWINPUTDEVICE[2];
+                var devices = new RAWINPUTDEVICE[1];
                 devices[0] = new RAWINPUTDEVICE
                 {
                     usUsagePage = 0x01,
                     usUsage = 0x06,
-                    dwFlags = RIDEV_REMOVE,
-                    hwndTarget = IntPtr.Zero
-                };
-                devices[1] = new RAWINPUTDEVICE
-                {
-                    usUsagePage = 0x01,
-                    usUsage = 0x02,
                     dwFlags = RIDEV_REMOVE,
                     hwndTarget = IntPtr.Zero
                 };
@@ -275,9 +261,14 @@ public sealed class Win32OledScreenSaverBackend : IOledScreenSaverBackend
 
     private void RunMessageLoop()
     {
+        try
+        {
+            SetThreadDpiAwarenessContext(new IntPtr(-4)); // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2
+        }
+        catch { }
+
         _threadId = GetCurrentThreadId();
         _hInstance = GetModuleHandleW(null);
-
         string msgClassName = $"EzWinOledMsg_{Guid.NewGuid():N}";
         string countdownClassName = $"EzWinOledCountdown_{Guid.NewGuid():N}";
 
@@ -315,16 +306,34 @@ public sealed class Win32OledScreenSaverBackend : IOledScreenSaverBackend
             _hInstance,
             IntPtr.Zero);
 
-        // Create countdown popup window
-        int width = 420;
-        int height = 200;
+        // High-DPI scaling: query system DPI and scale layout and font
+        uint dpi = 96;
+        try
+        {
+            dpi = GetDpiForSystem();
+        }
+        catch
+        {
+            dpi = 96;
+        }
+        if (dpi == 0) dpi = 96;
+        double scale = dpi / 96.0;
+
+        int clientW = (int)Math.Round(420 * scale);
+        int clientH = (int)Math.Round(200 * scale);
+
+        uint windowStyle = 0x80000000 | 0x00C00000 | 0x00080000; // WS_POPUP | WS_CAPTION | WS_SYSMENU
+        uint exStyle = 0x00000008 | 0x00000080 | WS_EX_NOACTIVATE; // WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE
+
+        var rect = new RECT { left = 0, top = 0, right = clientW, bottom = clientH };
+        AdjustWindowRectEx(ref rect, windowStyle, false, exStyle);
+        int width = rect.right - rect.left;
+        int height = rect.bottom - rect.top;
+
         int screenWidth = GetSystemMetrics(0);
         int screenHeight = GetSystemMetrics(1);
         int x = Math.Max(0, (screenWidth - width) / 2);
         int y = Math.Max(0, (screenHeight - height) / 2);
-
-        uint windowStyle = 0x80000000 | 0x00C00000 | 0x00080000; // WS_POPUP | WS_CAPTION | WS_SYSMENU
-        uint exStyle = 0x00000008 | 0x00000080 | WS_EX_NOACTIVATE; // WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE
 
         _countdownHwnd = CreateWindowExW(
             exStyle,
@@ -336,15 +345,24 @@ public sealed class Win32OledScreenSaverBackend : IOledScreenSaverBackend
             IntPtr.Zero,
             _hInstance,
             IntPtr.Zero);
-
         uint childStyle = 0x40000000 | 0x10000000; // WS_CHILD | WS_VISIBLE
 
+        int marginX = (int)Math.Round(16 * scale);
+        int contentW = clientW - (marginX * 2);
+        int msgY = (int)Math.Round(16 * scale);
+        int msgH = (int)Math.Round(48 * scale);
+        int valY = (int)Math.Round(68 * scale);
+        int valH = (int)Math.Round(32 * scale);
+        int btnW = (int)Math.Round(140 * scale);
+        int btnH = (int)Math.Round(36 * scale);
+        int btnX = (clientW - btnW) / 2;
+        int btnY = (int)Math.Round(115 * scale);
         _msgControlHwnd = CreateWindowExW(
             0,
             "STATIC",
             NoticeMessageText,
             childStyle | 0x00000001, // SS_CENTER
-            16, 16, 388, 48,
+            marginX, msgY, contentW, msgH,
             _countdownHwnd,
             (IntPtr)MESSAGE_CONTROL_ID,
             _hInstance,
@@ -355,7 +373,7 @@ public sealed class Win32OledScreenSaverBackend : IOledScreenSaverBackend
             "STATIC",
             FormatRemainingText(0),
             childStyle | 0x00000001, // SS_CENTER
-            16, 68, 388, 32,
+            marginX, valY, contentW, valH,
             _countdownHwnd,
             (IntPtr)VALUE_CONTROL_ID,
             _hInstance,
@@ -366,27 +384,37 @@ public sealed class Win32OledScreenSaverBackend : IOledScreenSaverBackend
             "BUTTON",
             CancelButtonText,
             childStyle,
-            140, 115, 140, 36,
+            btnX, btnY, btnW, btnH,
             _countdownHwnd,
             (IntPtr)CANCEL_BUTTON_ID,
             _hInstance,
             IntPtr.Zero);
 
+        IntPtr hCreatedFont = IntPtr.Zero;
         try
         {
-            IntPtr hDefaultFont = GetStockObject(DEFAULT_GUI_FONT);
-            if (hDefaultFont != IntPtr.Zero)
+            int fontHeight = (int)Math.Round(-14 * scale);
+            try
             {
-                SendMessageW(_msgControlHwnd, WM_SETFONT, hDefaultFont, (IntPtr)1);
-                SendMessageW(_valControlHwnd, WM_SETFONT, hDefaultFont, (IntPtr)1);
-                SendMessageW(_cancelBtnHwnd, WM_SETFONT, hDefaultFont, (IntPtr)1);
+                hCreatedFont = CreateFontW(
+                    fontHeight, 0, 0, 0, 400 /* FW_NORMAL */, 0, 0, 0,
+                    1 /* DEFAULT_CHARSET */, 0, 0, 0, 0, "Microsoft YaHei UI");
+            }
+            catch { }
+
+            IntPtr hFontToApply = hCreatedFont != IntPtr.Zero ? hCreatedFont : GetStockObject(DEFAULT_GUI_FONT);
+
+            if (hFontToApply != IntPtr.Zero)
+            {
+                SendMessageW(_msgControlHwnd, WM_SETFONT, hFontToApply, (IntPtr)1);
+                SendMessageW(_valControlHwnd, WM_SETFONT, hFontToApply, (IntPtr)1);
+                SendMessageW(_cancelBtnHwnd, WM_SETFONT, hFontToApply, (IntPtr)1);
             }
         }
         catch
         {
             // Fall back to system default font if GDI stock object query fails
         }
-
         _readyEvent.Set();
 
         while (GetMessageW(out MSG msg, IntPtr.Zero, 0, 0) > 0)
@@ -402,6 +430,11 @@ public sealed class Win32OledScreenSaverBackend : IOledScreenSaverBackend
             _countdownHwnd = IntPtr.Zero;
         }
 
+        if (hCreatedFont != IntPtr.Zero)
+        {
+            DeleteObject(hCreatedFont);
+            hCreatedFont = IntPtr.Zero;
+        }
         if (_msgHwnd != IntPtr.Zero)
         {
             DestroyWindow(_msgHwnd);
@@ -656,6 +689,23 @@ public sealed class Win32OledScreenSaverBackend : IOledScreenSaverBackend
         public uint DataLength;
         public byte Data;
     }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct RECT
+    {
+        public int left;
+        public int top;
+        public int right;
+        public int bottom;
+    }
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern IntPtr SetThreadDpiAwarenessContext(IntPtr dpiContext);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool AdjustWindowRectEx(ref RECT lpRect, uint dwStyle, bool bMenu, uint dwExStyle);
+
+    [DllImport("gdi32.dll", SetLastError = true)]
+    private static extern bool DeleteObject(IntPtr hObject);
 
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern uint GetCurrentThreadId();
@@ -748,6 +798,16 @@ public sealed class Win32OledScreenSaverBackend : IOledScreenSaverBackend
 
     [DllImport("user32.dll", SetLastError = true)]
     private static extern bool UnregisterPowerSettingNotification(IntPtr handle);
+
+    [DllImport("user32.dll")]
+    private static extern uint GetDpiForSystem();
+
+    [DllImport("gdi32.dll", CharSet = CharSet.Unicode)]
+    private static extern IntPtr CreateFontW(
+        int nHeight, int nWidth, int nEscapement, int nOrientation,
+        int fnWeight, uint fdwItalic, uint fdwUnderline, uint fdwStrikeOut,
+        uint fdwCharSet, uint fdwOutputPrecision, uint fdwClipPrecision,
+        uint fdwQuality, uint fdwPitchAndFamily, string lpszFace);
 
     [DllImport("user32.dll", SetLastError = true)]
     private static extern IntPtr SendMessageTimeoutW(

@@ -19,6 +19,28 @@ public class MediaPlaybackPluginState
     [JsonPropertyName("album")]
     public string? Album { get; set; }
 
+    [JsonIgnore]
+    public string? AlbumTitle
+    {
+        get => Album;
+        set => Album = value;
+    }
+
+    [JsonPropertyName("isPlaying")]
+    public bool IsPlaying { get; set; }
+
+    [JsonPropertyName("canPlay")]
+    public bool CanPlay { get; set; } = true;
+
+    [JsonPropertyName("canPause")]
+    public bool CanPause { get; set; } = true;
+
+    [JsonPropertyName("canGoNext")]
+    public bool CanGoNext { get; set; } = true;
+
+    [JsonPropertyName("canGoPrevious")]
+    public bool CanGoPrevious { get; set; } = true;
+
     [JsonPropertyName("playbackStatus")]
     public string PlaybackStatus { get; set; } = "Stopped";
 

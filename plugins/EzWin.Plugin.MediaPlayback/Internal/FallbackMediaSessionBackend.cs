@@ -7,6 +7,8 @@ public class FallbackMediaSessionBackend : IMediaSessionBackend
         add { }
         remove { }
     }
+    public void Start() { }
+    public void Stop() { }
 
     public IReadOnlyList<MediaSessionInfo> GetSessions() => Array.Empty<MediaSessionInfo>();
 

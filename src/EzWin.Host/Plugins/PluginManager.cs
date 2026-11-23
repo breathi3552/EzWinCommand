@@ -74,11 +74,11 @@ public class PluginManager : IHostedService
         return string.IsNullOrWhiteSpace(_options.Directory);
     }
 
-    public List<(string PluginDir, PluginManifest Manifest)> DiscoverPlugins()
+    public List<(string PluginDir, PluginManifest Manifest, bool IsBundled)> DiscoverPlugins()
     {
         var userDir = GetPluginsDirectory();
         Directory.CreateDirectory(userDir);
-        var userPlugins = PluginPackageScanner.Scan(userDir);
+        var userPlugins = PluginPackageScanner.Scan(userDir, isBundled: false);
 
         if (!ShouldIncludeBundledPlugins())
         {
@@ -87,10 +87,10 @@ public class PluginManager : IHostedService
 
         var bundledDir = GetBundledPluginsDirectory();
         var bundledPlugins = Directory.Exists(bundledDir)
-            ? PluginPackageScanner.Scan(bundledDir)
-            : new List<(string PluginDir, PluginManifest Manifest)>();
+            ? PluginPackageScanner.Scan(bundledDir, isBundled: true)
+            : new List<(string PluginDir, PluginManifest Manifest, bool IsBundled)>();
 
-        var discovered = new List<(string PluginDir, PluginManifest Manifest)>(userPlugins);
+        var discovered = new List<(string PluginDir, PluginManifest Manifest, bool IsBundled)>(userPlugins);
         var seenIds = new HashSet<string>(userPlugins.Select(p => p.Manifest.Id), StringComparer.OrdinalIgnoreCase);
 
         foreach (var bundled in bundledPlugins)
@@ -169,12 +169,12 @@ public class PluginManager : IHostedService
         var discovered = DiscoverPlugins();
         _logger.LogInformation("Found {Count} candidate plugin packages", discovered.Count);
 
-        foreach (var (pluginDir, manifest) in discovered)
+        foreach (var (pluginDir, manifest, isBundled) in discovered)
         {
             try
             {
                 var isDisabled = disabledSet.Contains(manifest.Id);
-                await LoadAndInitializePluginAsync(pluginDir, manifest, isDisabled, cancellationToken);
+                await LoadAndInitializePluginAsync(pluginDir, manifest, isDisabled, isBundled, cancellationToken);
             }
             catch (Exception ex)
             {
@@ -187,6 +187,7 @@ public class PluginManager : IHostedService
                     LoadContext = null!,
                     PluginDir = pluginDir,
                     IsEnabled = false,
+                    IsBundled = isBundled,
                     Status = "Faulted",
                     FaultReason = ex.Message
                 };
@@ -235,14 +236,14 @@ public class PluginManager : IHostedService
         var hostConfig = LoadHostConfig();
         var disabledSet = new HashSet<string>(hostConfig.DisabledPlugins, StringComparer.OrdinalIgnoreCase);
 
-        foreach (var (pluginDir, manifest) in discovered)
+        foreach (var (pluginDir, manifest, isBundled) in discovered)
         {
             if (!_plugins.ContainsKey(manifest.Id))
             {
                 try
                 {
                     var isDisabled = disabledSet.Contains(manifest.Id);
-                    await LoadAndInitializePluginAsync(pluginDir, manifest, isDisabled, CancellationToken.None);
+                    await LoadAndInitializePluginAsync(pluginDir, manifest, isDisabled, isBundled, CancellationToken.None);
                     newLoaded = true;
                 }
                 catch (Exception ex)
@@ -290,10 +291,18 @@ public class PluginManager : IHostedService
         _plugins.Clear();
     }
 
+    public Task<PluginInstance> LoadAndInitializePluginAsync(
+        string pluginDir,
+        PluginManifest manifest,
+        bool isDisabled,
+        CancellationToken cancellationToken)
+        => LoadAndInitializePluginAsync(pluginDir, manifest, isDisabled, false, cancellationToken);
+
     public async Task<PluginInstance> LoadAndInitializePluginAsync(
         string pluginDir,
         PluginManifest manifest,
         bool isDisabled,
+        bool isBundled,
         CancellationToken cancellationToken)
     {
         var entryAssemblyPath = Path.Combine(pluginDir, manifest.EntryAssembly);
@@ -343,9 +352,11 @@ public class PluginManager : IHostedService
             Manifest = manifest,
             Plugin = plugin,
             Descriptor = descriptor,
+            HostContext = hostContext,
             LoadContext = loadContext,
             PluginDir = pluginDir,
             IsEnabled = !isDisabled,
+            IsBundled = isBundled,
             Status = isDisabled ? "Disabled" : "Ready"
         };
 
@@ -380,9 +391,11 @@ public class PluginManager : IHostedService
                 Description = inst.Manifest?.Description,
                 Status = inst.Status,
                 IsEnabled = inst.IsEnabled,
+                IsBundled = inst.IsBundled,
                 IsPendingDelete = isPendingDelete,
                 HasStagingUpdate = hasStagingUpdate,
-                FaultReason = inst.FaultReason
+                FaultReason = inst.FaultReason,
+                ConfigSchema = inst.Descriptor?.ConfigSchema
             });
         }
         return new AdminPluginListResponse { Plugins = list };
@@ -397,7 +410,7 @@ public class PluginManager : IHostedService
                 PluginId = pluginId,
                 Status = "NotFound",
                 IsEnabled = false,
-                Message = $"Plugin '{pluginId}' not found."
+                Message = $"未找到插件 '{pluginId}'。"
             };
         }
 
@@ -408,7 +421,7 @@ public class PluginManager : IHostedService
                 PluginId = pluginId,
                 Status = instance.Status,
                 IsEnabled = false,
-                Message = "Plugin is already disabled."
+                Message = "插件已处于禁用状态。"
             };
         }
 
@@ -442,7 +455,7 @@ public class PluginManager : IHostedService
             PluginId = pluginId,
             Status = "Disabled",
             IsEnabled = false,
-            Message = $"Plugin '{pluginId}' disabled successfully."
+            Message = $"插件 '{pluginId}' 已成功禁用。"
         };
     }
 
@@ -455,7 +468,7 @@ public class PluginManager : IHostedService
                 PluginId = pluginId,
                 Status = "NotFound",
                 IsEnabled = false,
-                Message = $"Plugin '{pluginId}' not found."
+                Message = $"未找到插件 '{pluginId}'。"
             };
         }
 
@@ -466,7 +479,7 @@ public class PluginManager : IHostedService
                 PluginId = pluginId,
                 Status = "Ready",
                 IsEnabled = true,
-                Message = "Plugin is already enabled."
+                Message = "插件已处于启用状态。"
             };
         }
 
@@ -476,6 +489,7 @@ public class PluginManager : IHostedService
             {
                 var hostContext = new PluginHostContext(instance.Manifest.Id, this, _stateHub, _resourceStore, _loggerFactory);
                 await instance.Plugin.InitializeAsync(hostContext, CancellationToken.None);
+                instance.HostContext = hostContext;
                 instance.Descriptor = instance.Plugin.Describe();
                 instance.IsEnabled = true;
                 instance.Status = "Ready";
@@ -491,7 +505,7 @@ public class PluginManager : IHostedService
                     PluginId = pluginId,
                     Status = "Faulted",
                     IsEnabled = false,
-                    Message = $"Failed to enable plugin: {ex.Message}"
+                    Message = $"启用插件失败：{ex.Message}"
                 };
             }
         }
@@ -509,24 +523,51 @@ public class PluginManager : IHostedService
             PluginId = pluginId,
             Status = "Ready",
             IsEnabled = true,
-            Message = $"Plugin '{pluginId}' enabled successfully."
+            Message = $"插件 '{pluginId}' 已成功启用。"
         };
     }
 
-    public Task<PluginUninstallResponse> UninstallPluginAsync(string pluginId)
+    public async Task<PluginUninstallResponse> UninstallPluginAsync(string pluginId)
     {
         var scanDir = GetPluginsDirectory();
         var targetPluginDir = Path.Combine(scanDir, pluginId);
 
         if (!_plugins.TryGetValue(pluginId, out var instance) && !Directory.Exists(targetPluginDir))
         {
-            return Task.FromResult(new PluginUninstallResponse
+            return new PluginUninstallResponse
             {
                 PluginId = pluginId,
                 Success = false,
                 RestartRequired = false,
-                Message = $"Plugin '{pluginId}' not found."
-            });
+                Message = $"未找到插件 '{pluginId}'。"
+            };
+        }
+
+        if (instance != null && instance.IsBundled)
+        {
+            return new PluginUninstallResponse
+            {
+                PluginId = pluginId,
+                Success = false,
+                RestartRequired = false,
+                Message = "内置官方插件不支持卸载，可将其禁用。"
+            };
+        }
+
+        if (instance != null && instance.Plugin != null && instance.IsEnabled)
+        {
+            try
+            {
+                await instance.Plugin.StopAsync(CancellationToken.None);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Error while stopping plugin '{PluginId}' prior to uninstall", pluginId);
+            }
+            instance.IsEnabled = false;
+            instance.Status = "Disabled";
+            _stateHub.RemovePluginState(pluginId);
+            _stateHub.NotifyCatalogChanged(pluginId);
         }
 
         var pluginDir = instance?.PluginDir ?? targetPluginDir;
@@ -543,13 +584,13 @@ public class PluginManager : IHostedService
 
         _restartCoordinator?.ScheduleRestart($"Plugin '{pluginId}' marked for uninstall");
 
-        return Task.FromResult(new PluginUninstallResponse
+        return new PluginUninstallResponse
         {
             PluginId = pluginId,
             Success = true,
             RestartRequired = true,
-            Message = "Plugin marked for uninstall. Host restart is required to physically remove files."
-        });
+            Message = "插件已标记为卸载，需重启后台服务以彻底清理文件。"
+        };
     }
 
     public CatalogResponse GetCatalog()
@@ -566,6 +607,7 @@ public class PluginManager : IHostedService
                 Name = instance.Manifest.Name,
                 Version = instance.Manifest.Version,
                 Description = instance.Manifest.Description,
+                IsBundled = instance.IsBundled,
                 Commands = descriptor.Commands.Select(c => new CommandCatalogItemDto
                 {
                     Id = c.Id,
@@ -597,6 +639,94 @@ public class PluginManager : IHostedService
     public void NotifyCatalogChanged()
     {
         _stateHub.NotifyCatalogChanged();
+    }
+
+    public void NotifyPluginCatalogChanged(string pluginId)
+    {
+        if (!string.IsNullOrWhiteSpace(pluginId) && _plugins.TryGetValue(pluginId, out var instance) && instance.Plugin != null)
+        {
+            try
+            {
+                instance.Descriptor = instance.Plugin.Describe();
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Failed to re-describe plugin '{PluginId}' after catalog changed", pluginId);
+            }
+        }
+
+        _stateHub.NotifyCatalogChanged(pluginId);
+    }
+
+    public Task SavePluginConfigFromPluginAsync(string pluginId, JsonElement config, CancellationToken cancellationToken = default)
+    {
+        if (!_plugins.TryGetValue(pluginId, out var instance))
+        {
+            throw new KeyNotFoundException($"Plugin '{pluginId}' not found.");
+        }
+
+        var configJson = JsonSerializer.Serialize(config, new JsonSerializerOptions
+        {
+            WriteIndented = true,
+            Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+        });
+
+        if (!string.IsNullOrWhiteSpace(instance.Descriptor.ConfigSchema))
+        {
+            var validationError = ValidateJsonSchema(instance.Descriptor.ConfigSchema, configJson);
+            if (validationError != null)
+            {
+                throw new ArgumentException(validationError);
+            }
+        }
+
+        var configPath = GetPluginConfigPath(pluginId);
+        AtomicWriteFile(configPath, configJson);
+        _configs[pluginId] = configJson;
+
+        return Task.CompletedTask;
+    }
+
+    public JsonElement? GetPeerPluginState(string pluginId)
+    {
+        if (string.IsNullOrWhiteSpace(pluginId)) return null;
+        if (!_plugins.TryGetValue(pluginId, out var instance) || !instance.IsEnabled)
+        {
+            return null;
+        }
+
+        var rawState = _stateHub.GetPluginState(pluginId);
+        if (rawState == null) return null;
+
+        if (rawState is JsonElement elem) return elem;
+
+        try
+        {
+            return JsonSerializer.SerializeToElement(rawState);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    public void BroadcastPeerStateChanged(string sourcePluginId, object state)
+    {
+        JsonElement stateElement;
+        try
+        {
+            stateElement = state is JsonElement elem ? elem : JsonSerializer.SerializeToElement(state);
+        }
+        catch
+        {
+            return;
+        }
+
+        foreach (var (id, instance) in _plugins)
+        {
+            if (string.Equals(id, sourcePluginId, StringComparison.OrdinalIgnoreCase)) continue;
+            instance.HostContext?.NotifyPeerStateChanged(sourcePluginId, stateElement);
+        }
     }
 
     public string? GetPluginConfigJson(string pluginId)
@@ -775,7 +905,7 @@ public class PluginManager : IHostedService
                     PluginId = manifest.Id,
                     Success = true,
                     RestartRequired = true,
-                    Message = "Plugin update staged. Host restart is required to apply."
+                    Message = "插件更新已暂存，需重启后台服务后生效。"
                 };
             }
 
@@ -791,7 +921,7 @@ public class PluginManager : IHostedService
                 PluginId = manifest.Id,
                 Success = true,
                 RestartRequired = false,
-                Message = "Plugin imported and activated successfully."
+                Message = "插件导入并激活成功。"
             };
         }
         finally

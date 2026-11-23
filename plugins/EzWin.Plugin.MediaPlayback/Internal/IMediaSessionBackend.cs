@@ -17,7 +17,11 @@ public record MediaSessionInfo(
     MediaPlaybackStatus Status,
     string? Title,
     string? Artist,
-    string? AlbumTitle = null
+    string? AlbumTitle = null,
+    bool CanPlay = true,
+    bool CanPause = true,
+    bool CanGoNext = true,
+    bool CanGoPrevious = true
 );
 
 public record MediaArtworkData(byte[] Bytes, string ContentType);
@@ -25,6 +29,8 @@ public record MediaArtworkData(byte[] Bytes, string ContentType);
 public interface IMediaSessionBackend : IDisposable
 {
     event EventHandler? SessionsChanged;
+    void Start();
+    void Stop();
 
     IReadOnlyList<MediaSessionInfo> GetSessions();
     string? GetCurrentSessionId();

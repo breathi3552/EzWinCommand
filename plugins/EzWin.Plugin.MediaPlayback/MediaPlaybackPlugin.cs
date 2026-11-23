@@ -18,6 +18,8 @@ public class MediaPlaybackPlugin : IPlugin
     private string? _currentCoverHash;
     private long _artworkGeneration = 0;
     private bool _isStopped;
+    private MediaPlaybackPluginState? _lastPublishedState;
+    private string? _lastPublishedArtworkHash;
 
     public MediaPlaybackPlugin() : this(CreateDefaultBackend())
     {
@@ -67,6 +69,12 @@ public class MediaPlaybackPlugin : IPlugin
                     Id = "next",
                     Title = "下一首",
                     Description = "切换到下一首曲目"
+                },
+                new()
+                {
+                    Id = "refresh",
+                    Title = "刷新",
+                    Description = "重新读取当前系统媒体播放会话与曲目状态"
                 }
             },
             Ui = new UiDescriptor
@@ -134,11 +142,16 @@ public class MediaPlaybackPlugin : IPlugin
 
     public Task InitializeAsync(IPluginHostContext hostContext, CancellationToken cancellationToken)
     {
-        _hostContext = hostContext;
-        _isStopped = false;
-        _backend.SessionsChanged += OnSessionsChanged;
+        lock (_lock)
+        {
+            _hostContext = hostContext;
+            _isStopped = false;
+            _backend.SessionsChanged -= OnSessionsChanged;
+            _backend.SessionsChanged += OnSessionsChanged;
+            _backend.Start();
+        }
 
-        UpdateAndPublishState();
+        UpdateAndPublishState(forcePublish: true);
 
         return Task.CompletedTask;
     }
@@ -150,6 +163,12 @@ public class MediaPlaybackPlugin : IPlugin
 
     public async Task<CommandResult> ExecuteAsync(string commandId, string? argsJson, CancellationToken cancellationToken)
     {
+        if (commandId == "refresh")
+        {
+            UpdateAndPublishState(forcePublish: true);
+            return CommandResult.Ok("媒体播放状态已刷新。");
+        }
+
         string? targetSessionId;
         lock (_lock)
         {
@@ -160,7 +179,7 @@ public class MediaPlaybackPlugin : IPlugin
         {
             if (string.IsNullOrEmpty(targetSessionId))
             {
-                return CommandResult.Fail("No active media session available.", "NO_ACTIVE_SESSION");
+                return CommandResult.Fail("当前无活跃的媒体会话。", "NO_ACTIVE_SESSION");
             }
 
             bool success = commandId switch
@@ -173,13 +192,13 @@ public class MediaPlaybackPlugin : IPlugin
 
             if (!success)
             {
-                return CommandResult.Fail("Playback operation was rejected by player.", "OPERATION_FAILED");
+                return CommandResult.Fail("播放器拒绝了该操作。", "OPERATION_FAILED");
             }
 
-            return CommandResult.Ok("Playback operation executed successfully.");
+            return CommandResult.Ok("媒体播放操作执行成功。");
         }
 
-        return CommandResult.Fail($"Unknown command: {commandId}", "COMMAND_NOT_FOUND");
+        return CommandResult.Fail($"未知命令：{commandId}", "COMMAND_NOT_FOUND");
     }
 
     public Task StopAsync(CancellationToken cancellationToken)
@@ -188,16 +207,18 @@ public class MediaPlaybackPlugin : IPlugin
         {
             _isStopped = true;
             _backend.SessionsChanged -= OnSessionsChanged;
+            _backend.Stop();
         }
         return Task.CompletedTask;
     }
+
 
     private void OnSessionsChanged(object? sender, EventArgs e)
     {
         UpdateAndPublishState();
     }
 
-    private void UpdateAndPublishState()
+    private void UpdateAndPublishState(bool forcePublish = false)
     {
         MediaSessionInfo? selectedSession;
         long generation;
@@ -218,9 +239,10 @@ public class MediaPlaybackPlugin : IPlugin
             {
                 _currentTrackKey = null;
                 _currentCoverHash = null;
+                _lastPublishedArtworkHash = null;
                 generation = Interlocked.Increment(ref _artworkGeneration);
 
-                _hostContext.PublishState(new MediaPlaybackPluginState
+                var emptyState = new MediaPlaybackPluginState
                 {
                     HasActiveSession = false,
                     SourceAppId = null,
@@ -229,8 +251,19 @@ public class MediaPlaybackPlugin : IPlugin
                     Album = string.Empty,
                     PlaybackStatus = "Stopped",
                     PlayPauseIcon = "play",
+                    IsPlaying = false,
+                    CanPlay = false,
+                    CanPause = false,
+                    CanGoNext = false,
+                    CanGoPrevious = false,
                     CoverHash = null
-                });
+                };
+
+                if (forcePublish || !AreStatesEqual(_lastPublishedState, emptyState))
+                {
+                    _lastPublishedState = emptyState;
+                    _hostContext.PublishState(emptyState);
+                }
                 return;
             }
 
@@ -240,6 +273,13 @@ public class MediaPlaybackPlugin : IPlugin
             {
                 _currentTrackKey = newTrackKey;
                 _currentCoverHash = null;
+                _lastPublishedArtworkHash = null;
+                trackChanged = true;
+                generation = Interlocked.Increment(ref _artworkGeneration);
+                sessionIdForArtwork = selectedSession.SessionId;
+            }
+            else if (forcePublish && _currentCoverHash == null)
+            {
                 trackChanged = true;
                 generation = Interlocked.Increment(ref _artworkGeneration);
                 sessionIdForArtwork = selectedSession.SessionId;
@@ -257,7 +297,7 @@ public class MediaPlaybackPlugin : IPlugin
                 _ => "None"
             };
 
-            _hostContext.PublishState(new MediaPlaybackPluginState
+            var newState = new MediaPlaybackPluginState
             {
                 HasActiveSession = true,
                 SourceAppId = selectedSession.SourceAppId,
@@ -266,14 +306,43 @@ public class MediaPlaybackPlugin : IPlugin
                 Album = selectedSession.AlbumTitle ?? string.Empty,
                 PlaybackStatus = statusStr,
                 PlayPauseIcon = selectedSession.Status == MediaPlaybackStatus.Playing ? "pause" : "play",
+                IsPlaying = selectedSession.Status == MediaPlaybackStatus.Playing,
+                CanPlay = selectedSession.CanPlay,
+                CanPause = selectedSession.CanPause,
+                CanGoNext = selectedSession.CanGoNext,
+                CanGoPrevious = selectedSession.CanGoPrevious,
                 CoverHash = _currentCoverHash
-            });
+            };
+
+            if (forcePublish || !AreStatesEqual(_lastPublishedState, newState))
+            {
+                _lastPublishedState = newState;
+                _hostContext.PublishState(newState);
+            }
         }
 
         if (trackChanged && sessionIdForArtwork != null)
         {
             _ = FetchArtworkAsync(sessionIdForArtwork, generation);
         }
+    }
+
+    private static bool AreStatesEqual(MediaPlaybackPluginState? a, MediaPlaybackPluginState b)
+    {
+        if (a == null) return false;
+        return a.HasActiveSession == b.HasActiveSession &&
+               string.Equals(a.SourceAppId, b.SourceAppId, StringComparison.Ordinal) &&
+               string.Equals(a.Title, b.Title, StringComparison.Ordinal) &&
+               string.Equals(a.Artist, b.Artist, StringComparison.Ordinal) &&
+               string.Equals(a.Album, b.Album, StringComparison.Ordinal) &&
+               string.Equals(a.PlaybackStatus, b.PlaybackStatus, StringComparison.Ordinal) &&
+               string.Equals(a.PlayPauseIcon, b.PlayPauseIcon, StringComparison.Ordinal) &&
+               string.Equals(a.CoverHash, b.CoverHash, StringComparison.Ordinal) &&
+               a.IsPlaying == b.IsPlaying &&
+               a.CanPlay == b.CanPlay &&
+               a.CanPause == b.CanPause &&
+               a.CanGoNext == b.CanGoNext &&
+               a.CanGoPrevious == b.CanGoPrevious;
     }
 
     private static MediaSessionInfo? SelectSession(
@@ -339,8 +408,13 @@ public class MediaPlaybackPlugin : IPlugin
                     return;
                 }
 
-                var hash = _hostContext.RegisterResource(artwork.Bytes, artwork.ContentType);
-                _currentCoverHash = hash;
+                using var sha256 = System.Security.Cryptography.SHA256.Create();
+                var hash = Convert.ToHexString(sha256.ComputeHash(artwork.Bytes)).ToLowerInvariant();
+                if (_lastPublishedArtworkHash != hash)
+                {
+                    _currentCoverHash = _hostContext.RegisterResource(artwork.Bytes, artwork.ContentType);
+                    _lastPublishedArtworkHash = hash;
+                }
 
                 // Re-publish state with updated coverHash
                 var sessions = _backend.GetSessions();
@@ -355,7 +429,7 @@ public class MediaPlaybackPlugin : IPlugin
                         _ => "None"
                     };
 
-                    _hostContext.PublishState(new MediaPlaybackPluginState
+                    var newState = new MediaPlaybackPluginState
                     {
                         HasActiveSession = true,
                         SourceAppId = currentSession.SourceAppId,
@@ -364,8 +438,19 @@ public class MediaPlaybackPlugin : IPlugin
                         Album = currentSession.AlbumTitle ?? string.Empty,
                         PlaybackStatus = statusStr,
                         PlayPauseIcon = currentSession.Status == MediaPlaybackStatus.Playing ? "pause" : "play",
+                        IsPlaying = currentSession.Status == MediaPlaybackStatus.Playing,
+                        CanPlay = currentSession.CanPlay,
+                        CanPause = currentSession.CanPause,
+                        CanGoNext = currentSession.CanGoNext,
+                        CanGoPrevious = currentSession.CanGoPrevious,
                         CoverHash = _currentCoverHash
-                    });
+                    };
+
+                    if (!AreStatesEqual(_lastPublishedState, newState))
+                    {
+                        _lastPublishedState = newState;
+                        _hostContext.PublishState(newState);
+                    }
                 }
             }
         }

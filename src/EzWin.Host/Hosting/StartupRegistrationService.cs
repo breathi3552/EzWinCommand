@@ -85,13 +85,21 @@ public class StartupRegistrationService : IStartupRegistrationService
 
         if (enabled)
         {
-            var exePath = customExecutablePath;
-            if (string.IsNullOrWhiteSpace(exePath))
-            {
-                exePath = Environment.ProcessPath ?? Process.GetCurrentProcess().MainModule?.FileName ?? "EzWin.Host.exe";
-            }
+            var exePath = ResolveSafeExecutablePath(customExecutablePath);
 
-            var formattedPath = exePath.StartsWith('\"') ? exePath : $"\"{exePath}\"";
+            string formattedPath;
+            if (exePath.StartsWith('\"'))
+            {
+                formattedPath = exePath;
+            }
+            else if (exePath.EndsWith("EzWinCommand.exe", StringComparison.OrdinalIgnoreCase))
+            {
+                formattedPath = $"\"{exePath}\" --background";
+            }
+            else
+            {
+                formattedPath = $"\"{exePath}\"";
+            }
             _registry.SetValue(RunSubKey, DefaultValueName, formattedPath);
 
             return new StartupStatusDto
@@ -109,5 +117,53 @@ public class StartupRegistrationService : IStartupRegistrationService
                 ExecutablePath = null
             };
         }
+    }
+
+    public static string ResolveSafeExecutablePath(string? customExecutablePath = null)
+    {
+        var exePath = customExecutablePath;
+        if (string.IsNullOrWhiteSpace(exePath))
+        {
+            exePath = Environment.ProcessPath ?? Process.GetCurrentProcess().MainModule?.FileName;
+        }
+
+        var fileName = !string.IsNullOrWhiteSpace(exePath) ? Path.GetFileName(exePath) : string.Empty;
+        var isRawDotnetOrTestHost = string.Equals(fileName, "dotnet", StringComparison.OrdinalIgnoreCase) ||
+                                    string.Equals(fileName, "dotnet.exe", StringComparison.OrdinalIgnoreCase) ||
+                                    string.Equals(fileName, "testhost.exe", StringComparison.OrdinalIgnoreCase) ||
+                                    fileName.StartsWith("testhost", StringComparison.OrdinalIgnoreCase);
+
+        if (string.IsNullOrWhiteSpace(exePath) || isRawDotnetOrTestHost)
+        {
+            var baseDir = AppContext.BaseDirectory;
+            var candidateLauncher = Path.Combine(baseDir, "EzWinCommand.exe");
+            if (File.Exists(candidateLauncher)) return candidateLauncher;
+
+            var candidateHost = Path.Combine(baseDir, "EzWin.Host.exe");
+            if (File.Exists(candidateHost)) return candidateHost;
+            var dir = new DirectoryInfo(baseDir);
+            while (dir != null)
+            {
+                var l0 = Path.Combine(dir.FullName, "artifacts", "publish", "EzWinCommand.exe");
+                if (File.Exists(l0)) return l0;
+
+                var l1 = Path.Combine(dir.FullName, "src", "EzWin.Launcher", "bin", "Debug", "net8.0-windows", "EzWinCommand.exe");
+                if (File.Exists(l1)) return l1;
+
+                var p0 = Path.Combine(dir.FullName, "artifacts", "publish", "EzWin.Host.exe");
+                if (File.Exists(p0)) return p0;
+
+                var p1 = Path.Combine(dir.FullName, "artifacts", "publish", "host", "EzWin.Host.exe");
+                if (File.Exists(p1)) return p1;
+
+                var p2 = Path.Combine(dir.FullName, "src", "EzWin.Host", "bin", "Debug", "net8.0", "EzWin.Host.exe");
+                if (File.Exists(p2)) return p2;
+
+                dir = dir.Parent;
+            }
+            return Path.Combine(baseDir, "EzWin.Host.exe");
+        }
+
+        return exePath;
     }
 }

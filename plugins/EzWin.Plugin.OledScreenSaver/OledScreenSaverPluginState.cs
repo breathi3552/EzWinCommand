@@ -24,6 +24,9 @@ public class OledScreenSaverPluginState
     [JsonPropertyName("totalSeconds")]
     public int TotalSeconds { get; set; }
 
+    [JsonPropertyName("progressPercent")]
+    public double ProgressPercent { get; set; }
+
     [JsonPropertyName("statusText")]
     public string StatusText { get; set; } = "未启用";
 }

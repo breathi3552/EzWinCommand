@@ -27,4 +27,7 @@ public class CatalogChangedEvent
 {
     [JsonPropertyName("timestamp")]
     public long Timestamp { get; set; } = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+
+    [JsonPropertyName("pluginId")]
+    public string? PluginId { get; set; }
 }

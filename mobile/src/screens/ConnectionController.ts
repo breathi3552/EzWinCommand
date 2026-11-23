@@ -1,7 +1,7 @@
 import type { DiscoveredServer, MdnsDiscoveryClient } from "../discovery/mdnsDiscoveryClient";
 import type { ConnectionRepository, ConnectionState } from "../state/connectionRepository";
+import { resolveDefaultDeviceName, sanitizeDeviceNameUpdate } from "../storage/deviceNameResolver";
 import type { PairedSession, SessionStore } from "../storage/sessionStore";
-
 export interface ConnectionControllerOptions {
   connectionRepo: ConnectionRepository;
   discoveryClient: MdnsDiscoveryClient;
@@ -18,13 +18,14 @@ export class ConnectionController {
   public savedSessions: PairedSession[] = [];
   public discoveredServers: DiscoveredServer[] = [];
   public manualHost: string = "";
-  public deviceName: string = "Android Phone";
+  public deviceName: string;
   public pairingCode: string = "";
   public isPairingDialogVisible: boolean = false;
   public isScanning: boolean = false;
   public errorMessage: string | null = null;
   public isLoading: boolean = false;
-
+  public isSubmittingCode: boolean = false;
+  private lastSubmittedCode: string = "";
   private listeners: Set<ConnectionControllerListener> = new Set();
   private unsubs: Array<() => void> = [];
 
@@ -32,6 +33,7 @@ export class ConnectionController {
     this.connectionRepo = options.connectionRepo;
     this.discoveryClient = options.discoveryClient;
     this.sessionStore = options.sessionStore;
+    this.deviceName = resolveDefaultDeviceName();
   }
 
   public subscribe(listener: ConnectionControllerListener): () => void {
@@ -50,8 +52,33 @@ export class ConnectionController {
   public async init(): Promise<void> {
     await this.refreshSavedSessions();
 
-    const unsubDiscovery = this.discoveryClient.onServersChanged((servers) => {
+    const savedCustomName = await this.sessionStore.getCustomDeviceName();
+    if (savedCustomName) {
+      this.deviceName = savedCustomName;
+      this.notify();
+    }
+
+    const unsubDiscovery = this.discoveryClient.onServersChanged(async (servers) => {
       this.discoveredServers = servers;
+
+      // DHCP IP auto-migration (NET-14)
+      for (const srv of servers) {
+        const saved = await this.sessionStore.getSession(srv.serverId);
+        if (saved && saved.hostUrl !== srv.hostUrl) {
+          await this.sessionStore.updateSessionHost(srv.serverId, srv.hostUrl);
+          await this.refreshSavedSessions();
+
+          const currentState = this.connectionRepo.getState();
+          if (
+            currentState.session?.serverId === srv.serverId &&
+            (currentState.status === "reconnecting" || currentState.status === "connecting")
+          ) {
+            const updatedSession = { ...currentState.session, hostUrl: srv.hostUrl };
+            await this.connectionRepo.connectWithSession(updatedSession);
+          }
+        }
+      }
+
       this.notify();
     });
     this.unsubs.push(unsubDiscovery);
@@ -84,13 +111,27 @@ export class ConnectionController {
   }
 
   public setDeviceName(name: string): void {
-    this.deviceName = name;
-    this.notify();
+    const sanitized = sanitizeDeviceNameUpdate(this.deviceName, name);
+    if (sanitized !== this.deviceName) {
+      this.deviceName = sanitized;
+      this.sessionStore.saveCustomDeviceName(sanitized).catch(() => {});
+      this.notify();
+    }
   }
 
   public setPairingCode(code: string): void {
-    this.pairingCode = code;
+    const digits = code.replace(/\D/g, "").slice(0, 4);
+    this.pairingCode = digits;
+    if (digits.length < 4) {
+      this.lastSubmittedCode = "";
+    }
     this.notify();
+
+    // Auto-submit once when 4th digit is entered (APP-04)
+    if (digits.length === 4 && !this.isSubmittingCode && digits !== this.lastSubmittedCode) {
+      this.lastSubmittedCode = digits;
+      this.confirmPairing();
+    }
   }
 
   public startDiscovery(): void {
@@ -108,7 +149,7 @@ export class ConnectionController {
   public async startPairing(targetHost?: string): Promise<void> {
     const host = targetHost || this.manualHost;
     if (!host) {
-      this.errorMessage = "Please enter a host address";
+      this.errorMessage = "请输入电脑地址";
       this.notify();
       return;
     }
@@ -118,23 +159,41 @@ export class ConnectionController {
     this.notify();
 
     try {
-      await this.connectionRepo.initiatePairing(host, this.deviceName || "Android Phone");
+      await this.connectionRepo.initiatePairing(host, this.deviceName || "Android 设备");
       this.isPairingDialogVisible = true;
-    } catch (err: any) {
-      this.errorMessage = err.message || "Failed to initiate pairing";
+    } catch (err: unknown) {
+      this.errorMessage = err instanceof Error ? err.message : "发起配对失败";
     } finally {
       this.isLoading = false;
       this.notify();
     }
   }
 
+  /**
+   * Handles selecting a discovered server from the list.
+   * If already paired, directly connects; otherwise initiates pairing (NET-12).
+   */
+  public async handleSelectDiscoveredServer(srv: DiscoveredServer): Promise<void> {
+    const existing = await this.sessionStore.getSession(srv.serverId);
+    if (existing) {
+      if (existing.hostUrl !== srv.hostUrl) {
+        await this.sessionStore.updateSessionHost(srv.serverId, srv.hostUrl);
+        existing.hostUrl = srv.hostUrl;
+      }
+      await this.connectSavedSession(existing);
+    } else {
+      await this.startPairing(srv.hostUrl);
+    }
+  }
+
   public async confirmPairing(): Promise<void> {
     if (!this.pairingCode || !/^\d{4}$/.test(this.pairingCode.trim())) {
-      this.errorMessage = "Pairing code must be 4 digits";
+      this.errorMessage = "配对码必须为 4 位数字";
       this.notify();
       return;
     }
 
+    this.isSubmittingCode = true;
     this.isLoading = true;
     this.errorMessage = null;
     this.notify();
@@ -143,19 +202,25 @@ export class ConnectionController {
       await this.connectionRepo.submitPairingCode(this.pairingCode.trim());
       this.isPairingDialogVisible = false;
       this.pairingCode = "";
+      this.lastSubmittedCode = "";
       await this.refreshSavedSessions();
-    } catch (err: any) {
-      this.errorMessage = err.message || "Pairing failed";
+    } catch (err: unknown) {
+      if (err instanceof Error && (err.message.includes("429") || err.message.includes("locked") || err.message.includes("锁定"))) {
+        this.errorMessage = "错误次数过多，配对已被锁定，请稍后重试";
+      } else {
+        this.errorMessage = err instanceof Error ? err.message : "配对失败，请重试";
+      }
     } finally {
+      this.isSubmittingCode = false;
       this.isLoading = false;
       this.notify();
     }
   }
-
   public cancelPairing(): void {
     this.connectionRepo.cancelPairing();
     this.isPairingDialogVisible = false;
     this.pairingCode = "";
+    this.lastSubmittedCode = "";
     this.errorMessage = null;
     this.notify();
   }
@@ -166,10 +231,10 @@ export class ConnectionController {
     this.notify();
 
     try {
-      await this.connectionRepo.connectWithSession(session);
-    } catch (err: any) {
-      this.errorMessage = err.message || "Failed to connect to saved computer";
-    } finally {
+      const freshSession = await this.sessionStore.getSession(session.serverId);
+      await this.connectionRepo.connectWithSession(freshSession ?? session);
+    } catch (err: unknown) {
+      this.errorMessage = err instanceof Error ? err.message : "连接已保存电脑失败";
       this.isLoading = false;
       this.notify();
     }

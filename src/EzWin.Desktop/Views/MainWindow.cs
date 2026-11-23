@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using Windows.Graphics;
 using Windows.UI;
 using Microsoft.UI;
@@ -12,15 +13,25 @@ namespace EzWin.Desktop.Views;
 
 public class MainWindow : Window
 {
+    [DllImport("user32.dll")]
+    private static extern bool SetForegroundWindow(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+
+    private const int SW_RESTORE = 9;
+
     private readonly MainWindowViewModel _vm;
     private readonly ContentControl _contentPresenter;
+    private readonly Border _pairingBanner;
+    private readonly TextBlock _pairingBannerText;
     private bool _isInitialized;
 
     public MainWindow(MainWindowViewModel vm)
     {
         _vm = vm;
 
-        Title = "EzWinCommand Desktop";
+        Title = "EzWinCommand 桌面管理中心";
 
         // Set window size via AppWindow
         try
@@ -28,18 +39,32 @@ public class MainWindow : Window
             var hWnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
             var windowId = Win32Interop.GetWindowIdFromWindow(hWnd);
             var appWindow = AppWindow.GetFromWindowId(windowId);
-            appWindow?.Resize(new SizeInt32(920, 650));
+            appWindow?.Resize(new SizeInt32(960, 680));
         }
         catch
         {
             // AppWindow resize fallback
         }
 
-        // When desktop window is closed, directly exit EzWin.Desktop process to release all UI memory
-        // Background EzWin.Host continues running silently (architecture 5.1/5.2)
         Closed += (_, _) =>
         {
             Environment.Exit(0);
+        };
+
+        _vm.RequestClose += () =>
+        {
+            if (DispatcherQueue != null)
+            {
+                DispatcherQueue.TryEnqueue(() =>
+                {
+                    Close();
+                    Environment.Exit(0);
+                });
+            }
+            else
+            {
+                Environment.Exit(0);
+            }
         };
 
         var rootGrid = new Grid();
@@ -90,10 +115,10 @@ public class MainWindow : Window
             return btn;
         }
 
-        navStack.Children.Add(CreateNavButton("Control Panel", DesktopNavigationPage.Dashboard));
-        navStack.Children.Add(CreateNavButton("Plugins", DesktopNavigationPage.Plugins));
-        navStack.Children.Add(CreateNavButton("Device Pairing", DesktopNavigationPage.Pairing));
-        navStack.Children.Add(CreateNavButton("System Settings", DesktopNavigationPage.Settings));
+        navStack.Children.Add(CreateNavButton("控制面板", DesktopNavigationPage.Dashboard));
+        navStack.Children.Add(CreateNavButton("插件管理", DesktopNavigationPage.Plugins));
+        navStack.Children.Add(CreateNavButton("设备配对", DesktopNavigationPage.Pairing));
+        navStack.Children.Add(CreateNavButton("系统设置", DesktopNavigationPage.Settings));
 
         Grid.SetRow(navStack, 0);
         sidebarGrid.Children.Add(navStack);
@@ -127,7 +152,7 @@ public class MainWindow : Window
 
         var statusTitle = new TextBlock
         {
-            Text = "Host Connection",
+            Text = "服务连接状态",
             FontSize = 12,
             FontWeight = FontWeights.SemiBold,
             VerticalAlignment = VerticalAlignment.Center
@@ -146,7 +171,7 @@ public class MainWindow : Window
 
         var reconnectBtn = new Button
         {
-            Content = "Reconnect",
+            Content = "重新连接",
             FontSize = 12,
             HorizontalAlignment = HorizontalAlignment.Stretch,
             Padding = new Thickness(8, 4, 8, 4)
@@ -196,6 +221,83 @@ public class MainWindow : Window
 
         UpdateConnectionStatusUi();
 
+        Grid.SetRow(statusCard, 1);
+        sidebarGrid.Children.Add(statusCard);
+
+        sidebar.Child = sidebarGrid;
+        Grid.SetColumn(sidebar, 0);
+        rootGrid.Children.Add(sidebar);
+
+        // Right Content Area (with Pairing Request Notification Banner at Top)
+        var rightAreaGrid = new Grid();
+        rightAreaGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        rightAreaGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+
+        var bannerGrid = new Grid { Margin = new Thickness(16, 12, 16, 0) };
+        bannerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        bannerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        _pairingBannerText = new TextBlock
+        {
+            Text = _vm.PairingBannerText,
+            FontWeight = FontWeights.Medium,
+            Foreground = new SolidColorBrush(Color.FromArgb(255, 30, 64, 175)),
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        Grid.SetColumn(_pairingBannerText, 0);
+        bannerGrid.Children.Add(_pairingBannerText);
+
+        var bannerActions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+
+        var btnViewPairing = new Button
+        {
+            Content = "前往查看配对码",
+            Padding = new Thickness(10, 4, 10, 4),
+            Margin = new Thickness(0, 0, 6, 0),
+            FontSize = 12
+        };
+        btnViewPairing.Click += async (_, _) =>
+        {
+            await _vm.NavigateToAsync(DesktopNavigationPage.Pairing);
+            UpdateActiveView(DesktopNavigationPage.Pairing);
+        };
+        bannerActions.Children.Add(btnViewPairing);
+
+        var btnCloseBanner = new Button
+        {
+            Content = "✕",
+            Padding = new Thickness(6, 2, 6, 2),
+            FontSize = 11
+        };
+        btnCloseBanner.Click += (_, _) => _vm.DismissPairingBanner();
+        bannerActions.Children.Add(btnCloseBanner);
+
+        Grid.SetColumn(bannerActions, 1);
+        bannerGrid.Children.Add(bannerActions);
+
+        _pairingBanner = new Border
+        {
+            Background = new SolidColorBrush(Color.FromArgb(255, 239, 246, 255)),
+            BorderBrush = new SolidColorBrush(Color.FromArgb(255, 147, 197, 253)),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(6),
+            Padding = new Thickness(12, 8, 12, 8),
+            Margin = new Thickness(16, 12, 16, 0),
+            Child = bannerGrid,
+            Visibility = _vm.IsPairingBannerVisible ? Visibility.Visible : Visibility.Collapsed
+        };
+        Grid.SetRow(_pairingBanner, 0);
+        rightAreaGrid.Children.Add(_pairingBanner);
+
+        _contentPresenter = new ContentControl();
+        Grid.SetRow(_contentPresenter, 1);
+        rightAreaGrid.Children.Add(_contentPresenter);
+
+        Grid.SetColumn(rightAreaGrid, 1);
+        rootGrid.Children.Add(rightAreaGrid);
+
+        Content = rootGrid;
+
         _vm.PropertyChanged += (_, e) =>
         {
             if (e.PropertyName is nameof(_vm.ConnectionStatusText) or nameof(_vm.IsConnected) or nameof(_vm.IsConnecting))
@@ -209,21 +311,24 @@ public class MainWindow : Window
                     UpdateConnectionStatusUi();
                 }
             }
+            if (e.PropertyName is nameof(_vm.IsPairingBannerVisible) or nameof(_vm.PairingBannerText))
+            {
+                void UpdateBanner()
+                {
+                    _pairingBanner.Visibility = _vm.IsPairingBannerVisible ? Visibility.Visible : Visibility.Collapsed;
+                    _pairingBannerText.Text = _vm.PairingBannerText;
+                }
+
+                if (DispatcherQueue != null)
+                {
+                    DispatcherQueue.TryEnqueue(UpdateBanner);
+                }
+                else
+                {
+                    UpdateBanner();
+                }
+            }
         };
-
-        Grid.SetRow(statusCard, 1);
-        sidebarGrid.Children.Add(statusCard);
-
-        sidebar.Child = sidebarGrid;
-        Grid.SetColumn(sidebar, 0);
-        rootGrid.Children.Add(sidebar);
-
-        // Right Content Area
-        _contentPresenter = new ContentControl();
-        Grid.SetColumn(_contentPresenter, 1);
-        rootGrid.Children.Add(_contentPresenter);
-
-        Content = rootGrid;
 
         Activated += async (_, _) =>
         {
@@ -234,6 +339,20 @@ public class MainWindow : Window
                 UpdateActiveView(DesktopNavigationPage.Dashboard);
             }
         };
+    }
+
+    public void BringToFront()
+    {
+        try
+        {
+            var hWnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
+            if (hWnd != IntPtr.Zero)
+            {
+                ShowWindow(hWnd, SW_RESTORE);
+                SetForegroundWindow(hWnd);
+            }
+        }
+        catch { }
     }
 
     private void UpdateActiveView(DesktopNavigationPage page)

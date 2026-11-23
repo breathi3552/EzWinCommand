@@ -82,11 +82,16 @@ public class FirewallRuleService : IFirewallRuleService
         var tcpExists = await CheckRuleExistsAsync(tcpRuleName, ct);
         if (!tcpExists)
         {
-            // Also check generic name
-            tcpExists = await CheckRuleExistsAsync("EzWinCommand Web Port", ct);
+            // Also check alternate / legacy names
+            tcpExists = await CheckRuleExistsAsync($"EzWinCommand-HTTP-TCP-{targetPort}", ct) ||
+                        await CheckRuleExistsAsync("EzWinCommand Web Port", ct) ||
+                        await CheckRuleExistsAsync("EzWinCommand HTTP", ct);
         }
-
         var mdnsExists = await CheckRuleExistsAsync(MdnsRuleName, ct);
+        if (!mdnsExists)
+        {
+            mdnsExists = await CheckRuleExistsAsync("EzWinCommand-mDNS-UDP-5353", ct);
+        }
 
         return new FirewallStatusDto
         {
@@ -156,7 +161,7 @@ public class FirewallRuleService : IFirewallRuleService
                 RuleName = ruleName,
                 Success = true,
                 RequiresElevation = false,
-                Message = "Rule configured successfully."
+                Message = "防火墙规则配置成功。"
             };
         }
 

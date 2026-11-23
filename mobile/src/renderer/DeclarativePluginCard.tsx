@@ -13,6 +13,7 @@ export interface DeclarativePluginCardProps {
   pluginState: any;
   executor: CommandExecuteHandler;
   baseUrl: string;
+  onError?: (errorMessage: string) => void;
 }
 
 export const DeclarativePluginCard: React.FC<DeclarativePluginCardProps> = ({
@@ -20,6 +21,7 @@ export const DeclarativePluginCard: React.FC<DeclarativePluginCardProps> = ({
   pluginState,
   executor,
   baseUrl,
+  onError,
 }) => {
   const engine = useMemo(() => new DeclarativeUiEngine(), []);
 
@@ -32,9 +34,10 @@ export const DeclarativePluginCard: React.FC<DeclarativePluginCardProps> = ({
       plugin.id,
       pluginState || {},
       executor,
-      baseUrl
+      baseUrl,
+      onError
     );
-  }, [plugin.id, plugin.ui?.root, executor, baseUrl, engine]);
+  }, [plugin.id, plugin.ui?.root, executor, baseUrl, onError, engine]);
 
   // When state updates, update model
   const prevPluginStateRef = useRef(pluginState);

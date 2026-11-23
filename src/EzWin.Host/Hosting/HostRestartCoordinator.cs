@@ -113,7 +113,8 @@ public class HostRestartCoordinator : IHostRestartCoordinator
                             {
                                 FileName = processPath!,
                                 WorkingDirectory = Path.GetDirectoryName(processPath) ?? AppContext.BaseDirectory,
-                                UseShellExecute = true
+                                UseShellExecute = false,
+                                CreateNoWindow = true
                             };
                             Process.Start(psi);
                         }

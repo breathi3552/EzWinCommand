@@ -10,25 +10,57 @@ public class WindowsProcessLauncherBackend : IProcessLauncherBackend
 {
     public bool ValidateUriHandler(string uriScheme, out string? resolvedExecutablePath)
     {
+        return ValidateUriHandler(uriScheme, out resolvedExecutablePath, out _);
+    }
+
+    public bool ValidateUriHandler(string uriScheme, out string? resolvedExecutablePath, out string? errorMessage)
+    {
         resolvedExecutablePath = null;
-        if (string.IsNullOrWhiteSpace(uriScheme)) return false;
+        errorMessage = null;
+
+        if (string.IsNullOrWhiteSpace(uriScheme))
+        {
+            errorMessage = "URI 协议名不能为空。";
+            return false;
+        }
 
         try
         {
-            using var key = Registry.ClassesRoot.OpenSubKey($@"{uriScheme}\shell\open\command")
-                         ?? Registry.CurrentUser.OpenSubKey($@"Software\Classes\{uriScheme}\shell\open\command")
-                         ?? Registry.LocalMachine.OpenSubKey($@"Software\Classes\{uriScheme}\shell\open\command");
+            using var key = Registry.ClassesRoot.OpenSubKey($@"{uriScheme}\shell\open\command", writable: false)
+                         ?? Registry.CurrentUser.OpenSubKey($@"Software\Classes\{uriScheme}\shell\open\command", writable: false)
+                         ?? Registry.LocalMachine.OpenSubKey($@"Software\Classes\{uriScheme}\shell\open\command", writable: false);
 
-            if (key == null) return false;
+            if (key == null)
+            {
+                errorMessage = $"系统未注册 '{uriScheme}' 协议（注册表项 HKEY_CLASSES_ROOT\\{uriScheme}\\shell\\open\\command 不存在）。";
+                return false;
+            }
 
             var rawCommand = key.GetValue(string.Empty) as string;
-            if (string.IsNullOrWhiteSpace(rawCommand)) return false;
+            if (string.IsNullOrWhiteSpace(rawCommand))
+            {
+                errorMessage = $"协议 '{uriScheme}' 注册表打开命令模板为空。";
+                return false;
+            }
+
+            if (!rawCommand.Contains("%1"))
+            {
+                errorMessage = $"协议 '{uriScheme}' 注册表打开命令缺失 '%1' 参数占位符，无法向应用传递 URI: {rawCommand}";
+                return false;
+            }
 
             resolvedExecutablePath = ExtractExecutablePath(rawCommand);
-            return !string.IsNullOrWhiteSpace(resolvedExecutablePath) && File.Exists(resolvedExecutablePath);
+            if (string.IsNullOrWhiteSpace(resolvedExecutablePath) || !File.Exists(resolvedExecutablePath))
+            {
+                errorMessage = $"协议 '{uriScheme}' 关联的可执行文件不存在: {resolvedExecutablePath}";
+                return false;
+            }
+
+            return true;
         }
-        catch
+        catch (Exception ex)
         {
+            errorMessage = $"检查协议 '{uriScheme}' 注册表时发生异常: {ex.Message}";
             return false;
         }
     }
@@ -51,6 +83,7 @@ public class WindowsProcessLauncherBackend : IProcessLauncherBackend
             {
                 FileName = executablePath,
                 Arguments = arguments ?? string.Empty,
+                WorkingDirectory = Path.GetDirectoryName(executablePath) ?? string.Empty,
                 UseShellExecute = false,
                 CreateNoWindow = false
             };

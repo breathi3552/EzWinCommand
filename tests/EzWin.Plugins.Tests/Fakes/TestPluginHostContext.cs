@@ -1,3 +1,4 @@
+using System.Text.Json;
 using EzWin.PluginAbstractions;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -6,19 +7,60 @@ namespace EzWin.Plugins.Tests.Fakes;
 
 public class TestPluginHostContext : IPluginHostContext
 {
-    public ILogger Logger { get; } = NullLogger.Instance;
+    private readonly Dictionary<string, string> _resources = new();
+    private readonly Dictionary<string, JsonElement> _peerStates = new(StringComparer.OrdinalIgnoreCase);
+    private string? _configJson;
+
+    public ILogger Logger { get; set; } = NullLogger.Instance;
+
     public List<object> PublishedStates { get; } = new();
+    public List<JsonElement> PublishedStateElements { get; } = new();
     public List<string> ReportedFaults { get; } = new();
-    public List<(byte[] Bytes, string ContentType, string Hash)> RegisteredResources { get; } = new();
-    public List<(string PluginId, string CommandId, string? ArgsJson)> InvocationHistory { get; } = new();
-    public Func<string, string, string?, Task<CommandResult>>? InvokeHandler { get; set; }
+    public int CatalogChangedCount { get; private set; }
+    public JsonElement? SavedConfig { get; private set; }
+
+    public event Action<string, JsonElement>? PeerStateChanged;
+
+    public Func<string, string, string?, Task<CommandResult>>? CommandInvoker { get; set; }
+    public List<(string TargetPluginId, string CommandId, string? ArgsJson)> InvokedCommands { get; } = new();
+
+    public TestPluginHostContext(string? initialConfigJson = null)
+    {
+        _configJson = initialConfigJson;
+    }
 
     public void PublishState(object state)
     {
         PublishedStates.Add(state);
+        var json = JsonSerializer.Serialize(state);
+        using var doc = JsonDocument.Parse(json);
+        PublishedStateElements.Add(doc.RootElement.Clone());
     }
 
-    public string? GetConfigJson() => null;
+    public string? GetConfigJson() => _configJson;
+
+    public Task SaveConfigAsync(JsonElement config, CancellationToken cancellationToken = default)
+    {
+        SavedConfig = config.Clone();
+        _configJson = config.GetRawText();
+        return Task.CompletedTask;
+    }
+
+    public void SetPeerPluginState(string pluginId, JsonElement state)
+    {
+        _peerStates[pluginId] = state;
+        PeerStateChanged?.Invoke(pluginId, state);
+    }
+
+    public JsonElement? GetPeerPluginState(string pluginId)
+    {
+        return _peerStates.TryGetValue(pluginId, out var state) ? state : null;
+    }
+
+    public void NotifyCatalogChanged()
+    {
+        CatalogChangedCount++;
+    }
 
     public void ReportFault(string message, Exception? exception = null)
     {
@@ -27,23 +69,23 @@ public class TestPluginHostContext : IPluginHostContext
 
     public string RegisterResource(byte[] content, string contentType)
     {
-        using var sha256 = System.Security.Cryptography.SHA256.Create();
-        var hash = Convert.ToHexString(sha256.ComputeHash(content)).ToLowerInvariant();
-        RegisteredResources.Add((content, contentType, hash));
+        using var sha = System.Security.Cryptography.SHA256.Create();
+        var hash = Convert.ToHexString(sha.ComputeHash(content)).ToLowerInvariant();
+        _resources[hash] = contentType;
         return hash;
     }
 
-    public Task<CommandResult> InvokeCommandAsync(
+    public async Task<CommandResult> InvokeCommandAsync(
         string targetPluginId,
         string commandId,
         string? argsJson,
         CancellationToken cancellationToken = default)
     {
-        InvocationHistory.Add((targetPluginId, commandId, argsJson));
-        if (InvokeHandler != null)
+        InvokedCommands.Add((targetPluginId, commandId, argsJson));
+        if (CommandInvoker != null)
         {
-            return InvokeHandler(targetPluginId, commandId, argsJson);
+            return await CommandInvoker(targetPluginId, commandId, argsJson);
         }
-        return Task.FromResult(CommandResult.Ok());
+        return CommandResult.Ok();
     }
 }

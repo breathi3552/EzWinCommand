@@ -39,8 +39,15 @@ public class DevicePairingViewModel : INotifyPropertyChanged, IDisposable
     public int RemainingSeconds
     {
         get => _remainingSeconds;
-        private set { _remainingSeconds = value; OnPropertyChanged(); }
+        private set
+        {
+            _remainingSeconds = value;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(HasActivePairing));
+        }
     }
+
+    public bool HasActivePairing => !string.IsNullOrWhiteSpace(CurrentPairingCode) && RemainingSeconds > 0;
 
     public ObservableCollection<DeviceDto> PairedDevices { get; } = new();
 
@@ -65,7 +72,12 @@ public class DevicePairingViewModel : INotifyPropertyChanged, IDisposable
     public string? CurrentPairingCode
     {
         get => _currentPairingCode;
-        set { _currentPairingCode = value; OnPropertyChanged(); }
+        set
+        {
+            _currentPairingCode = value;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(HasActivePairing));
+        }
     }
 
     public string? CurrentPairingDeviceName
@@ -167,67 +179,71 @@ public class DevicePairingViewModel : INotifyPropertyChanged, IDisposable
                  string.Equals(eventType, "device_paired", StringComparison.OrdinalIgnoreCase))
         {
             ClearActivePairing();
-            StatusMessage = "Device paired successfully.";
+            StatusMessage = "设备配对成功！";
             await RefreshDevicesAsync();
         }
         else if (string.Equals(eventType, "pairing.locked", StringComparison.OrdinalIgnoreCase) ||
                  string.Equals(eventType, "pairing_locked", StringComparison.OrdinalIgnoreCase))
         {
             ClearActivePairing();
-            var msg = "Pairing locked out due to too many failed attempts.";
-            if (!string.IsNullOrWhiteSpace(dataJson))
-            {
-                try
-                {
-                    using var doc = JsonDocument.Parse(dataJson);
-                    if (doc.RootElement.TryGetProperty("message", out var p))
-                    {
-                        var s = p.GetString();
-                        if (!string.IsNullOrWhiteSpace(s)) msg = s;
-                    }
-                }
-                catch { }
-            }
-            StatusMessage = msg;
+            StatusMessage = "验证码连续错误过多，配对请求已锁定，请稍后重新发起请求。";
         }
         else if (string.Equals(eventType, "pairing.expired", StringComparison.OrdinalIgnoreCase) ||
                  string.Equals(eventType, "pairing_expired", StringComparison.OrdinalIgnoreCase))
         {
             ClearActivePairing();
-            StatusMessage = "Pairing request expired.";
+            StatusMessage = "配对请求已超时过期。";
+        }
+        else if (string.Equals(eventType, "pairing.cancelled", StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(eventType, "pairing_cancelled", StringComparison.OrdinalIgnoreCase))
+        {
+            ClearActivePairing();
+            StatusMessage = "配对请求已取消。";
         }
         else if (string.Equals(eventType, "pairing.failed", StringComparison.OrdinalIgnoreCase) ||
                  string.Equals(eventType, "pairing_failed", StringComparison.OrdinalIgnoreCase))
         {
-            var msg = "Pairing failed.";
+            int? remainingAttempts = null;
+            string? msg = null;
             if (!string.IsNullOrWhiteSpace(dataJson))
             {
                 try
                 {
                     using var doc = JsonDocument.Parse(dataJson);
-                    if (doc.RootElement.TryGetProperty("message", out var p))
+                    if (doc.RootElement.TryGetProperty("remainingAttempts", out var raProp) && raProp.TryGetInt32(out var ra))
                     {
-                        var s = p.GetString();
-                        if (!string.IsNullOrWhiteSpace(s)) msg = $"Pairing failed: {s}";
+                        remainingAttempts = ra;
+                    }
+                    if (doc.RootElement.TryGetProperty("message", out var mProp))
+                    {
+                        msg = mProp.GetString();
                     }
                 }
                 catch { }
             }
-            StatusMessage = msg;
+
+            if (remainingAttempts.HasValue)
+            {
+                StatusMessage = $"配对码校验失败，剩余尝试次数：{remainingAttempts.Value}";
+            }
+            else
+            {
+                StatusMessage = msg ?? "配对码校验失败，请核对后重试。";
+            }
         }
         else if (string.Equals(eventType, "device.updated", StringComparison.OrdinalIgnoreCase) ||
-                 string.Equals(eventType, "device_updated", StringComparison.OrdinalIgnoreCase) ||
-                 string.Equals(eventType, "device.revoked", StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(eventType, "device_updated", StringComparison.OrdinalIgnoreCase))
+        {
+            StatusMessage = "设备名称已更新。";
+            await RefreshDevicesAsync();
+        }
+        else if (string.Equals(eventType, "device.revoked", StringComparison.OrdinalIgnoreCase) ||
                  string.Equals(eventType, "device_revoked", StringComparison.OrdinalIgnoreCase))
         {
-            if (eventType.EndsWith("revoked", StringComparison.OrdinalIgnoreCase))
-            {
-                StatusMessage = "Device revoked.";
-            }
+            StatusMessage = "设备访问权限已成功撤销。";
             await RefreshDevicesAsync();
         }
     }
-
     public async Task RefreshDevicesAsync()
     {
         try
@@ -244,7 +260,7 @@ public class DevicePairingViewModel : INotifyPropertyChanged, IDisposable
         }
         catch (Exception ex)
         {
-            StatusMessage = $"Failed to refresh devices: {ex.Message}";
+            StatusMessage = $"刷新设备列表失败：{ex.Message}";
         }
     }
 
@@ -261,7 +277,11 @@ public class DevicePairingViewModel : INotifyPropertyChanged, IDisposable
             {
                 using var doc = JsonDocument.Parse(dataJson);
                 var root = doc.RootElement;
-                if (root.TryGetProperty("pairingId", out var pIdProp) || root.TryGetProperty("pairing_id", out pIdProp))
+                if (root.TryGetProperty("requestId", out var rIdProp))
+                {
+                    pairingId = rIdProp.GetString();
+                }
+                if (string.IsNullOrWhiteSpace(pairingId) && (root.TryGetProperty("pairingId", out var pIdProp) || root.TryGetProperty("pairing_id", out pIdProp)))
                 {
                     pairingId = pIdProp.GetString();
                 }
@@ -295,8 +315,9 @@ public class DevicePairingViewModel : INotifyPropertyChanged, IDisposable
         {
             CurrentPairingId = pairingId;
             CurrentPairingCode = code;
-            CurrentPairingDeviceName = string.IsNullOrWhiteSpace(deviceName) ? "Device" : deviceName;
+            CurrentPairingDeviceName = string.IsNullOrWhiteSpace(deviceName) ? "未知设备" : deviceName;
             PairingExpiresAt = expiresAt;
+            StatusMessage = $"收到设备【{CurrentPairingDeviceName}】的配对请求，请在手机端输入上方配对码。";
             StartCountdown(expiresAt.Value);
         }
         else
@@ -411,7 +432,8 @@ public class DevicePairingViewModel : INotifyPropertyChanged, IDisposable
         try
         {
             await _client.CancelPairingRequestAsync(CurrentPairingId);
-            StatusMessage = "Pairing request cancelled.";
+            StatusMessage = "配对请求已取消。";
+            ClearActivePairing();
             await InitializeAsync();
         }
         finally
@@ -426,7 +448,7 @@ public class DevicePairingViewModel : INotifyPropertyChanged, IDisposable
         try
         {
             await _client.UpdateDeviceNameAsync(deviceId, newName);
-            StatusMessage = $"Device renamed to '{newName}'.";
+            StatusMessage = $"设备已重命名为【{newName}】。";
             await InitializeAsync();
         }
         finally
@@ -441,7 +463,7 @@ public class DevicePairingViewModel : INotifyPropertyChanged, IDisposable
         try
         {
             await _client.RevokeDeviceAsync(deviceId);
-            StatusMessage = $"Device '{deviceId}' revoked. Active session terminated immediately.";
+            StatusMessage = $"已撤销设备【{deviceId}】的访问凭证，活动连接已立即终止。";
             await InitializeAsync();
         }
         finally

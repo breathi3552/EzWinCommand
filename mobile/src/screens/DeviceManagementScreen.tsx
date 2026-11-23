@@ -59,11 +59,10 @@ export const DeviceManagementScreen: React.FC<DeviceManagementScreenProps> = ({
     <ScrollView style={styles.container} contentContainerStyle={styles.content}>
       <View style={styles.header}>
         <TouchableOpacity onPress={onExit} style={styles.backButton}>
-          <Text style={styles.backButtonText}>← Back</Text>
+          <Text style={styles.backButtonText}>← 返回</Text>
         </TouchableOpacity>
-        <Text style={styles.title}>Paired Devices</Text>
+        <Text style={styles.title}>已配对设备</Text>
       </View>
-
       {controller.errorMessage ? (
         <View style={styles.errorBanner}>
           <Text style={styles.errorText}>{controller.errorMessage}</Text>
@@ -81,26 +80,25 @@ export const DeviceManagementScreen: React.FC<DeviceManagementScreenProps> = ({
                   <Text style={styles.deviceName}>{device.deviceName}</Text>
                   {device.isCurrent ? (
                     <View style={styles.currentBadge}>
-                      <Text style={styles.currentBadgeText}>This Device</Text>
+                      <Text style={styles.currentBadgeText}>当前设备</Text>
                     </View>
                   ) : null}
                 </View>
                 <Text style={styles.deviceId}>ID: {device.deviceId}</Text>
               </View>
-
               <View style={styles.actionRow}>
                 <TouchableOpacity
                   style={styles.btnSecondary}
                   onPress={() => handleStartRename(device)}
                 >
-                  <Text style={styles.btnSecondaryText}>Rename</Text>
+                  <Text style={styles.btnSecondaryText}>重命名</Text>
                 </TouchableOpacity>
 
                 <TouchableOpacity
                   style={styles.btnDanger}
                   onPress={() => setRevokingDevice(device)}
                 >
-                  <Text style={styles.btnDangerText}>Revoke</Text>
+                  <Text style={styles.btnDangerText}>移除授权</Text>
                 </TouchableOpacity>
               </View>
             </View>
@@ -112,7 +110,7 @@ export const DeviceManagementScreen: React.FC<DeviceManagementScreenProps> = ({
       <Modal visible={renamingDevice !== null} transparent animationType="fade">
         <View style={styles.modalOverlay}>
           <View style={styles.modalContent}>
-            <Text style={styles.modalTitle}>Rename Device</Text>
+            <Text style={styles.modalTitle}>重命名设备</Text>
             <TextInput
               style={styles.input}
               value={renameInput}
@@ -124,13 +122,13 @@ export const DeviceManagementScreen: React.FC<DeviceManagementScreenProps> = ({
                 style={styles.btnSecondary}
                 onPress={() => setRenamingDevice(null)}
               >
-                <Text style={styles.btnSecondaryText}>Cancel</Text>
+                <Text style={styles.btnSecondaryText}>取消</Text>
               </TouchableOpacity>
               <TouchableOpacity
                 style={styles.btnPrimary}
                 onPress={handleConfirmRename}
               >
-                <Text style={styles.btnPrimaryText}>Save</Text>
+                <Text style={styles.btnPrimaryText}>保存</Text>
               </TouchableOpacity>
             </View>
           </View>
@@ -142,25 +140,25 @@ export const DeviceManagementScreen: React.FC<DeviceManagementScreenProps> = ({
         <View style={styles.modalOverlay}>
           <View style={styles.modalContent}>
             <Text style={styles.modalTitle}>
-              {revokingDevice?.isCurrent ? "Revoke This Device?" : "Revoke Device?"}
+              {revokingDevice?.isCurrent ? "移除本机访问授权？" : "移除设备访问授权？"}
             </Text>
             <Text style={styles.modalSubtitle}>
               {revokingDevice?.isCurrent
-                ? "This will delete the local key, disconnect the session, and return to the connection page."
-                : `Are you sure you want to revoke '${revokingDevice?.deviceName}'? It will no longer be able to control this PC.`}
+                ? "此操作将清除本机的配对凭据并断开连接，返回连接页面。"
+                : "确定要移除设备“" + (revokingDevice?.deviceName || "") + "”的访问授权吗？移除后该设备将无法再控制此电脑。"}
             </Text>
             <View style={styles.modalButtons}>
               <TouchableOpacity
                 style={styles.btnSecondary}
                 onPress={() => setRevokingDevice(null)}
               >
-                <Text style={styles.btnSecondaryText}>Cancel</Text>
+                <Text style={styles.btnSecondaryText}>取消</Text>
               </TouchableOpacity>
               <TouchableOpacity
                 style={styles.btnDangerModal}
                 onPress={handleConfirmRevoke}
               >
-                <Text style={styles.btnDangerModalText}>Revoke</Text>
+                <Text style={styles.btnDangerModalText}>确认移除</Text>
               </TouchableOpacity>
             </View>
           </View>

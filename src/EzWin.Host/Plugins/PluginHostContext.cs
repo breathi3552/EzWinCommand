@@ -29,14 +29,44 @@ public class PluginHostContext : IPluginHostContext
 
     public ILogger Logger => _logger;
 
+    public event Action<string, System.Text.Json.JsonElement>? PeerStateChanged;
+
+    internal void NotifyPeerStateChanged(string sourcePluginId, System.Text.Json.JsonElement state)
+    {
+        try
+        {
+            PeerStateChanged?.Invoke(sourcePluginId, state);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Error invoking PeerStateChanged handler for plugin '{PluginId}' from source '{SourcePluginId}'", _pluginId, sourcePluginId);
+        }
+    }
+
     public void PublishState(object state)
     {
         _stateHub.PublishState(_pluginId, state);
+        _pluginManager.BroadcastPeerStateChanged(_pluginId, state);
     }
 
     public string? GetConfigJson()
     {
         return _pluginManager.GetPluginConfigJson(_pluginId);
+    }
+
+    public Task SaveConfigAsync(System.Text.Json.JsonElement config, CancellationToken cancellationToken = default)
+    {
+        return _pluginManager.SavePluginConfigFromPluginAsync(_pluginId, config, cancellationToken);
+    }
+
+    public System.Text.Json.JsonElement? GetPeerPluginState(string pluginId)
+    {
+        return _pluginManager.GetPeerPluginState(pluginId);
+    }
+
+    public void NotifyCatalogChanged()
+    {
+        _pluginManager.NotifyPluginCatalogChanged(_pluginId);
     }
 
     public void ReportFault(string message, Exception? exception = null)

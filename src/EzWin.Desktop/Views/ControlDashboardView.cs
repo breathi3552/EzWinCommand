@@ -23,14 +23,42 @@ public class ControlDashboardView : UserControl
         var scroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
         var rootPanel = new StackPanel { Margin = new Thickness(16) };
 
+        var topBar = new Grid { Margin = new Thickness(0, 0, 0, 16) };
+        topBar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        topBar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
         var header = new TextBlock
         {
-            Text = "Plugin Control Panel",
+            Text = "插件控制面板",
             FontSize = 22,
             FontWeight = FontWeights.SemiBold,
-            Margin = new Thickness(0, 0, 0, 16)
+            VerticalAlignment = VerticalAlignment.Center
         };
-        rootPanel.Children.Add(header);
+        Grid.SetColumn(header, 0);
+        topBar.Children.Add(header);
+
+        var btnRefresh = new Button
+        {
+            Content = "刷新状态",
+            Padding = new Thickness(12, 6, 12, 6),
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        btnRefresh.Click += async (_, _) =>
+        {
+            btnRefresh.IsEnabled = false;
+            try
+            {
+                await _vm.RefreshAllAsync();
+            }
+            finally
+            {
+                btnRefresh.IsEnabled = true;
+            }
+        };
+        Grid.SetColumn(btnRefresh, 1);
+        topBar.Children.Add(btnRefresh);
+
+        rootPanel.Children.Add(topBar);
 
         // Error banner
         var bannerGrid = new Grid
@@ -54,7 +82,7 @@ public class ControlDashboardView : UserControl
 
         var dismissBtn = new Button
         {
-            Content = "Dismiss",
+            Content = "关闭提示",
             VerticalAlignment = VerticalAlignment.Center
         };
         dismissBtn.Click += (_, _) => _vm.DismissError();
@@ -133,7 +161,7 @@ public class ControlDashboardView : UserControl
         {
             _cardsContainer.Children.Add(new TextBlock
             {
-                Text = "No active plugins loaded. Enable plugins in the Plugin Management tab.",
+                Text = "暂无运行中的插件，请在【插件管理】页面中启用所需插件。",
                 Foreground = new SolidColorBrush(Colors.Gray),
                 Margin = new Thickness(0, 16, 0, 0)
             });

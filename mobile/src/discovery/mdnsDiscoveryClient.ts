@@ -9,10 +9,17 @@ export interface DiscoveredServiceRaw {
   host: string;
   port: number;
   addresses?: string[];
+  serverId?: string;
+  serverName?: string;
+  apiVersion?: string;
+  txt?: Record<string, string>;
 }
 
 export interface IMdnsScannerAdapter {
-  startScan(onServiceFound: (service: DiscoveredServiceRaw) => void): () => void;
+  startScan(
+    onServiceFound: (service: DiscoveredServiceRaw) => void,
+    onServiceRemoved?: (serviceNameOrId: string) => void
+  ): () => void;
 }
 
 export interface DiscoveredServer {
@@ -72,14 +79,23 @@ export class MdnsDiscoveryClient {
 
     const scanId = ++this.currentScanId;
 
-    const stop = this.adapter.startScan(async (service: DiscoveredServiceRaw) => {
-      // If scan has ended or been superseded, discard immediately (NET-15)
-      if (this.currentScanId !== scanId || !this.isDiscovering()) {
-        return;
-      }
+    const stop = this.adapter.startScan(
+      async (service: DiscoveredServiceRaw) => {
+        // If scan has ended or been superseded, discard immediately (NET-15)
+        if (this.currentScanId !== scanId || !this.isDiscovering()) {
+          return;
+        }
 
-      await this.handleServiceFound(scanId, service);
-    });
+        await this.handleServiceFound(scanId, service);
+      },
+      (serviceNameOrId: string) => {
+        if (this.currentScanId !== scanId || !this.isDiscovering()) {
+          return;
+        }
+
+        this.handleServiceRemoved(serviceNameOrId);
+      }
+    );
 
     this.stopScanHandle = stop;
   }
@@ -138,6 +154,29 @@ export class MdnsDiscoveryClient {
       this.notifyListeners();
     } catch {
       // Identity probe failed or protocol version mismatch; ignore this candidate
+    }
+  }
+  private handleServiceRemoved(serviceNameOrId: string): void {
+    if (!serviceNameOrId) return;
+    const target = serviceNameOrId.trim().toLowerCase();
+    let removedAny = false;
+
+    for (const [id, server] of this.discoveredServers.entries()) {
+      const serverId = id.toLowerCase();
+      const displayName = (server.displayName || "").toLowerCase();
+      if (
+        serverId === target ||
+        displayName === target ||
+        target.includes(serverId) ||
+        target.includes(displayName)
+      ) {
+        this.discoveredServers.delete(id);
+        removedAny = true;
+      }
+    }
+
+    if (removedAny) {
+      this.notifyListeners();
     }
   }
 }

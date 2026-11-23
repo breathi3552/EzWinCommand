@@ -85,3 +85,12 @@ public class PairingCompleteResponse
     [JsonPropertyName("protocolVersion")]
     public string ProtocolVersion { get; set; } = "v3";
 }
+
+public class PairingCancelRequest
+{
+    [JsonPropertyName("requestId")]
+    public string? RequestId { get; set; }
+
+    [JsonPropertyName("pairingId")]
+    public string? PairingId { get; set; }
+}

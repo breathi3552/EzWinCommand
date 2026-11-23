@@ -28,7 +28,7 @@ public class DevicePairingView : UserControl
 
         var header = new TextBlock
         {
-            Text = "Device Pairing & Access Control",
+            Text = "设备配对与访问控制",
             FontSize = 22,
             FontWeight = FontWeights.SemiBold,
             Margin = new Thickness(0, 0, 0, 16)
@@ -49,7 +49,7 @@ public class DevicePairingView : UserControl
         var connStack = new StackPanel();
         connStack.Children.Add(new TextBlock
         {
-            Text = "Server Connection Info (LAN)",
+            Text = "服务端连接信息 (局域网)",
             FontWeight = FontWeights.Bold,
             FontSize = 14,
             Margin = new Thickness(0, 0, 0, 8)
@@ -57,7 +57,7 @@ public class DevicePairingView : UserControl
 
         _serverHostText = new TextBlock
         {
-            Text = "Host: --",
+            Text = "主机地址: --",
             FontSize = 12,
             FontWeight = FontWeights.SemiBold,
             Foreground = new SolidColorBrush(Colors.DarkSlateBlue),
@@ -67,7 +67,7 @@ public class DevicePairingView : UserControl
 
         _lanUrlsText = new TextBlock
         {
-            Text = "Connecting...",
+            Text = "正在连接服务端...",
             FontSize = 12,
             Foreground = new SolidColorBrush(Colors.DimGray),
             TextWrapping = TextWrapping.Wrap
@@ -91,7 +91,7 @@ public class DevicePairingView : UserControl
         var cardStack = new StackPanel();
         cardStack.Children.Add(new TextBlock
         {
-            Text = "Active Pairing Request",
+            Text = "待处理配对请求",
             FontWeight = FontWeights.Bold,
             FontSize = 14,
             Margin = new Thickness(0, 0, 0, 8)
@@ -99,17 +99,18 @@ public class DevicePairingView : UserControl
 
         _codeText = new TextBlock
         {
-            Text = "----",
-            FontSize = 36,
+            Text = "- - - -",
+            FontSize = 48,
             FontWeight = FontWeights.Bold,
             Foreground = new SolidColorBrush(Colors.DarkBlue),
-            Margin = new Thickness(0, 4, 0, 8)
+            Margin = new Thickness(0, 4, 0, 8),
+            HorizontalAlignment = HorizontalAlignment.Left
         };
         cardStack.Children.Add(_codeText);
 
         _pairInfoText = new TextBlock
         {
-            Text = "No active pairing request. Initiate pairing from EzWinCommand on your phone.",
+            Text = "当前无待处理配对请求。请在手机端打开 EzWinCommand 并发起配对。",
             Foreground = new SolidColorBrush(Colors.DimGray),
             Margin = new Thickness(0, 0, 0, 8)
         };
@@ -117,7 +118,7 @@ public class DevicePairingView : UserControl
 
         var btnCancelPairing = new Button
         {
-            Content = "Cancel Request",
+            Content = "取消配对请求",
             HorizontalAlignment = HorizontalAlignment.Left,
             Padding = new Thickness(8, 4, 8, 4)
         };
@@ -131,7 +132,7 @@ public class DevicePairingView : UserControl
         var devHeaderStack = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 8, 0, 8) };
         devHeaderStack.Children.Add(new TextBlock
         {
-            Text = "Paired Devices",
+            Text = "已配对设备",
             FontSize = 16,
             FontWeight = FontWeights.SemiBold,
             VerticalAlignment = VerticalAlignment.Center
@@ -139,7 +140,7 @@ public class DevicePairingView : UserControl
 
         var btnRefresh = new Button
         {
-            Content = "Refresh",
+            Content = "刷新列表",
             Margin = new Thickness(12, 0, 0, 0),
             Padding = new Thickness(8, 2, 8, 2)
         };
@@ -193,15 +194,15 @@ public class DevicePairingView : UserControl
     private void UpdateServerConnectionInfo()
     {
         var host = string.IsNullOrWhiteSpace(_vm.ServerDisplayName) ? "EzWin PC" : _vm.ServerDisplayName;
-        _serverHostText.Text = $"Host: {host} (Port {_vm.ServerPort})";
+        _serverHostText.Text = $"主机名: {host} (端口 {_vm.ServerPort})";
 
         if (_vm.LanConnectionUrls.Count > 0)
         {
-            _lanUrlsText.Text = $"LAN Addresses: {string.Join("  |  ", _vm.LanConnectionUrls)}";
+            _lanUrlsText.Text = $"局域网访问地址: {string.Join("  |  ", _vm.LanConnectionUrls)}";
         }
         else
         {
-            _lanUrlsText.Text = $"LAN Addresses: http://127.0.0.1:{_vm.ServerPort}";
+            _lanUrlsText.Text = $"局域网访问地址: http://127.0.0.1:{_vm.ServerPort}";
         }
     }
 
@@ -209,17 +210,18 @@ public class DevicePairingView : UserControl
     {
         if (!string.IsNullOrWhiteSpace(_vm.CurrentPairingCode))
         {
-            _codeText.Text = _vm.CurrentPairingCode;
-            var dev = _vm.CurrentPairingDeviceName ?? "Phone";
+            var code = _vm.CurrentPairingCode ?? string.Empty;
+            _codeText.Text = code.Length == 4 ? $"{code[0]}  {code[1]}  {code[2]}  {code[3]}" : code;
+            var dev = _vm.CurrentPairingDeviceName ?? "移动设备";
             var remaining = _vm.RemainingSeconds;
-            var expires = _vm.PairingExpiresAt.HasValue ? $" (Expires {_vm.PairingExpiresAt.Value:T})" : string.Empty;
-            _pairInfoText.Text = $"Device: {dev} | Remaining: {remaining}s{expires}";
+            _pairInfoText.Text = $"请求设备：{dev}  |  有效时间剩余：{remaining} 秒";
             _activePairingCard.Visibility = Visibility.Visible;
         }
         else
         {
-            _codeText.Text = "----";
-            _pairInfoText.Text = "No active pairing request. Scan QR code or search server in the Android app to pair.";
+            _codeText.Text = "- - - -";
+            _pairInfoText.Text = "当前无待处理配对请求。请在手机端打开 EzWinCommand 并发起配对。";
+            _activePairingCard.Visibility = Visibility.Collapsed;
         }
     }
 
@@ -230,7 +232,7 @@ public class DevicePairingView : UserControl
         {
             _devicesListPanel.Children.Add(new TextBlock
             {
-                Text = "No paired devices yet.",
+                Text = "暂无已授权设备。",
                 Foreground = new SolidColorBrush(Colors.Gray),
                 Margin = new Thickness(0, 8, 0, 0)
             });
@@ -261,7 +263,7 @@ public class DevicePairingView : UserControl
             });
             info.Children.Add(new TextBlock
             {
-                Text = $"ID: {dev.DeviceId} | Paired: {dev.CreatedAt:g}" + (dev.LastSeenAt != default ? $" | Last Seen: {dev.LastSeenAt:g}" : ""),
+                Text = $"设备 ID: {dev.DeviceId} | 配对时间: {dev.CreatedAt.ToLocalTime():yyyy-MM-dd HH:mm}" + (dev.LastSeenAt != default ? $" | 最后活动: {dev.LastSeenAt.ToLocalTime():yyyy-MM-dd HH:mm}" : ""),
                 Foreground = new SolidColorBrush(Colors.DarkGray),
                 FontSize = 11
             });
@@ -272,7 +274,7 @@ public class DevicePairingView : UserControl
 
             var btnRename = new Button
             {
-                Content = "Rename",
+                Content = "重命名",
                 Margin = new Thickness(0, 0, 6, 0),
                 Padding = new Thickness(6, 2, 6, 2)
             };
@@ -283,10 +285,10 @@ public class DevicePairingView : UserControl
                     var txt = new TextBox { Text = dev.DeviceName, Margin = new Thickness(0, 8, 0, 0) };
                     var dialog = new ContentDialog
                     {
-                        Title = "Rename Device",
+                        Title = "重命名设备",
                         Content = txt,
-                        PrimaryButtonText = "OK",
-                        CloseButtonText = "Cancel",
+                        PrimaryButtonText = "确认",
+                        CloseButtonText = "取消",
                         XamlRoot = XamlRoot
                     };
                     var res = await dialog.ShowAsync();
@@ -300,7 +302,7 @@ public class DevicePairingView : UserControl
 
             var btnRevoke = new Button
             {
-                Content = "Revoke Access",
+                Content = "撤销授权",
                 Padding = new Thickness(6, 2, 6, 2)
             };
             btnRevoke.Click += async (_, _) =>
@@ -309,10 +311,10 @@ public class DevicePairingView : UserControl
                 {
                     var dialog = new ContentDialog
                     {
-                        Title = "Confirm Revoke",
-                        Content = $"Are you sure you want to revoke access for '{dev.DeviceName}'?",
-                        PrimaryButtonText = "Yes",
-                        CloseButtonText = "No",
+                        Title = "确认撤销设备授权",
+                        Content = $"确定要撤销设备【{dev.DeviceName}】的访问授权吗？撤销后该设备将无法控制本机。",
+                        PrimaryButtonText = "确认撤销",
+                        CloseButtonText = "取消",
                         XamlRoot = XamlRoot
                     };
                     var res = await dialog.ShowAsync();

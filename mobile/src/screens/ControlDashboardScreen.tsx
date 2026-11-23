@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import {
   ActivityIndicator,
+  RefreshControl,
   ScrollView,
   StyleSheet,
   Text,
@@ -37,9 +38,42 @@ export const ControlDashboardScreen: React.FC<ControlDashboardScreenProps> = ({
 
   const isConnected = controller.status === "connected";
   const isReconnecting = controller.status === "reconnecting";
+  const isTerminated = controller.status === "terminated";
+
+  if (isTerminated) {
+    return (
+      <ScrollView style={styles.container} contentContainerStyle={styles.content}>
+        <View style={styles.terminatedContainer}>
+          <Text style={styles.terminatedIcon}>⚠️</Text>
+          <Text style={styles.terminatedTitle}>访问授权已失效</Text>
+          <Text style={styles.terminatedSubtitle}>
+            此设备的访问授权已被电脑端移除或已失效。
+          </Text>
+          <TouchableOpacity
+            style={styles.terminatedBtn}
+            onPress={async () => {
+              await controller.handleAcknowledgeTerminated();
+              onDisconnect?.();
+            }}
+          >
+            <Text style={styles.terminatedBtnText}>返回连接页</Text>
+          </TouchableOpacity>
+        </View>
+      </ScrollView>
+    );
+  }
 
   return (
-    <ScrollView style={styles.container} contentContainerStyle={styles.content}>
+    <ScrollView
+      style={styles.container}
+      contentContainerStyle={styles.content}
+      refreshControl={
+        <RefreshControl
+          refreshing={controller.isRefreshing}
+          onRefresh={() => controller.refreshAll()}
+        />
+      }
+    >
       {/* Top Header */}
       <View style={styles.header}>
         <View style={styles.headerLeft}>
@@ -66,6 +100,15 @@ export const ControlDashboardScreen: React.FC<ControlDashboardScreenProps> = ({
         </View>
 
         <View style={styles.headerRight}>
+          <TouchableOpacity
+            style={styles.headerBtn}
+            onPress={() => controller.refreshAll()}
+            disabled={controller.isRefreshing}
+          >
+            <Text style={styles.headerBtnText}>
+              {controller.isRefreshing ? "刷新中" : "刷新"}
+            </Text>
+          </TouchableOpacity>
           {onOpenDevices && (
             <TouchableOpacity
               style={styles.headerBtn}
@@ -82,6 +125,19 @@ export const ControlDashboardScreen: React.FC<ControlDashboardScreenProps> = ({
           </TouchableOpacity>
         </View>
       </View>
+      {/* Error Banner */}
+      {controller.errorMessage ? (
+        <View style={styles.errorBanner}>
+          <Text style={styles.errorText}>{controller.errorMessage}</Text>
+          <TouchableOpacity
+            style={styles.errorDismissBtn}
+            onPress={() => controller.setErrorMessage(null)}
+          >
+            <Text style={styles.errorDismissText}>关闭</Text>
+          </TouchableOpacity>
+        </View>
+      ) : null}
+
 
       {/* Reconnecting Warning */}
       {isReconnecting && (
@@ -110,6 +166,7 @@ export const ControlDashboardScreen: React.FC<ControlDashboardScreenProps> = ({
               pluginState={controller.states[plugin.id]}
               executor={(pId, cId, args) => controller.executeCommand(pId, cId, args)}
               baseUrl={controller.hostUrl}
+              onError={(msg) => controller.setErrorMessage(msg)}
             />
           ))}
         </View>
@@ -211,6 +268,70 @@ const styles = StyleSheet.create({
   reconnectingText: {
     color: "#92400e",
     fontSize: 13,
+  },
+  errorBanner: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    backgroundColor: "#fee2e2",
+    borderWidth: 1,
+    borderColor: "#fca5a5",
+    padding: 12,
+    borderRadius: 8,
+    marginBottom: 16,
+  },
+  errorText: {
+    flex: 1,
+    color: "#b91c1c",
+    fontSize: 13,
+    marginRight: 8,
+  },
+  errorDismissBtn: {
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+  },
+  errorDismissText: {
+    color: "#b91c1c",
+    fontSize: 13,
+    fontWeight: "600",
+  },
+  terminatedContainer: {
+    padding: 32,
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: "#ffffff",
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: "#fca5a5",
+    marginTop: 40,
+  },
+  terminatedIcon: {
+    fontSize: 48,
+    marginBottom: 16,
+  },
+  terminatedTitle: {
+    fontSize: 20,
+    fontWeight: "bold",
+    color: "#b91c1c",
+    marginBottom: 8,
+  },
+  terminatedSubtitle: {
+    fontSize: 14,
+    color: "#64748b",
+    textAlign: "center",
+    lineHeight: 20,
+    marginBottom: 24,
+  },
+  terminatedBtn: {
+    backgroundColor: "#2563eb",
+    paddingHorizontal: 24,
+    paddingVertical: 12,
+    borderRadius: 8,
+  },
+  terminatedBtnText: {
+    color: "#ffffff",
+    fontSize: 15,
+    fontWeight: "600",
   },
   pluginList: {
     gap: 4,

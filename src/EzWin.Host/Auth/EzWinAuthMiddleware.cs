@@ -24,27 +24,21 @@ public class EzWinAuthMiddleware
     public async Task InvokeAsync(HttpContext context, IDeviceStore deviceStore)
     {
         var path = context.Request.Path.Value ?? string.Empty;
-
-        // Only enforce auth on /api/v3 routes
-        if (!path.StartsWith("/api/v3", StringComparison.OrdinalIgnoreCase))
-        {
-            await _next(context);
-            return;
-        }
-
         var isLoopback = DetermineIsLoopback(context);
         context.Items[IsLoopbackItemKey] = isLoopback;
 
-        // 1. Admin endpoints strictly require loopback
-        if (path.StartsWith("/api/v3/admin", StringComparison.OrdinalIgnoreCase))
+        // 1. Admin & System management endpoints strictly require loopback
+        if (path.StartsWith("/api/v3/admin", StringComparison.OrdinalIgnoreCase) ||
+            path.StartsWith("/api/system", StringComparison.OrdinalIgnoreCase) ||
+            path.StartsWith("/api/v3/system", StringComparison.OrdinalIgnoreCase))
         {
             if (!isLoopback)
             {
-                _logger.LogWarning("Forbidden access to admin endpoint '{Path}' from remote IP {RemoteIp}",
+                _logger.LogWarning("Forbidden access to management endpoint '{Path}' from remote IP {RemoteIp}",
                     path, context.Connection.RemoteIpAddress);
                 context.Response.StatusCode = StatusCodes.Status403Forbidden;
                 context.Response.ContentType = "application/json";
-                await context.Response.WriteAsJsonAsync(new { message = "Admin endpoints are restricted to local loopback." });
+                await context.Response.WriteAsJsonAsync(new { message = "Management endpoints are restricted to local loopback." });
                 return;
             }
 
@@ -54,6 +48,13 @@ public class EzWinAuthMiddleware
 
         // 2. Public unauthenticated endpoints
         if (IsPublicEndpoint(context.Request.Method, path))
+        {
+            await _next(context);
+            return;
+        }
+
+        // Only enforce device auth on /api/v3 routes
+        if (!path.StartsWith("/api/v3", StringComparison.OrdinalIgnoreCase))
         {
             await _next(context);
             return;
@@ -97,15 +98,6 @@ public class EzWinAuthMiddleware
 
     private static bool DetermineIsLoopback(HttpContext context)
     {
-        // Support testing header: X-EzWin-Simulated-Remote-Ip
-        if (context.Request.Headers.TryGetValue("X-EzWin-Simulated-Remote-Ip", out var simulatedIpStr))
-        {
-            if (IPAddress.TryParse(simulatedIpStr, out var simulatedIp))
-            {
-                return IPAddress.IsLoopback(simulatedIp);
-            }
-        }
-
         var remoteIp = context.Connection.RemoteIpAddress;
         if (remoteIp == null)
         {
@@ -118,13 +110,20 @@ public class EzWinAuthMiddleware
 
     private static bool IsPublicEndpoint(string method, string path)
     {
-        if (HttpMethods.IsGet(method) && string.Equals(path, "/api/v3/identity", StringComparison.OrdinalIgnoreCase))
+        if (HttpMethods.IsGet(method) &&
+            (string.Equals(path, "/ping", StringComparison.OrdinalIgnoreCase) ||
+             string.Equals(path, "/api/ping", StringComparison.OrdinalIgnoreCase) ||
+             string.Equals(path, "/api/v3/ping", StringComparison.OrdinalIgnoreCase) ||
+             string.Equals(path, "/api/v3/identity", StringComparison.OrdinalIgnoreCase) ||
+             path.StartsWith("/api/v3/resources/", StringComparison.OrdinalIgnoreCase)))
         {
             return true;
         }
 
         if (HttpMethods.IsPost(method) &&
-            (string.Equals(path, "/api/v3/pairing/request", StringComparison.OrdinalIgnoreCase) ||
+            (string.Equals(path, "/api/pair/cancel", StringComparison.OrdinalIgnoreCase) ||
+             string.Equals(path, "/api/v3/pairing/cancel", StringComparison.OrdinalIgnoreCase) ||
+             string.Equals(path, "/api/v3/pairing/request", StringComparison.OrdinalIgnoreCase) ||
              string.Equals(path, "/api/v3/pairing/complete", StringComparison.OrdinalIgnoreCase)))
         {
             return true;

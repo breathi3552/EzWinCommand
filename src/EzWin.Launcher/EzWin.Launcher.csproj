@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <RootNamespace>EzWin.Launcher</RootNamespace>
+    <AssemblyName>EzWinCommand</AssemblyName>
+    <Description>EzWinCommand 顶层统一启动器：无控制台黑框，按需静默拉起后台宿主并呈现桌面管理界面，支持 --background 静默启动。</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\EzWin.Protocol\EzWin.Protocol.csproj" />
+  </ItemGroup>
+</Project>

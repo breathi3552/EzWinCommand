@@ -32,9 +32,9 @@ export class DeviceManagementController {
 
     try {
       this.devices = await this.connectionRepo.getDevices();
-    } catch (err: any) {
-      this.errorMessage = err.message || "Failed to load paired devices";
-    } finally {
+    } catch (err: unknown) {
+      this.errorMessage =
+        err instanceof Error ? err.message : "加载已配对设备失败";
       this.isLoading = false;
       this.notify();
     }
@@ -43,7 +43,7 @@ export class DeviceManagementController {
   public async renameDevice(deviceId: string, newName: string): Promise<void> {
     const trimmed = newName.trim();
     if (!trimmed) {
-      this.errorMessage = "Device name cannot be empty";
+      this.errorMessage = "设备名称不能为空";
       this.notify();
       return;
     }
@@ -55,9 +55,9 @@ export class DeviceManagementController {
     try {
       await this.connectionRepo.renameDevice(deviceId, trimmed);
       await this.loadDevices();
-    } catch (err: any) {
-      this.errorMessage = err.message || "Failed to rename device";
-      this.isLoading = false;
+    } catch (err: unknown) {
+      this.errorMessage =
+        err instanceof Error ? err.message : "重命名设备失败";
       this.notify();
     }
   }
@@ -73,9 +73,9 @@ export class DeviceManagementController {
       if (this.connectionRepo.getState().status === "connected") {
         await this.loadDevices();
       }
-    } catch (err: any) {
-      this.errorMessage = err.message || "Failed to revoke device";
-      this.isLoading = false;
+    } catch (err: unknown) {
+      this.errorMessage =
+        err instanceof Error ? err.message : "移除设备授权失败";
       this.notify();
     }
   }

@@ -12,6 +12,7 @@
     <EnablePriGeneration>false</EnablePriGeneration>
     <IsPackable>false</IsPackable>
     <IsTestProject>true</IsTestProject>
+    <NoWarn>$(NoWarn);CS0436</NoWarn>
   </PropertyGroup>
 
   <ItemGroup>
@@ -34,12 +35,13 @@
     <ProjectReference Include="..\..\src\EzWin.Host\EzWin.Host.csproj" />
     <ProjectReference Include="..\..\src\EzWin.PluginAbstractions\EzWin.PluginAbstractions.csproj" />
     <ProjectReference Include="..\..\src\EzWin.Protocol\EzWin.Protocol.csproj" />
+    <ProjectReference Include="..\..\src\EzWin.Launcher\EzWin.Launcher.csproj" />
     <ProjectReference Include="..\..\plugins\EzWin.Plugin.OledScreenSaver\EzWin.Plugin.OledScreenSaver.csproj" />
+    <ProjectReference Include="..\..\plugins\EzWin.Plugin.MediaPlayback\EzWin.Plugin.MediaPlayback.csproj" />
+    <ProjectReference Include="..\..\plugins\EzWin.Plugin.AudioDevice\EzWin.Plugin.AudioDevice.csproj" />
+    <ProjectReference Include="..\..\plugins\EzWin.Plugin.ApplicationLauncher\EzWin.Plugin.ApplicationLauncher.csproj" />
+    <ProjectReference Include="..\..\plugins\EzWin.Plugin.EsportsMode\EzWin.Plugin.EsportsMode.csproj" />
     <ProjectReference Include="..\TestPlugins\TestPluginA\TestPluginA.csproj" />
   </ItemGroup>
 
-  <ItemGroup>
-    <Compile Include="..\EzWin.Plugins.Tests\Fakes\FakeOledScreenSaverBackend.cs" Link="Fakes\FakeOledScreenSaverBackend.cs" />
-    <Compile Include="..\EzWin.Plugins.Tests\Fakes\TestPluginHostContext.cs" Link="Fakes\TestPluginHostContext.cs" />
-  </ItemGroup>
 </Project>

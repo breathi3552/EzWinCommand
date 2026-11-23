@@ -1,7 +1,9 @@
+using System.Runtime.InteropServices;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
+using EzWin.Plugin.EsportsMode.Internal;
 using EzWin.PluginAbstractions;
 using EzWin.PluginAbstractions.Ui;
 
@@ -11,6 +13,9 @@ public class EsportsModeConfig
 {
     [JsonPropertyName("yyRoomId")]
     public string? YyRoomId { get; set; }
+
+    [JsonPropertyName("yyPath")]
+    public string? YyPath { get; set; }
 
     [JsonPropertyName("steamPath")]
     public string? SteamPath { get; set; }
@@ -54,6 +59,12 @@ public class EsportsModePluginState
     [JsonPropertyName("yyRoomId")]
     public string? YyRoomId { get; set; }
 
+    [JsonPropertyName("yyPath")]
+    public string? YyPath { get; set; }
+
+    [JsonPropertyName("steamPath")]
+    public string? SteamPath { get; set; }
+
     [JsonPropertyName("enterAudioDevice")]
     public string? EnterAudioDevice { get; set; }
 
@@ -71,9 +82,28 @@ public class EsportsModePlugin : IPlugin
         Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
     };
 
+    private readonly IEsportsModeBackend _backend;
     private IPluginHostContext? _hostContext;
     private EsportsModeConfig _config = new();
     private readonly EsportsModePluginState _state = new();
+
+    public EsportsModePlugin() : this(CreateDefaultBackend())
+    {
+    }
+
+    public EsportsModePlugin(IEsportsModeBackend backend)
+    {
+        _backend = backend ?? throw new ArgumentNullException(nameof(backend));
+    }
+
+    private static IEsportsModeBackend CreateDefaultBackend()
+    {
+        if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
+        {
+            return new WindowsEsportsModeBackend();
+        }
+        return new FallbackEsportsModeBackend();
+    }
 
     public PluginDescriptor Describe()
     {
@@ -84,6 +114,7 @@ public class EsportsModePlugin : IPlugin
                 "type": "object",
                 "properties": {
                     "yyRoomId": { "type": ["string", "null"] },
+                    "yyPath": { "type": ["string", "null"] },
                     "steamPath": { "type": ["string", "null"] },
                     "steamEntryId": { "type": "string" },
                     "gameAppId": { "type": "string" },
@@ -102,6 +133,7 @@ public class EsportsModePlugin : IPlugin
                     Id = "enter_esports",
                     Title = "进入电竞模式",
                     Description = "依次切换耳机、唤起 YY 进房、启动 Steam 与游戏",
+                    TimeoutSeconds = 60,
                     ParametersSchema = """
                     {
                         "type": "object",
@@ -114,6 +146,7 @@ public class EsportsModePlugin : IPlugin
                     Id = "exit_esports",
                     Title = "退出电竞模式",
                     Description = "结束游戏与 YY 进程，恢复扬声器音频输出，保留 Steam",
+                    TimeoutSeconds = 60,
                     ParametersSchema = """
                     {
                         "type": "object",
@@ -131,6 +164,7 @@ public class EsportsModePlugin : IPlugin
                         "type": "object",
                         "properties": {
                             "yyRoomId": { "type": ["string", "null"] },
+                            "yyPath": { "type": ["string", "null"] },
                             "steamPath": { "type": ["string", "null"] },
                             "steamEntryId": { "type": "string" },
                             "enterAudioDevice": { "type": ["string", "null"] },
@@ -141,6 +175,12 @@ public class EsportsModePlugin : IPlugin
                         }
                     }
                     """
+                },
+                new()
+                {
+                    Id = "refresh_devices",
+                    Title = "刷新音频设备列表",
+                    Description = "从音频设备插件同步最新输出声卡列表"
                 }
             },
             Ui = new UiDescriptor
@@ -184,22 +224,39 @@ public class EsportsModePlugin : IPlugin
                                 new InputNode
                                 {
                                     Field = "yyRoomId",
+                                    Label = "YY 房间号",
                                     Placeholder = "YY 房间号（纯数字）",
                                     DefaultValue = "$state.yyRoomId"
+                                },
+                                new InputNode
+                                {
+                                    Field = "yyPath",
+                                    Label = "YY 可执行文件路径（可选）",
+                                    Placeholder = "YY.exe 路径（可选，留空使用系统协议）",
+                                    DefaultValue = "$state.yyPath"
+                                },
+                                new InputNode
+                                {
+                                    Field = "steamPath",
+                                    Label = "Steam 路径（留空自动探测）",
+                                    Placeholder = "Steam.exe 完整路径（留空自动探测）",
+                                    DefaultValue = "$state.steamPath"
                                 },
                                 new SelectNode
                                 {
                                     Field = "enterAudioDevice",
                                     Label = "进入音频设备",
                                     Value = "$state.enterAudioDevice",
-                                    OptionsBinding = "$state.audioOutputDevices"
+                                    OptionsBinding = "$state.audioOutputDevices",
+                                    Options = new List<SelectOption>(_state.AudioOutputDevices)
                                 },
                                 new SelectNode
                                 {
                                     Field = "exitAudioDevice",
                                     Label = "退出音频设备",
                                     Value = "$state.exitAudioDevice",
-                                    OptionsBinding = "$state.audioOutputDevices"
+                                    OptionsBinding = "$state.audioOutputDevices",
+                                    Options = new List<SelectOption>(_state.AudioOutputDevices)
                                 },
                                 new ButtonNode
                                 {
@@ -217,6 +274,7 @@ public class EsportsModePlugin : IPlugin
     public Task InitializeAsync(IPluginHostContext hostContext, CancellationToken cancellationToken)
     {
         _hostContext = hostContext;
+        _hostContext.PeerStateChanged += OnPeerStateChanged;
 
         var configJson = hostContext.GetConfigJson();
         if (!string.IsNullOrWhiteSpace(configJson))
@@ -267,40 +325,74 @@ public class EsportsModePlugin : IPlugin
         {
             "enter_esports" => await HandleEnterEsportsAsync(cancellationToken),
             "exit_esports" => await HandleExitEsportsAsync(cancellationToken),
-            "update_settings" => HandleUpdateSettings(argsJson),
-            _ => CommandResult.Fail($"Unknown command: {commandId}", "COMMAND_NOT_FOUND")
+            "update_settings" => await HandleUpdateSettingsAsync(argsJson, cancellationToken),
+            "refresh_devices" => HandleRefreshDevices(),
+            _ => CommandResult.Fail($"未知命令：{commandId}", "COMMAND_NOT_FOUND")
         };
+    }
+
+    private CommandResult HandleRefreshDevices()
+    {
+        SyncStateFromConfig();
+        PublishState();
+        _hostContext?.NotifyCatalogChanged();
+        return CommandResult.Ok("已从音频设备插件刷新设备列表。");
     }
 
     public Task StopAsync(CancellationToken cancellationToken)
     {
+        if (_hostContext != null)
+        {
+            _hostContext.PeerStateChanged -= OnPeerStateChanged;
+        }
         return Task.CompletedTask;
+    }
+
+    private void OnPeerStateChanged(string pluginId, JsonElement state)
+    {
+        if (string.Equals(pluginId, "ezwin.audio-device", StringComparison.OrdinalIgnoreCase))
+        {
+            UpdateAudioOutputDevicesFromPeerState(state);
+            PublishState();
+            _hostContext?.NotifyCatalogChanged();
+        }
     }
 
     private async Task<CommandResult> HandleEnterEsportsAsync(CancellationToken cancellationToken)
     {
-        if (_hostContext == null)
-        {
-            return CommandResult.Fail("Plugin host context is not available.", "INVALID_HOST_STATE");
-        }
-
-        // 1. Validation Stage
+        // 1. Validation Stage: YY Room ID must be numeric
         if (string.IsNullOrWhiteSpace(_config.YyRoomId) || !Regex.IsMatch(_config.YyRoomId, @"^\d+$"))
         {
             _state.Status = "error";
             _state.FailedStage = "validate_yy_room_id";
-            _state.LastError = "YY room ID must be a non-empty numeric string.";
+            _state.LastError = "YY 房间号必须为纯数字字符串。";
             PublishState();
-            return CommandResult.Fail("YY room ID must be a non-empty numeric string.", "VALIDATION_ERROR", new { failedStage = "validate_yy_room_id" });
+            return CommandResult.Fail("YY 房间号必须为纯数字字符串。", "VALIDATION_ERROR", new { failedStage = "validate_yy_room_id" });
         }
 
-        if (string.IsNullOrWhiteSpace(_config.SteamEntryId) || (_config.SteamPath != null && string.IsNullOrWhiteSpace(_config.SteamPath)))
+        // 2. Validation Stage: Resolve Steam Path (decoupled, supports auto-detecting from registry)
+        bool hasExplicitEmptySteamPath = _config.SteamPath != null && string.IsNullOrWhiteSpace(_config.SteamPath);
+        bool hasValidSteamPath = !string.IsNullOrWhiteSpace(_config.SteamPath);
+        bool hasValidSteamEntry = !string.IsNullOrWhiteSpace(_config.SteamEntryId);
+
+        string? resolvedSteamPath = hasValidSteamPath ? _config.SteamPath : null;
+
+        if (hasExplicitEmptySteamPath)
         {
             _state.Status = "error";
             _state.FailedStage = "validate_steam_path";
-            _state.LastError = "Steam entry ID or executable path must be configured.";
+            _state.LastError = "必须配置 Steam 启动条目或可执行文件路径。";
             PublishState();
-            return CommandResult.Fail("Steam entry ID or executable path must be configured.", "VALIDATION_ERROR", new { failedStage = "validate_steam_path" });
+            return CommandResult.Fail("必须配置 Steam 启动条目或可执行文件路径。", "VALIDATION_ERROR", new { failedStage = "validate_steam_path" });
+        }
+
+        if (!hasValidSteamPath && !hasValidSteamEntry)
+        {
+            _state.Status = "error";
+            _state.FailedStage = "validate_steam_path";
+            _state.LastError = "必须配置 Steam 启动条目或可执行文件路径。";
+            PublishState();
+            return CommandResult.Fail("必须配置 Steam 启动条目或可执行文件路径。", "VALIDATION_ERROR", new { failedStage = "validate_steam_path" });
         }
 
         _state.Status = "entering";
@@ -308,28 +400,41 @@ public class EsportsModePlugin : IPlugin
         _state.LastError = null;
         PublishState();
 
-        // 2. Audio Switch Stage
+        // 3. Audio Switch Stage
         if (!string.IsNullOrWhiteSpace(_config.EnterAudioDevice))
         {
-            var audioArgs = JsonSerializer.Serialize(new
+            if (_hostContext != null)
             {
-                endpointId = _config.EnterAudioDevice,
-                roleScope = "all"
-            }, JsonOptions);
+                var audioArgs = JsonSerializer.Serialize(new
+                {
+                    endpointId = _config.EnterAudioDevice,
+                    roleScope = "all"
+                }, JsonOptions);
 
-            var audioRes = await _hostContext.InvokeCommandAsync("ezwin.audio-device", "set_default_output", audioArgs, cancellationToken);
-            if (!audioRes.Success)
-            {
-                _state.Status = "error";
-                _state.FailedStage = "switch_audio";
-                _state.LastError = audioRes.Message ?? "Audio switch failed";
-                PublishState();
-                return CommandResult.Fail($"Failed to switch audio to enter device '{_config.EnterAudioDevice}': {audioRes.Message}", "AUDIO_SWITCH_FAILED", new { failedStage = "switch_audio" });
+                var audioRes = await _hostContext.InvokeCommandAsync("ezwin.audio-device", "set_default_output", audioArgs, cancellationToken);
+                if (!audioRes.Success)
+                {
+                    _state.Status = "error";
+                    _state.FailedStage = "switch_audio";
+                    _state.LastError = audioRes.Message ?? "Audio switch failed";
+                    PublishState();
+                    return CommandResult.Fail($"切换到进入设备 '{_config.EnterAudioDevice}' 失败：{audioRes.Message}", "AUDIO_SWITCH_FAILED", new { failedStage = "switch_audio" });
+                }
             }
         }
 
-        // 3. Launch YY Stage
-        var yyUri = $"yy://pd-[sid={_config.YyRoomId}&subid=0]";
+        // 4. Launch YY Stage (Cold/Warm start sequence per GAME-05~08)
+        // If YyPath is configured and YY process is not running, pre-launch it for reliable cold start
+        if (!string.IsNullOrWhiteSpace(_config.YyPath) && File.Exists(_config.YyPath))
+        {
+            if (!_backend.IsProcessRunning(_config.YyProcessName))
+            {
+                _backend.LaunchProcess(_config.YyPath);
+                await _backend.WaitForProcessAsync(_config.YyProcessName, TimeSpan.FromMilliseconds(2000), cancellationToken);
+            }
+        }
+
+        var yyUri = $"yy://join:room_id={_config.YyRoomId}&sub_room_id={_config.YyRoomId}/";
         var yyArgs = JsonSerializer.Serialize(new
         {
             uri = yyUri,
@@ -337,34 +442,61 @@ public class EsportsModePlugin : IPlugin
             timeoutMs = 15000
         }, JsonOptions);
 
-        var yyRes = await _hostContext.InvokeCommandAsync("ezwin.application-launcher", "open_uri", yyArgs, cancellationToken);
-        if (!yyRes.Success)
+        if (_hostContext != null)
         {
-            _state.Status = "error";
-            _state.FailedStage = "launch_yy";
-            _state.LastError = yyRes.Message ?? "YY launch failed";
-            PublishState();
-            return CommandResult.Fail($"Failed to launch YY protocol '{yyUri}': {yyRes.Message}", "YY_LAUNCH_FAILED", new { failedStage = "launch_yy" });
+            var yyRes = await _hostContext.InvokeCommandAsync("ezwin.application-launcher", "open_uri", yyArgs, cancellationToken);
+            if (!yyRes.Success)
+            {
+                _state.Status = "error";
+                _state.FailedStage = "launch_yy";
+                _state.LastError = yyRes.Message ?? "YY 启动失败";
+                PublishState();
+                return CommandResult.Fail($"唤起 YY 进房失败: {yyRes.Message}", "YY_LAUNCH_FAILED", new { failedStage = "launch_yy" });
+            }
+        }
+        else
+        {
+            if (!_backend.OpenUri(yyUri))
+            {
+                _state.Status = "error";
+                _state.FailedStage = "launch_yy";
+                _state.LastError = "无法打开 YY 进房协议链接";
+                PublishState();
+                return CommandResult.Fail("唤起 YY 进房失败", "YY_LAUNCH_FAILED", new { failedStage = "launch_yy" });
+            }
         }
 
-        // 4. Launch Steam / Game Stage
+        // 5. Launch Steam / Game Stage (Do NOT wait for cs2 to load; command delivery is success per GAME-16)
         var steamArgs = $"-applaunch {_config.GameAppId} {_config.GameLaunchArgs}".Trim();
-        var steamPayload = JsonSerializer.Serialize(new
+        if (_hostContext != null && !string.IsNullOrWhiteSpace(_config.SteamEntryId))
         {
-            entryId = _config.SteamEntryId,
-            arguments = steamArgs,
-            waitForProcessName = _config.GameProcessName,
-            timeoutMs = 15000
-        }, JsonOptions);
+            var steamPayload = JsonSerializer.Serialize(new
+            {
+                entryId = _config.SteamEntryId,
+                arguments = steamArgs
+            }, JsonOptions);
 
-        var steamRes = await _hostContext.InvokeCommandAsync("ezwin.application-launcher", "launch_app", steamPayload, cancellationToken);
-        if (!steamRes.Success)
+            var steamRes = await _hostContext.InvokeCommandAsync("ezwin.application-launcher", "launch_app", steamPayload, cancellationToken);
+            if (!steamRes.Success)
+            {
+                _state.Status = "error";
+                _state.FailedStage = "launch_game";
+                _state.LastError = steamRes.Message ?? "游戏启动失败";
+                PublishState();
+                return CommandResult.Fail($"通过 Steam 启动游戏失败: {steamRes.Message}", "GAME_LAUNCH_FAILED", new { failedStage = "launch_game" });
+            }
+        }
+        else
         {
-            _state.Status = "error";
-            _state.FailedStage = "launch_game";
-            _state.LastError = steamRes.Message ?? "Game launch failed";
-            PublishState();
-            return CommandResult.Fail($"Failed to launch game via Steam: {steamRes.Message}", "GAME_LAUNCH_FAILED", new { failedStage = "launch_game" });
+            resolvedSteamPath ??= _backend.DetectSteamPath();
+            if (string.IsNullOrWhiteSpace(resolvedSteamPath) || !_backend.LaunchProcess(resolvedSteamPath, steamArgs))
+            {
+                _state.Status = "error";
+                _state.FailedStage = "launch_game";
+                _state.LastError = "启动 Steam 失败";
+                PublishState();
+                return CommandResult.Fail("启动 Steam 失败", "GAME_LAUNCH_FAILED", new { failedStage = "launch_game" });
+            }
         }
 
         _state.Status = "running";
@@ -378,11 +510,6 @@ public class EsportsModePlugin : IPlugin
 
     private async Task<CommandResult> HandleExitEsportsAsync(CancellationToken cancellationToken)
     {
-        if (_hostContext == null)
-        {
-            return CommandResult.Fail("Plugin host context is not available.", "INVALID_HOST_STATE");
-        }
-
         _state.Status = "exiting";
         _state.FailedStage = null;
         _state.LastError = null;
@@ -393,40 +520,57 @@ public class EsportsModePlugin : IPlugin
         // 1. Terminate Game process (cs2)
         if (!string.IsNullOrWhiteSpace(_config.GameProcessName))
         {
-            var termGameArgs = JsonSerializer.Serialize(new { processName = _config.GameProcessName }, JsonOptions);
-            var termGameRes = await _hostContext.InvokeCommandAsync("ezwin.application-launcher", "terminate_process", termGameArgs, cancellationToken);
-            totalTerminated += ExtractTerminatedCount(termGameRes);
+            if (_hostContext != null)
+            {
+                var termGameArgs = JsonSerializer.Serialize(new { processName = _config.GameProcessName }, JsonOptions);
+                var termGameRes = await _hostContext.InvokeCommandAsync("ezwin.application-launcher", "terminate_process", termGameArgs, cancellationToken);
+                totalTerminated += ExtractTerminatedCount(termGameRes);
+            }
+            else
+            {
+                totalTerminated += _backend.TerminateProcessesByName(_config.GameProcessName);
+            }
         }
 
         // 2. Terminate YY process (YY) - NOTE: Steam is preserved (GAME-13)
         if (!string.IsNullOrWhiteSpace(_config.YyProcessName))
         {
-            var termYyArgs = JsonSerializer.Serialize(new { processName = _config.YyProcessName }, JsonOptions);
-            var termYyRes = await _hostContext.InvokeCommandAsync("ezwin.application-launcher", "terminate_process", termYyArgs, cancellationToken);
-            totalTerminated += ExtractTerminatedCount(termYyRes);
+            if (_hostContext != null)
+            {
+                var termYyArgs = JsonSerializer.Serialize(new { processName = _config.YyProcessName }, JsonOptions);
+                var termYyRes = await _hostContext.InvokeCommandAsync("ezwin.application-launcher", "terminate_process", termYyArgs, cancellationToken);
+                totalTerminated += ExtractTerminatedCount(termYyRes);
+            }
+            else
+            {
+                totalTerminated += _backend.TerminateProcessesByName(_config.YyProcessName);
+            }
         }
 
         // 3. Restore audio device to exitAudioDevice with roleScope = "all"
         if (!string.IsNullOrWhiteSpace(_config.ExitAudioDevice))
         {
-            var restoreArgs = JsonSerializer.Serialize(new
+            if (_hostContext != null)
             {
-                endpointId = _config.ExitAudioDevice,
-                roleScope = "all"
-            }, JsonOptions);
-
-            var restoreRes = await _hostContext.InvokeCommandAsync("ezwin.audio-device", "set_default_output", restoreArgs, cancellationToken);
-            if (!restoreRes.Success)
-            {
-                _state.Status = "error";
-                _state.FailedStage = "restore_audio";
-                _state.LastError = restoreRes.Message ?? "Audio restore failed";
-                PublishState();
-                return CommandResult.Fail($"Failed to restore audio device '{_config.ExitAudioDevice}': {restoreRes.Message}", "AUDIO_RESTORE_FAILED", new
+                var restoreArgs = JsonSerializer.Serialize(new
                 {
-                    terminatedCount = totalTerminated,
-                    failedStage = "restore_audio"
-                });
+                    endpointId = _config.ExitAudioDevice,
+                    roleScope = "all"
+                }, JsonOptions);
+
+                var restoreRes = await _hostContext.InvokeCommandAsync("ezwin.audio-device", "set_default_output", restoreArgs, cancellationToken);
+                if (!restoreRes.Success)
+                {
+                    _state.Status = "error";
+                    _state.FailedStage = "restore_audio";
+                    _state.LastError = restoreRes.Message ?? "Audio restore failed";
+                    PublishState();
+                    return CommandResult.Fail($"恢复退出音频设备 '{_config.ExitAudioDevice}' 失败：{restoreRes.Message}", "AUDIO_RESTORE_FAILED", new
+                    {
+                        terminatedCount = totalTerminated,
+                        failedStage = "restore_audio"
+                    });
+                }
             }
         }
 
@@ -443,11 +587,11 @@ public class EsportsModePlugin : IPlugin
         });
     }
 
-    private CommandResult HandleUpdateSettings(string? argsJson)
+    private async Task<CommandResult> HandleUpdateSettingsAsync(string? argsJson, CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(argsJson))
         {
-            return CommandResult.Fail("Arguments JSON is required.", "INVALID_ARGUMENTS");
+            return CommandResult.Fail("缺少参数 JSON。", "INVALID_ARGUMENTS");
         }
 
         try
@@ -455,19 +599,31 @@ public class EsportsModePlugin : IPlugin
             using var doc = JsonDocument.Parse(argsJson);
             var root = doc.RootElement;
 
-            if (root.TryGetProperty("yyRoomId", out var roomProp) && roomProp.ValueKind == JsonValueKind.String)
+            if (root.TryGetProperty("yyRoomId", out var roomProp))
             {
-                var val = roomProp.GetString();
-                if (!string.IsNullOrEmpty(val) && !Regex.IsMatch(val, @"^\d+$"))
+                if (roomProp.ValueKind == JsonValueKind.String)
                 {
-                    return CommandResult.Fail("yyRoomId must be numeric.", "INVALID_ARGUMENTS");
+                    var val = roomProp.GetString();
+                    if (!string.IsNullOrEmpty(val) && !Regex.IsMatch(val, @"^\d+$"))
+                    {
+                        return CommandResult.Fail("YY 房间号必须为纯数字字符串。", "INVALID_ARGUMENTS");
+                    }
+                    _config.YyRoomId = val;
                 }
-                _config.YyRoomId = val;
+                else if (roomProp.ValueKind == JsonValueKind.Null)
+                {
+                    _config.YyRoomId = null;
+                }
             }
 
-            if (root.TryGetProperty("steamPath", out var steamProp) && steamProp.ValueKind == JsonValueKind.String)
+            if (root.TryGetProperty("yyPath", out var yyPathProp))
             {
-                _config.SteamPath = steamProp.GetString();
+                _config.YyPath = yyPathProp.ValueKind == JsonValueKind.String ? yyPathProp.GetString() : null;
+            }
+
+            if (root.TryGetProperty("steamPath", out var steamProp))
+            {
+                _config.SteamPath = steamProp.ValueKind == JsonValueKind.String ? steamProp.GetString() : null;
             }
 
             if (root.TryGetProperty("steamEntryId", out var entryProp) && entryProp.ValueKind == JsonValueKind.String)
@@ -479,14 +635,14 @@ public class EsportsModePlugin : IPlugin
                 }
             }
 
-            if (root.TryGetProperty("enterAudioDevice", out var enterProp) && enterProp.ValueKind == JsonValueKind.String)
+            if (root.TryGetProperty("enterAudioDevice", out var enterProp))
             {
-                _config.EnterAudioDevice = enterProp.GetString();
+                _config.EnterAudioDevice = enterProp.ValueKind == JsonValueKind.String ? enterProp.GetString() : null;
             }
 
-            if (root.TryGetProperty("exitAudioDevice", out var exitProp) && exitProp.ValueKind == JsonValueKind.String)
+            if (root.TryGetProperty("exitAudioDevice", out var exitProp))
             {
-                _config.ExitAudioDevice = exitProp.GetString();
+                _config.ExitAudioDevice = exitProp.ValueKind == JsonValueKind.String ? exitProp.GetString() : null;
             }
 
             if (root.TryGetProperty("gameAppId", out var appProp) && appProp.ValueKind == JsonValueKind.String)
@@ -507,11 +663,18 @@ public class EsportsModePlugin : IPlugin
             SyncStateFromConfig();
             PublishState();
 
+            if (_hostContext != null)
+            {
+                var configElem = JsonSerializer.SerializeToElement(_config, JsonOptions);
+                await _hostContext.SaveConfigAsync(configElem, cancellationToken);
+                _hostContext.NotifyCatalogChanged();
+            }
+
             return CommandResult.Ok();
         }
         catch (JsonException)
         {
-            return CommandResult.Fail("Invalid JSON payload.", "INVALID_ARGUMENTS");
+            return CommandResult.Fail("JSON 负载格式无效。", "INVALID_ARGUMENTS");
         }
     }
 
@@ -537,18 +700,76 @@ public class EsportsModePlugin : IPlugin
     private void SyncStateFromConfig()
     {
         _state.YyRoomId = _config.YyRoomId;
+        _state.YyPath = _config.YyPath;
+        _state.SteamPath = _config.SteamPath;
         _state.EnterAudioDevice = _config.EnterAudioDevice;
         _state.ExitAudioDevice = _config.ExitAudioDevice;
 
+        var peerState = _hostContext?.GetPeerPluginState("ezwin.audio-device");
+        if (peerState.HasValue && peerState.Value.ValueKind == JsonValueKind.Object)
+        {
+            UpdateAudioOutputDevicesFromPeerState(peerState.Value);
+        }
+        else
+        {
+            EnsureConfiguredDevicesInList();
+        }
+    }
+
+    private void UpdateAudioOutputDevicesFromPeerState(JsonElement peerState)
+    {
         var options = new List<SelectOption>();
-        if (!string.IsNullOrWhiteSpace(_config.EnterAudioDevice))
+        var seenNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        if (peerState.TryGetProperty("outputDevices", out var outProp) && outProp.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in outProp.EnumerateArray())
+            {
+                var name = item.TryGetProperty("name", out var n) ? n.GetString() : null;
+                var id = item.TryGetProperty("id", out var idProp) ? idProp.GetString() : name;
+                if (!string.IsNullOrWhiteSpace(name) && seenNames.Add(name))
+                {
+                    options.Add(new SelectOption { Label = name, Value = name });
+                }
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(_config.EnterAudioDevice) && seenNames.Add(_config.EnterAudioDevice))
         {
             options.Add(new SelectOption { Label = _config.EnterAudioDevice, Value = _config.EnterAudioDevice });
         }
-        if (!string.IsNullOrWhiteSpace(_config.ExitAudioDevice) && _config.ExitAudioDevice != _config.EnterAudioDevice)
+
+        if (!string.IsNullOrWhiteSpace(_config.ExitAudioDevice) && seenNames.Add(_config.ExitAudioDevice))
         {
             options.Add(new SelectOption { Label = _config.ExitAudioDevice, Value = _config.ExitAudioDevice });
         }
+
+        _state.AudioOutputDevices = options;
+    }
+
+    private void EnsureConfiguredDevicesInList()
+    {
+        var options = new List<SelectOption>();
+        var seenNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var opt in _state.AudioOutputDevices)
+        {
+            if (!string.IsNullOrWhiteSpace(opt.Value) && seenNames.Add(opt.Value))
+            {
+                options.Add(opt);
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(_config.EnterAudioDevice) && seenNames.Add(_config.EnterAudioDevice))
+        {
+            options.Add(new SelectOption { Label = _config.EnterAudioDevice, Value = _config.EnterAudioDevice });
+        }
+
+        if (!string.IsNullOrWhiteSpace(_config.ExitAudioDevice) && seenNames.Add(_config.ExitAudioDevice))
+        {
+            options.Add(new SelectOption { Label = _config.ExitAudioDevice, Value = _config.ExitAudioDevice });
+        }
+
         _state.AudioOutputDevices = options;
     }
 

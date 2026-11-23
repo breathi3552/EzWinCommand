@@ -10,8 +10,26 @@ public class WindowsMediaSessionBackend : IMediaSessionBackend
 
     private readonly object _lock = new();
     private IntPtr _managerPtr = IntPtr.Zero;
-    private Timer? _pollingTimer;
+    private Timer? _debounceTimer;
     private bool _isDisposed;
+    private bool _isStarted;
+
+    private long _currentSessionChangedToken;
+    private long _sessionsChangedToken;
+    private long _playbackInfoChangedToken;
+    private long _mediaPropertiesChangedToken;
+    private long _timelinePropertiesChangedToken;
+
+    private bool _managerEventsSubscribed;
+    private bool _sessionEventsSubscribed;
+    private IntPtr _boundSessionPtr = IntPtr.Zero;
+
+    private NativeMediaEventHandler? _nativeHandler;
+    private IntPtr _pCurrentSessionChangedHandler;
+    private IntPtr _pSessionsChangedHandler;
+    private IntPtr _pPlaybackInfoChangedHandler;
+    private IntPtr _pMediaPropertiesChangedHandler;
+    private IntPtr _pTimelinePropertiesChangedHandler;
 
     public event EventHandler? SessionsChanged;
 
@@ -61,10 +79,6 @@ public class WindowsMediaSessionBackend : IMediaSessionBackend
                     if (hr == 0 && managerPtr != IntPtr.Zero)
                     {
                         _managerPtr = managerPtr;
-                        _pollingTimer = new Timer(_ =>
-                        {
-                            try { SessionsChanged?.Invoke(this, EventArgs.Empty); } catch { }
-                        }, null, 1000, 1000);
                     }
                 }
             }
@@ -592,6 +606,34 @@ public class WindowsMediaSessionBackend : IMediaSessionBackend
         return Marshal.PtrToStringUni(rawBuffer, (int)length);
     }
 
+    public void Start()
+    {
+        lock (_lock)
+        {
+            if (_isDisposed) return;
+            _isStarted = true;
+            if (_debounceTimer == null)
+            {
+                _debounceTimer = new Timer(OnDebounceTimerFired, null, Timeout.Infinite, Timeout.Infinite);
+            }
+            if (_managerPtr == IntPtr.Zero)
+            {
+                InitManager();
+            }
+            SubscribeEvents_NoLock();
+        }
+    }
+
+    public void Stop()
+    {
+        lock (_lock)
+        {
+            _isStarted = false;
+            UnsubscribeEvents_NoLock();
+            _debounceTimer?.Change(Timeout.Infinite, Timeout.Infinite);
+        }
+    }
+
     public void Dispose()
     {
         lock (_lock)
@@ -599,14 +641,190 @@ public class WindowsMediaSessionBackend : IMediaSessionBackend
             if (_isDisposed) return;
             _isDisposed = true;
 
-            _pollingTimer?.Dispose();
-            _pollingTimer = null;
+            Stop();
+
+            _debounceTimer?.Dispose();
+            _debounceTimer = null;
 
             if (_managerPtr != IntPtr.Zero)
             {
                 Marshal.Release(_managerPtr);
                 _managerPtr = IntPtr.Zero;
             }
+        }
+    }
+
+    internal void OnNativeEventFired()
+    {
+        lock (_lock)
+        {
+            if (_isDisposed || !_isStarted) return;
+            _debounceTimer?.Change(100, Timeout.Infinite);
+        }
+    }
+
+    private void OnDebounceTimerFired(object? state)
+    {
+        lock (_lock)
+        {
+            if (_isDisposed || !_isStarted) return;
+            BindCurrentSessionEvents_NoLock();
+        }
+
+        try
+        {
+            SessionsChanged?.Invoke(this, EventArgs.Empty);
+        }
+        catch { }
+    }
+
+    private void SubscribeEvents_NoLock()
+    {
+        if (_managerPtr == IntPtr.Zero || _managerEventsSubscribed) return;
+
+        try
+        {
+            var manager = (IGlobalSystemMediaTransportControlsSessionManager)Marshal.GetObjectForIUnknown(_managerPtr);
+            _nativeHandler = new NativeMediaEventHandler(this);
+
+            _pCurrentSessionChangedHandler = Marshal.GetComInterfaceForObject(
+                _nativeHandler, typeof(ITypedEventHandler_CurrentSessionChanged));
+            int hr = manager.add_CurrentSessionChanged(_pCurrentSessionChangedHandler, out _currentSessionChangedToken);
+
+            _pSessionsChangedHandler = Marshal.GetComInterfaceForObject(
+                _nativeHandler, typeof(ITypedEventHandler_SessionsChanged));
+            hr = manager.add_SessionsChanged(_pSessionsChangedHandler, out _sessionsChangedToken);
+
+            _managerEventsSubscribed = true;
+
+            BindCurrentSessionEvents_NoLock();
+        }
+        catch
+        {
+            // Fallback gracefully on environments where COM events are restricted
+        }
+    }
+
+    private void UnsubscribeEvents_NoLock()
+    {
+        UnbindCurrentSessionEvents_NoLock();
+
+        if (_managerEventsSubscribed && _managerPtr != IntPtr.Zero)
+        {
+            try
+            {
+                var manager = (IGlobalSystemMediaTransportControlsSessionManager)Marshal.GetObjectForIUnknown(_managerPtr);
+                if (_currentSessionChangedToken != 0)
+                {
+                    manager.remove_CurrentSessionChanged(_currentSessionChangedToken);
+                    _currentSessionChangedToken = 0;
+                }
+                if (_sessionsChangedToken != 0)
+                {
+                    manager.remove_SessionsChanged(_sessionsChangedToken);
+                    _sessionsChangedToken = 0;
+                }
+            }
+            catch { }
+
+            if (_pCurrentSessionChangedHandler != IntPtr.Zero)
+            {
+                Marshal.Release(_pCurrentSessionChangedHandler);
+                _pCurrentSessionChangedHandler = IntPtr.Zero;
+            }
+            if (_pSessionsChangedHandler != IntPtr.Zero)
+            {
+                Marshal.Release(_pSessionsChangedHandler);
+                _pSessionsChangedHandler = IntPtr.Zero;
+            }
+
+            _managerEventsSubscribed = false;
+        }
+
+        _nativeHandler = null;
+    }
+
+    private void BindCurrentSessionEvents_NoLock()
+    {
+        if (_managerPtr == IntPtr.Zero || !_isStarted) return;
+
+        UnbindCurrentSessionEvents_NoLock();
+
+        try
+        {
+            var manager = (IGlobalSystemMediaTransportControlsSessionManager)Marshal.GetObjectForIUnknown(_managerPtr);
+            int hr = manager.GetCurrentSession(out IntPtr sessionPtr);
+            if (hr != 0 || sessionPtr == IntPtr.Zero) return;
+
+            _boundSessionPtr = sessionPtr;
+            if (_nativeHandler == null)
+            {
+                _nativeHandler = new NativeMediaEventHandler(this);
+            }
+
+            var session = (IGlobalSystemMediaTransportControlsSession)Marshal.GetObjectForIUnknown(_boundSessionPtr);
+
+            _pPlaybackInfoChangedHandler = Marshal.GetComInterfaceForObject(
+                _nativeHandler, typeof(ITypedEventHandler_PlaybackInfoChanged));
+            hr = session.add_PlaybackInfoChanged(_pPlaybackInfoChangedHandler, out _playbackInfoChangedToken);
+
+            _pMediaPropertiesChangedHandler = Marshal.GetComInterfaceForObject(
+                _nativeHandler, typeof(ITypedEventHandler_MediaPropertiesChanged));
+            hr = session.add_MediaPropertiesChanged(_pMediaPropertiesChangedHandler, out _mediaPropertiesChangedToken);
+
+            _pTimelinePropertiesChangedHandler = Marshal.GetComInterfaceForObject(
+                _nativeHandler, typeof(ITypedEventHandler_TimelinePropertiesChanged));
+            hr = session.add_TimelinePropertiesChanged(_pTimelinePropertiesChangedHandler, out _timelinePropertiesChangedToken);
+
+            _sessionEventsSubscribed = true;
+        }
+        catch { }
+    }
+
+    private void UnbindCurrentSessionEvents_NoLock()
+    {
+        if (_sessionEventsSubscribed && _boundSessionPtr != IntPtr.Zero)
+        {
+            try
+            {
+                var session = (IGlobalSystemMediaTransportControlsSession)Marshal.GetObjectForIUnknown(_boundSessionPtr);
+                if (_playbackInfoChangedToken != 0)
+                {
+                    session.remove_PlaybackInfoChanged(_playbackInfoChangedToken);
+                    _playbackInfoChangedToken = 0;
+                }
+                if (_mediaPropertiesChangedToken != 0)
+                {
+                    session.remove_MediaPropertiesChanged(_mediaPropertiesChangedToken);
+                    _mediaPropertiesChangedToken = 0;
+                }
+                if (_timelinePropertiesChangedToken != 0)
+                {
+                    session.remove_TimelinePropertiesChanged(_timelinePropertiesChangedToken);
+                    _timelinePropertiesChangedToken = 0;
+                }
+            }
+            catch { }
+
+            if (_pPlaybackInfoChangedHandler != IntPtr.Zero)
+            {
+                Marshal.Release(_pPlaybackInfoChangedHandler);
+                _pPlaybackInfoChangedHandler = IntPtr.Zero;
+            }
+            if (_pMediaPropertiesChangedHandler != IntPtr.Zero)
+            {
+                Marshal.Release(_pMediaPropertiesChangedHandler);
+                _pMediaPropertiesChangedHandler = IntPtr.Zero;
+            }
+            if (_pTimelinePropertiesChangedHandler != IntPtr.Zero)
+            {
+                Marshal.Release(_pTimelinePropertiesChangedHandler);
+                _pTimelinePropertiesChangedHandler = IntPtr.Zero;
+            }
+
+            Marshal.Release(_boundSessionPtr);
+            _boundSessionPtr = IntPtr.Zero;
+            _sessionEventsSubscribed = false;
         }
     }
 
@@ -671,6 +889,10 @@ internal interface IGlobalSystemMediaTransportControlsSessionManager
     void GetTrustLevel(out int trustLevel);
     int GetCurrentSession(out IntPtr session);
     int GetSessions(out IntPtr sessionsVector);
+    int add_CurrentSessionChanged(IntPtr handler, out long token);
+    int remove_CurrentSessionChanged(long token);
+    int add_SessionsChanged(IntPtr handler, out long token);
+    int remove_SessionsChanged(long token);
 }
 
 [ComImport]
@@ -708,6 +930,79 @@ internal interface IGlobalSystemMediaTransportControlsSession
     int TryChangeChannelUpAsync(out IntPtr operation);
     int TryChangeChannelDownAsync(out IntPtr operation);
     int TryTogglePlayPauseAsync(out IntPtr operation);
+    int TryChangeAutoRepeatModeAsync(out IntPtr operation);
+    int TryChangePlaybackRateAsync(double value, out IntPtr operation);
+    int TryChangeShuffleActiveAsync(byte value, out IntPtr operation);
+    int TryChangePlaybackPositionAsync(long position, out IntPtr operation);
+    int add_TimelinePropertiesChanged(IntPtr handler, out long token);
+    int remove_TimelinePropertiesChanged(long token);
+    int add_PlaybackInfoChanged(IntPtr handler, out long token);
+    int remove_PlaybackInfoChanged(long token);
+    int add_MediaPropertiesChanged(IntPtr handler, out long token);
+    int remove_MediaPropertiesChanged(long token);
+}
+
+[ComImport]
+[Guid("97974bb0-860e-3c5e-9711-6bb640b829e8")]
+[InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+internal interface ITypedEventHandler_CurrentSessionChanged
+{
+    int Invoke(IntPtr sender, IntPtr args);
+}
+
+[ComImport]
+[Guid("eaeddc05-b640-3183-b818-0338763dd23c")]
+[InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+internal interface ITypedEventHandler_SessionsChanged
+{
+    int Invoke(IntPtr sender, IntPtr args);
+}
+
+[ComImport]
+[Guid("1c6a4632-1635-3570-b34d-449cc5a940ee")]
+[InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+internal interface ITypedEventHandler_PlaybackInfoChanged
+{
+    int Invoke(IntPtr sender, IntPtr args);
+}
+
+[ComImport]
+[Guid("68d7abc3-194d-3b81-9dc1-7bcad0480581")]
+[InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+internal interface ITypedEventHandler_MediaPropertiesChanged
+{
+    int Invoke(IntPtr sender, IntPtr args);
+}
+
+[ComImport]
+[Guid("e953867c-e32e-34d1-8f41-312aa1ad94a4")]
+[InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+internal interface ITypedEventHandler_TimelinePropertiesChanged
+{
+    int Invoke(IntPtr sender, IntPtr args);
+}
+
+[SupportedOSPlatform("windows")]
+[ComVisible(true)]
+internal sealed class NativeMediaEventHandler :
+    ITypedEventHandler_CurrentSessionChanged,
+    ITypedEventHandler_SessionsChanged,
+    ITypedEventHandler_PlaybackInfoChanged,
+    ITypedEventHandler_MediaPropertiesChanged,
+    ITypedEventHandler_TimelinePropertiesChanged
+{
+    private readonly WindowsMediaSessionBackend _backend;
+
+    public NativeMediaEventHandler(WindowsMediaSessionBackend backend)
+    {
+        _backend = backend;
+    }
+
+    public int Invoke(IntPtr sender, IntPtr args)
+    {
+        _backend.OnNativeEventFired();
+        return 0; // S_OK
+    }
 }
 
 [ComImport]

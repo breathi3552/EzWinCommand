@@ -22,6 +22,9 @@ public class AdminPluginItemDto
     [JsonPropertyName("isEnabled")]
     public bool IsEnabled { get; set; } = true;
 
+    [JsonPropertyName("isBundled")]
+    public bool IsBundled { get; set; }
+
     [JsonPropertyName("hasStagingUpdate")]
     public bool HasStagingUpdate { get; set; }
 
@@ -30,6 +33,22 @@ public class AdminPluginItemDto
 
     [JsonPropertyName("faultReason")]
     public string? FaultReason { get; set; }
+
+    [JsonPropertyName("configSchema")]
+    public string? ConfigSchema { get; set; }
+}
+
+public class PluginSummaryDto : AdminPluginItemDto
+{
+}
+
+public class PluginDetailDto : AdminPluginItemDto
+{
+    [JsonPropertyName("pluginDir")]
+    public string? PluginDir { get; set; }
+
+    [JsonPropertyName("configJson")]
+    public string? ConfigJson { get; set; }
 }
 
 public class AdminPluginListResponse

@@ -23,6 +23,9 @@ public class PluginCatalogItemDto
     [JsonPropertyName("description")]
     public string? Description { get; set; }
 
+    [JsonPropertyName("isBundled")]
+    public bool IsBundled { get; set; }
+
     [JsonPropertyName("commands")]
     public List<CommandCatalogItemDto> Commands { get; set; } = new();
 

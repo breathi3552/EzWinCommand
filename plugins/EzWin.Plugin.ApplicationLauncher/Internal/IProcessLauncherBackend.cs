@@ -5,6 +5,7 @@ public record ProcessLaunchResult(bool Success, int? ProcessId = null, string? E
 public interface IProcessLauncherBackend
 {
     bool ValidateUriHandler(string uriScheme, out string? resolvedExecutablePath);
+    bool ValidateUriHandler(string uriScheme, out string? resolvedExecutablePath, out string? errorMessage);
     ProcessLaunchResult LaunchExecutable(string executablePath, string? arguments = null);
     ProcessLaunchResult OpenUri(string uri);
     bool IsProcessRunning(string processName);

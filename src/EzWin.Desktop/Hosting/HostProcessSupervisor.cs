@@ -128,12 +128,13 @@ public class HostProcessSupervisor
     }
 
     public async Task EnsureHostRunningAsync(
-        string baseAddress = "http://127.0.0.1:8080",
+        string? baseAddress = null,
         TimeSpan? timeout = null,
         CancellationToken ct = default)
     {
+        var targetAddress = baseAddress ?? HostEndpointResolver.ResolveBaseAddress();
         // 1. Probe if host is already running
-        if (await _probe.IsHostOnlineAsync(baseAddress, ct))
+        if (await _probe.IsHostOnlineAsync(targetAddress, ct))
         {
             return;
         }
@@ -153,7 +154,7 @@ public class HostProcessSupervisor
         {
             ct.ThrowIfCancellationRequested();
 
-            if (await _probe.IsHostOnlineAsync(baseAddress, ct))
+            if (await _probe.IsHostOnlineAsync(targetAddress, ct))
             {
                 return;
             }
@@ -161,6 +162,6 @@ public class HostProcessSupervisor
             await Task.Delay(_pollInterval, ct);
         }
 
-        throw new TimeoutException($"Timed out waiting for EzWin.Host to become online at {baseAddress} after {maxWait.TotalSeconds:F1}s.");
+        throw new TimeoutException($"Timed out waiting for EzWin.Host to become online at {targetAddress} after {maxWait.TotalSeconds:F1}s.");
     }
 }

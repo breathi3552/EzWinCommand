@@ -4,6 +4,7 @@ using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json;
+using EzWin.Desktop.Hosting;
 using EzWin.PluginAbstractions;
 using EzWin.Protocol;
 
@@ -12,6 +13,7 @@ namespace EzWin.Desktop.Clients;
 public interface IEzWinHostClient
 {
     string BaseAddress { get; }
+    void UpdateBaseAddress(string newBaseAddress);
     Task<ServerIdentityResponse> GetIdentityAsync(CancellationToken ct = default);
     Task<CatalogResponse> GetCatalogAsync(CancellationToken ct = default);
     Task<StateSnapshotResponse> GetStateAsync(CancellationToken ct = default);
@@ -37,24 +39,29 @@ public interface IEzWinHostClient
     Task<FirewallConfigureResponse> ConfigureFirewallAsync(FirewallConfigureRequest request, CancellationToken ct = default);
     Task<HostRestartResponse> RestartHostAsync(string? reason = null, CancellationToken ct = default);
     Task<HostRestartStatusResponse> GetRestartStatusAsync(CancellationToken ct = default);
+    Task<SystemSettingsDto> GetSystemSettingsAsync(CancellationToken ct = default);
+    Task<UpdateSystemSettingsResponse> UpdateSystemSettingsAsync(UpdateSystemSettingsRequest request, CancellationToken ct = default);
+    Task<SystemLogsResponse> GetSystemLogsAsync(int lines = 200, CancellationToken ct = default);
+    Task<PingResponse> PingAsync(CancellationToken ct = default);
 
     Task StartEventStreamAsync(Func<string, string, Task> onEventReceived, CancellationToken ct = default);
 }
 
 public class EzWinHostClient : IEzWinHostClient, IDisposable
 {
-    private readonly HttpClient _http;
+    private HttpClient _http;
     private readonly bool _ownsClient;
     private long _lastRevision = -1;
 
-    public string BaseAddress { get; }
+    public string BaseAddress { get; private set; }
 
-    public EzWinHostClient(HttpClient? httpClient = null, string baseAddress = "http://127.0.0.1:8080")
+    public EzWinHostClient(HttpClient? httpClient = null, string? baseAddress = null)
     {
-        var cleanBase = (httpClient?.BaseAddress?.ToString() ?? baseAddress).TrimEnd('/');
+        var resolved = baseAddress ?? HostEndpointResolver.ResolveBaseAddress();
+        var cleanBase = (httpClient?.BaseAddress?.ToString() ?? resolved).TrimEnd('/');
         if (string.IsNullOrWhiteSpace(cleanBase))
         {
-            cleanBase = "http://127.0.0.1:8080";
+            cleanBase = HostEndpointResolver.DefaultBaseAddress;
         }
         BaseAddress = cleanBase;
 
@@ -67,6 +74,18 @@ public class EzWinHostClient : IEzWinHostClient, IDisposable
         {
             _http = new HttpClient { BaseAddress = new Uri(BaseAddress + "/") };
             _ownsClient = true;
+        }
+    }
+
+    public void UpdateBaseAddress(string newBaseAddress)
+    {
+        if (string.IsNullOrWhiteSpace(newBaseAddress)) return;
+        var cleanBase = newBaseAddress.TrimEnd('/');
+        BaseAddress = cleanBase;
+        if (_ownsClient)
+        {
+            try { _http.Dispose(); } catch { }
+            _http = new HttpClient { BaseAddress = new Uri(BaseAddress + "/") };
         }
     }
 
@@ -248,6 +267,39 @@ public class EzWinHostClient : IEzWinHostClient, IDisposable
         response.EnsureSuccessStatusCode();
         var result = await response.Content.ReadFromJsonAsync<FirewallConfigureResponse>(cancellationToken: ct);
         return result ?? new FirewallConfigureResponse();
+    }
+
+    public async Task<SystemSettingsDto> GetSystemSettingsAsync(CancellationToken ct = default)
+    {
+        var response = await _http.GetAsync("/api/system/settings", ct);
+        response.EnsureSuccessStatusCode();
+        var result = await response.Content.ReadFromJsonAsync<SystemSettingsDto>(cancellationToken: ct);
+        return result ?? new SystemSettingsDto();
+    }
+
+    public async Task<UpdateSystemSettingsResponse> UpdateSystemSettingsAsync(UpdateSystemSettingsRequest request, CancellationToken ct = default)
+    {
+        var content = JsonContent.Create(request);
+        var response = await _http.PutAsync("api/system/settings", content, ct);
+        response.EnsureSuccessStatusCode();
+        var result = await response.Content.ReadFromJsonAsync<UpdateSystemSettingsResponse>(cancellationToken: ct);
+        return result ?? new UpdateSystemSettingsResponse();
+    }
+
+    public async Task<SystemLogsResponse> GetSystemLogsAsync(int lines = 200, CancellationToken ct = default)
+    {
+        var response = await _http.GetAsync($"api/system/logs?lines={lines}", ct);
+        response.EnsureSuccessStatusCode();
+        var result = await response.Content.ReadFromJsonAsync<SystemLogsResponse>(cancellationToken: ct);
+        return result ?? new SystemLogsResponse();
+    }
+
+    public async Task<PingResponse> PingAsync(CancellationToken ct = default)
+    {
+        var response = await _http.GetAsync("ping", ct);
+        response.EnsureSuccessStatusCode();
+        var result = await response.Content.ReadFromJsonAsync<PingResponse>(cancellationToken: ct);
+        return result ?? new PingResponse { Status = "ok" };
     }
 
     public async Task<HostRestartResponse> RestartHostAsync(string? reason = null, CancellationToken ct = default)

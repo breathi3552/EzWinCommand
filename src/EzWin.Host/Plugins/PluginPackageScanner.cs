@@ -78,11 +78,11 @@ public static class PluginPackageScanner
         Directory.Delete(dir, true);
     }
 
-    public static List<(string PluginDir, PluginManifest Manifest)> Scan(string rootDir)
+    public static List<(string PluginDir, PluginManifest Manifest, bool IsBundled)> Scan(string rootDir, bool isBundled)
     {
         ApplyPreStartupMaintenance(rootDir);
 
-        var results = new List<(string, PluginManifest)>();
+        var results = new List<(string, PluginManifest, bool)>();
         if (!Directory.Exists(rootDir))
         {
             return results;
@@ -103,7 +103,7 @@ public static class PluginPackageScanner
 
                 if (manifest != null && !string.IsNullOrWhiteSpace(manifest.Id) && !string.IsNullOrWhiteSpace(manifest.EntryAssembly))
                 {
-                    results.Add((subDir, manifest));
+                    results.Add((subDir, manifest, isBundled));
                 }
             }
             catch
@@ -113,5 +113,10 @@ public static class PluginPackageScanner
         }
 
         return results;
+    }
+
+    public static List<(string PluginDir, PluginManifest Manifest)> Scan(string rootDir)
+    {
+        return Scan(rootDir, false).Select(p => (p.PluginDir, p.Manifest)).ToList();
     }
 }

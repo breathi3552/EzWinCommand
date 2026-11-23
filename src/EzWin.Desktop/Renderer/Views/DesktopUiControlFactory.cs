@@ -375,6 +375,7 @@ public static class DesktopUiControlFactory
 
     private static UIElement CreateWinUiInput(InputElementModel model)
     {
+        var isUpdatingFromModel = false;
         if (string.Equals(model.InputType, "password", StringComparison.OrdinalIgnoreCase))
         {
             var pb = new PasswordBox
@@ -386,7 +387,11 @@ public static class DesktopUiControlFactory
                 Margin = new Thickness(4),
                 MinWidth = 120
             };
-            pb.PasswordChanged += (_, _) => model.CurrentText = pb.Password;
+            pb.PasswordChanged += (_, _) =>
+            {
+                if (isUpdatingFromModel) return;
+                model.CurrentText = pb.Password;
+            };
             if (!string.IsNullOrWhiteSpace(model.Command))
             {
                 pb.KeyDown += (_, e) =>
@@ -399,9 +404,36 @@ public static class DesktopUiControlFactory
             }
             model.PropertyChanged += (_, e) =>
             {
-                if (e.PropertyName == nameof(model.Label))
+                void UpdatePassword()
                 {
-                    pb.DispatcherQueue?.TryEnqueue(() => pb.Header = string.IsNullOrWhiteSpace(model.Label) ? null : model.Label);
+                    if (e.PropertyName == nameof(model.Label))
+                    {
+                        pb.Header = string.IsNullOrWhiteSpace(model.Label) ? null : model.Label;
+                    }
+                    if (e.PropertyName is nameof(model.CurrentText) or nameof(model.Value))
+                    {
+                        if (pb.Password != model.CurrentText)
+                        {
+                            isUpdatingFromModel = true;
+                            try
+                            {
+                                pb.Password = model.CurrentText ?? string.Empty;
+                            }
+                            finally
+                            {
+                                isUpdatingFromModel = false;
+                            }
+                        }
+                    }
+                }
+
+                if (pb.DispatcherQueue != null)
+                {
+                    pb.DispatcherQueue.TryEnqueue(UpdatePassword);
+                }
+                else
+                {
+                    UpdatePassword();
                 }
             };
             return pb;
@@ -416,7 +448,11 @@ public static class DesktopUiControlFactory
             Margin = new Thickness(4),
             MinWidth = 120
         };
-        tb.TextChanged += (_, _) => model.CurrentText = tb.Text;
+        tb.TextChanged += (_, _) =>
+        {
+            if (isUpdatingFromModel) return;
+            model.CurrentText = tb.Text;
+        };
         if (!string.IsNullOrWhiteSpace(model.Command))
         {
             tb.KeyDown += (_, e) =>
@@ -429,9 +465,36 @@ public static class DesktopUiControlFactory
         }
         model.PropertyChanged += (_, e) =>
         {
-            if (e.PropertyName == nameof(model.Label))
+            void UpdateText()
             {
-                tb.DispatcherQueue?.TryEnqueue(() => tb.Header = string.IsNullOrWhiteSpace(model.Label) ? null : model.Label);
+                if (e.PropertyName == nameof(model.Label))
+                {
+                    tb.Header = string.IsNullOrWhiteSpace(model.Label) ? null : model.Label;
+                }
+                if (e.PropertyName is nameof(model.CurrentText) or nameof(model.Value))
+                {
+                    if (tb.Text != model.CurrentText)
+                    {
+                        isUpdatingFromModel = true;
+                        try
+                        {
+                            tb.Text = model.CurrentText ?? string.Empty;
+                        }
+                        finally
+                        {
+                            isUpdatingFromModel = false;
+                        }
+                    }
+                }
+            }
+
+            if (tb.DispatcherQueue != null)
+            {
+                tb.DispatcherQueue.TryEnqueue(UpdateText);
+            }
+            else
+            {
+                UpdateText();
             }
         };
         return tb;
@@ -457,9 +520,9 @@ public static class DesktopUiControlFactory
 
         model.PropertyChanged += (_, e) =>
         {
-            if (e.PropertyName == nameof(model.IsChecked))
+            void UpdateSwitch()
             {
-                toggle.DispatcherQueue?.TryEnqueue(() =>
+                if (e.PropertyName == nameof(model.IsChecked))
                 {
                     if (toggle.IsOn != model.IsChecked)
                     {
@@ -473,11 +536,20 @@ public static class DesktopUiControlFactory
                             isUpdatingFromModel = false;
                         }
                     }
-                });
+                }
+                if (e.PropertyName == nameof(model.Label))
+                {
+                    toggle.Header = model.Label;
+                }
             }
-            if (e.PropertyName == nameof(model.Label))
+
+            if (toggle.DispatcherQueue != null)
             {
-                toggle.DispatcherQueue?.TryEnqueue(() => toggle.Header = model.Label);
+                toggle.DispatcherQueue.TryEnqueue(UpdateSwitch);
+            }
+            else
+            {
+                UpdateSwitch();
             }
         };
         return toggle;
@@ -508,7 +580,7 @@ public static class DesktopUiControlFactory
 
         model.PropertyChanged += (_, e) =>
         {
-            combo.DispatcherQueue?.TryEnqueue(() =>
+            void UpdateSelect()
             {
                 isUpdatingFromModel = true;
                 try
@@ -535,13 +607,23 @@ public static class DesktopUiControlFactory
                 {
                     isUpdatingFromModel = false;
                 }
-            });
+            }
+
+            if (combo.DispatcherQueue != null)
+            {
+                combo.DispatcherQueue.TryEnqueue(UpdateSelect);
+            }
+            else
+            {
+                UpdateSelect();
+            }
         };
         return combo;
     }
 
     private static UIElement CreateWinUiSlider(SliderElementModel model)
     {
+        var isUpdatingFromModel = false;
         var root = new StackPanel
         {
             Orientation = Orientation.Vertical,
@@ -586,9 +668,17 @@ public static class DesktopUiControlFactory
             MinWidth = 160
         };
 
-        slider.ValueChanged += (_, e) =>
+        slider.ValueChanged += async (_, e) =>
         {
-            model.OnDragDelta(e.NewValue);
+            if (isUpdatingFromModel) return;
+            if (model.IsDragging)
+            {
+                model.OnDragDelta(e.NewValue);
+            }
+            else
+            {
+                await model.SubmitValueAsync(e.NewValue);
+            }
         };
 
         slider.PointerPressed += (_, _) => model.OnDragStart();
@@ -597,20 +687,42 @@ public static class DesktopUiControlFactory
 
         model.PropertyChanged += (_, e) =>
         {
-            if (e.PropertyName == nameof(model.CurrentValue) && !model.IsDragging)
+            void UpdateSlider()
             {
-                slider.DispatcherQueue?.TryEnqueue(() => slider.Value = model.CurrentValue);
+                if (e.PropertyName == nameof(model.CurrentValue) && !model.IsDragging)
+                {
+                    if (Math.Abs(slider.Value - model.CurrentValue) > 1e-4)
+                    {
+                        isUpdatingFromModel = true;
+                        try
+                        {
+                            slider.Value = model.CurrentValue;
+                        }
+                        finally
+                        {
+                            isUpdatingFromModel = false;
+                        }
+                    }
+                }
+                if (e.PropertyName == nameof(model.FormattedValueText) || e.PropertyName == nameof(model.CurrentValue))
+                {
+                    valueTb.Text = model.FormattedValueText;
+                }
+                if (e.PropertyName == nameof(model.Label))
+                {
+                    labelTb.Text = model.Label ?? string.Empty;
+                }
             }
-            if (e.PropertyName == nameof(model.FormattedValueText) || e.PropertyName == nameof(model.CurrentValue))
+
+            if (slider.DispatcherQueue != null)
             {
-                valueTb.DispatcherQueue?.TryEnqueue(() => valueTb.Text = model.FormattedValueText);
+                slider.DispatcherQueue.TryEnqueue(UpdateSlider);
             }
-            if (e.PropertyName == nameof(model.Label))
+            else
             {
-                labelTb.DispatcherQueue?.TryEnqueue(() => labelTb.Text = model.Label ?? string.Empty);
+                UpdateSlider();
             }
         };
-
         root.Children.Add(slider);
         return root;
     }

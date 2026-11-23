@@ -21,7 +21,8 @@ export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({
   onConnected,
 }) => {
   const [, setTick] = useState(0);
-
+  const [isEditingDeviceName, setIsEditingDeviceName] = useState(false);
+  const [deviceInputName, setDeviceInputName] = useState(controller.deviceName);
   useEffect(() => {
     controller.init();
     const unsub = controller.subscribe(() => {
@@ -43,7 +44,7 @@ export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({
   return (
     <ScrollView style={styles.container} contentContainerStyle={styles.content}>
       <Text style={styles.title}>EzWinCommand</Text>
-      <Text style={styles.subtitle}>Windows Automation & Remote Control</Text>
+      <Text style={styles.subtitle}>Windows 远程自动化与控制</Text>
 
       {controller.errorMessage ? (
         <View style={styles.errorBanner}>
@@ -54,12 +55,12 @@ export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({
       {/* Discovered Computers */}
       <View style={styles.section}>
         <View style={styles.sectionHeader}>
-          <Text style={styles.sectionTitle}>Discovered on Local Network</Text>
+          <Text style={styles.sectionTitle}>局域网发现的电脑</Text>
           {controller.isScanning ? (
             <ActivityIndicator size="small" color="#2563eb" />
           ) : (
             <TouchableOpacity onPress={() => controller.startDiscovery()}>
-              <Text style={styles.actionText}>Scan</Text>
+              <Text style={styles.actionText}>扫描</Text>
             </TouchableOpacity>
           )}
         </View>
@@ -67,32 +68,39 @@ export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({
         {controller.discoveredServers.length === 0 ? (
           <Text style={styles.emptyText}>
             {controller.isScanning
-              ? "Scanning for EzWinCommand PCs on LAN..."
-              : "No computers found. Try manual connection below."}
+              ? "正在搜索局域网中的电脑..."
+              : "未发现电脑，请尝试下方手动连接"}
           </Text>
         ) : (
-          controller.discoveredServers.map((srv) => (
-            <View key={srv.serverId} style={styles.card}>
-              <View style={styles.cardInfo}>
-                <Text style={styles.cardTitle}>{srv.displayName}</Text>
-                <Text style={styles.cardSubtitle}>{srv.hostUrl}</Text>
+          controller.discoveredServers.map((srv) => {
+            const isPaired = controller.savedSessions.some(
+              (s) => s.serverId === srv.serverId
+            );
+            return (
+              <View key={srv.serverId} style={styles.card}>
+                <View style={styles.cardInfo}>
+                  <Text style={styles.cardTitle}>{srv.displayName}</Text>
+                  <Text style={styles.cardSubtitle}>{srv.hostUrl}</Text>
+                </View>
+                <TouchableOpacity
+                  style={styles.btnPrimary}
+                  onPress={() => controller.handleSelectDiscoveredServer(srv)}
+                  disabled={controller.isLoading}
+                >
+                  <Text style={styles.btnText}>
+                    {isPaired ? "连接" : "配对"}
+                  </Text>
+                </TouchableOpacity>
               </View>
-              <TouchableOpacity
-                style={styles.btnPrimary}
-                onPress={() => controller.startPairing(srv.hostUrl)}
-                disabled={controller.isLoading}
-              >
-                <Text style={styles.btnText}>Pair / Connect</Text>
-              </TouchableOpacity>
-            </View>
-          ))
+            );
+          })
         )}
       </View>
 
       {/* Saved Computers */}
       {controller.savedSessions.length > 0 ? (
         <View style={styles.section}>
-          <Text style={styles.sectionTitle}>Saved Computers</Text>
+          <Text style={styles.sectionTitle}>已保存的电脑</Text>
           {controller.savedSessions.map((session) => (
             <View key={session.serverId} style={styles.card}>
               <View style={styles.cardInfo}>
@@ -105,13 +113,13 @@ export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({
                   onPress={() => controller.connectSavedSession(session)}
                   disabled={controller.isLoading}
                 >
-                  <Text style={styles.btnText}>Connect</Text>
+                  <Text style={styles.btnText}>连接</Text>
                 </TouchableOpacity>
                 <TouchableOpacity
                   style={styles.btnDanger}
                   onPress={() => controller.deleteSavedSession(session.serverId)}
                 >
-                  <Text style={styles.btnDangerText}>Forget</Text>
+                  <Text style={styles.btnDangerText}>忘记</Text>
                 </TouchableOpacity>
               </View>
             </View>
@@ -121,21 +129,64 @@ export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({
 
       {/* Manual Connection Section */}
       <View style={styles.section}>
-        <Text style={styles.sectionTitle}>Manual Connection</Text>
+        <Text style={styles.sectionTitle}>手动连接</Text>
         <TextInput
           style={styles.input}
-          placeholder="PC Address (e.g. 192.168.1.100:8080)"
+          placeholder="电脑地址（例如 192.168.1.100:8080）"
+          placeholderTextColor="#94a3b8"
           value={controller.manualHost}
           onChangeText={(val) => controller.setManualHost(val)}
           autoCapitalize="none"
           keyboardType="url"
         />
-        <TextInput
-          style={styles.input}
-          placeholder="Device Name (e.g. My Phone)"
-          value={controller.deviceName}
-          onChangeText={(val) => controller.setDeviceName(val)}
-        />
+
+        {/* Device Name Row: Default Read-only with Edit Button (APP-05) */}
+        <View style={styles.deviceNameSection}>
+          <Text style={styles.deviceNameLabel}>本机设备名称：</Text>
+          {isEditingDeviceName ? (
+            <View style={styles.deviceNameEditRow}>
+              <TextInput
+                style={styles.deviceNameInput}
+                value={deviceInputName}
+                onChangeText={setDeviceInputName}
+                autoFocus
+              />
+              <TouchableOpacity
+                style={styles.btnSmallPrimary}
+                onPress={() => {
+                  controller.setDeviceName(deviceInputName);
+                  setDeviceInputName(controller.deviceName);
+                  setIsEditingDeviceName(false);
+                }}
+              >
+                <Text style={styles.btnTextSmall}>保存</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={styles.btnSmallSecondary}
+                onPress={() => {
+                  setDeviceInputName(controller.deviceName);
+                  setIsEditingDeviceName(false);
+                }}
+              >
+                <Text style={styles.btnSecondaryTextSmall}>取消</Text>
+              </TouchableOpacity>
+            </View>
+          ) : (
+            <View style={styles.deviceNameDisplayRow}>
+              <Text style={styles.deviceNameText}>{controller.deviceName}</Text>
+              <TouchableOpacity
+                style={styles.btnEditName}
+                onPress={() => {
+                  setDeviceInputName(controller.deviceName);
+                  setIsEditingDeviceName(true);
+                }}
+              >
+                <Text style={styles.btnEditNameText}>编辑</Text>
+              </TouchableOpacity>
+            </View>
+          )}
+        </View>
+
         <TouchableOpacity
           style={styles.btnPrimaryLarge}
           onPress={() => controller.startPairing()}
@@ -144,7 +195,7 @@ export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({
           {controller.isLoading ? (
             <ActivityIndicator color="#fff" />
           ) : (
-            <Text style={styles.btnTextLarge}>Initiate Pairing</Text>
+            <Text style={styles.btnTextLarge}>发起配对</Text>
           )}
         </TouchableOpacity>
       </View>
@@ -157,41 +208,60 @@ export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({
       >
         <View style={styles.modalOverlay}>
           <View style={styles.modalContent}>
-            <Text style={styles.modalTitle}>Enter Pairing Code</Text>
+            <Text style={styles.modalTitle}>输入配对码</Text>
             <Text style={styles.modalSubtitle}>
-              Check the 4-digit temporary code displayed on your Windows Desktop:
+              请输入 Windows 电脑屏幕上显示的 4 位临时配对码：
             </Text>
 
-            <TextInput
-              style={styles.codeInput}
-              placeholder="0000"
-              maxLength={4}
-              keyboardType="number-pad"
-              value={controller.pairingCode}
-              onChangeText={(val) => controller.setPairingCode(val)}
-              autoFocus
-            />
+            {/* 4 Separate PIN Code Boxes (APP-04) */}
+            <View style={styles.codeBoxesContainer}>
+              <View style={styles.codeBoxesRow}>
+                {[0, 1, 2, 3].map((idx) => {
+                  const digit = controller.pairingCode[idx] || "";
+                  const isCurrent = controller.pairingCode.length === idx;
+                  return (
+                    <View
+                      key={idx}
+                      style={[
+                        styles.codeBox,
+                        isCurrent && styles.codeBoxFocused,
+                        Boolean(digit) && styles.codeBoxFilled,
+                      ]}
+                    >
+                      <Text style={styles.codeBoxDigit}>{digit}</Text>
+                    </View>
+                  );
+                })}
+              </View>
 
-            <View style={styles.modalButtons}>
+              {/* Underlying Auto-Focused Numeric TextInput */}
+              <TextInput
+                style={styles.hiddenCodeInput}
+                maxLength={4}
+                keyboardType="number-pad"
+                value={controller.pairingCode}
+                onChangeText={(val) => controller.setPairingCode(val)}
+                autoFocus
+              />
+            </View>
+
+            {/* In-Flight Spinner / Error Text */}
+            {controller.isLoading || controller.isSubmittingCode ? (
+              <View style={styles.submittingRow}>
+                <ActivityIndicator size="small" color="#2563eb" />
+                <Text style={styles.submittingText}>正在配对...</Text>
+              </View>
+            ) : controller.errorMessage ? (
+              <Text style={styles.modalErrorText}>{controller.errorMessage}</Text>
+            ) : null}
+
+            {/* Modal Buttons: Cancel Only (NO Confirm Button! APP-04) */}
+            <View style={styles.modalCancelContainer}>
               <TouchableOpacity
                 style={styles.btnSecondary}
                 onPress={() => controller.cancelPairing()}
               >
-                <Text style={styles.btnSecondaryText}>Cancel</Text>
-              </TouchableOpacity>
-              <TouchableOpacity
-                style={[
-                  styles.btnPrimary,
-                  controller.pairingCode.length !== 4 && styles.btnDisabled,
-                ]}
-                onPress={() => controller.confirmPairing()}
-                disabled={controller.pairingCode.length !== 4 || controller.isLoading}
-              >
-                {controller.isLoading ? (
-                  <ActivityIndicator color="#fff" />
-                ) : (
-                  <Text style={styles.btnText}>Confirm</Text>
-                )}
+                <Text style={styles.btnSecondaryText}>取消配对</Text>
               </TouchableOpacity>
             </View>
           </View>
@@ -391,5 +461,138 @@ const styles = StyleSheet.create({
   btnSecondaryText: {
     color: "#64748b",
     fontWeight: "600",
+  },
+  deviceNameSection: {
+    marginBottom: 12,
+  },
+  deviceNameLabel: {
+    fontSize: 13,
+    color: "#64748b",
+    marginBottom: 4,
+  },
+  deviceNameDisplayRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    backgroundColor: "#f1f5f9",
+    borderRadius: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+  },
+  deviceNameText: {
+    fontSize: 14,
+    color: "#0f172a",
+    fontWeight: "500",
+  },
+  btnEditName: {
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+  },
+  btnEditNameText: {
+    color: "#2563eb",
+    fontSize: 13,
+    fontWeight: "600",
+  },
+  deviceNameEditRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+  },
+  deviceNameInput: {
+    flex: 1,
+    backgroundColor: "#f1f5f9",
+    borderRadius: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    fontSize: 14,
+    color: "#0f172a",
+    borderWidth: 1,
+    borderColor: "#2563eb",
+  },
+  btnSmallPrimary: {
+    backgroundColor: "#2563eb",
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 6,
+  },
+  btnTextSmall: {
+    color: "#ffffff",
+    fontSize: 12,
+    fontWeight: "600",
+  },
+  btnSmallSecondary: {
+    backgroundColor: "#e2e8f0",
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 6,
+  },
+  btnSecondaryTextSmall: {
+    color: "#475569",
+    fontSize: 12,
+    fontWeight: "600",
+  },
+  codeBoxesContainer: {
+    width: "100%",
+    alignItems: "center",
+    marginVertical: 16,
+    position: "relative",
+  },
+  codeBoxesRow: {
+    flexDirection: "row",
+    justifyContent: "center",
+    gap: 12,
+  },
+  codeBox: {
+    width: 52,
+    height: 56,
+    borderRadius: 10,
+    borderWidth: 2,
+    borderColor: "#cbd5e1",
+    backgroundColor: "#f8fafc",
+    justifyContent: "center",
+    alignItems: "center",
+  },
+  codeBoxFocused: {
+    borderColor: "#2563eb",
+    backgroundColor: "#ffffff",
+  },
+  codeBoxFilled: {
+    borderColor: "#3b82f6",
+    backgroundColor: "#eff6ff",
+  },
+  codeBoxDigit: {
+    fontSize: 26,
+    fontWeight: "bold",
+    color: "#0f172a",
+  },
+  hiddenCodeInput: {
+    position: "absolute",
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    opacity: 0.01,
+    color: "transparent",
+  },
+  submittingRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    marginVertical: 8,
+  },
+  submittingText: {
+    fontSize: 13,
+    color: "#2563eb",
+  },
+  modalErrorText: {
+    color: "#dc2626",
+    fontSize: 13,
+    marginVertical: 8,
+    textAlign: "center",
+  },
+  modalCancelContainer: {
+    marginTop: 8,
+    width: "100%",
+    alignItems: "center",
   },
 });

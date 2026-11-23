@@ -63,6 +63,9 @@ public class ControlDashboardViewModel : INotifyPropertyChanged
         _client = client;
         _engine = engine ?? new DeclarativeUiEngine();
     }
+    public Task RefreshCatalogAsync() => InitializeAsync();
+    public Task LoadAsync() => InitializeAsync();
+
 
     public async Task InitializeAsync()
     {
@@ -126,7 +129,7 @@ public class ControlDashboardViewModel : INotifyPropertyChanged
             var result = await _client.ExecuteCommandAsync(pluginId, commandId, args);
             if (result == null || !result.Success)
             {
-                var detail = result?.ErrorMessage ?? result?.ErrorCode ?? "未知错误";
+                var detail = result?.ErrorMessage ?? result?.Message ?? result?.ErrorCode ?? "未知错误";
                 LastErrorMessage = $"[{pluginName}] 命令 '{commandId}' 执行失败：{detail}";
                 return result ?? CommandResult.Fail(detail, "UNKNOWN_ERROR");
             }
@@ -138,6 +141,38 @@ public class ControlDashboardViewModel : INotifyPropertyChanged
         {
             LastErrorMessage = $"[{pluginName}] 命令 '{commandId}' 请求异常：{ex.Message}";
             return CommandResult.Fail(ex.Message, "CLIENT_ERROR");
+        }
+    }
+
+    public async Task RefreshAllAsync()
+    {
+        IsLoading = true;
+        try
+        {
+            var refreshCommands = new[]
+            {
+                ("ezwin.media-playback", "refresh"),
+                ("ezwin.audio-device", "refresh_devices"),
+                ("ezwin.esports-mode", "refresh")
+            };
+
+            foreach (var (pluginId, cmd) in refreshCommands)
+            {
+                if (Cards.Any(c => c.PluginId == pluginId))
+                {
+                    try
+                    {
+                        await _client.ExecuteCommandAsync(pluginId, cmd, new { });
+                    }
+                    catch { }
+                }
+            }
+
+            await InitializeAsync();
+        }
+        finally
+        {
+            IsLoading = false;
         }
     }
 

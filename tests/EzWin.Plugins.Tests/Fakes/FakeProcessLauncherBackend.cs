@@ -4,102 +4,72 @@ namespace EzWin.Plugins.Tests.Fakes;
 
 public class FakeProcessLauncherBackend : IProcessLauncherBackend
 {
-    public HashSet<string> ValidUriSchemes { get; } = new(StringComparer.OrdinalIgnoreCase) { "yy", "steam" };
-    public Dictionary<string, string> SchemeToExecutableMap { get; } = new(StringComparer.OrdinalIgnoreCase)
-    {
-        ["yy"] = @"C:\Program Files\YY\YY.exe",
-        ["steam"] = @"C:\Program Files (x86)\Steam\steam.exe"
-    };
-
-    public HashSet<string> ExistingExecutables { get; } = new(StringComparer.OrdinalIgnoreCase)
-    {
-        @"C:\Program Files (x86)\Steam\steam.exe",
-        @"C:\Program Files\YY\YY.exe",
-        @"C:\Windows\notepad.exe",
-        Path.Combine(Environment.SystemDirectory, "notepad.exe"),
-        Path.Combine(Environment.SystemDirectory, "calc.exe")
-    };
-
-    public HashSet<string> RunningProcesses { get; } = new(StringComparer.OrdinalIgnoreCase);
-
-    public List<(string ExecutablePath, string? Arguments)> ExecutableLaunches { get; } = new();
+    public Dictionary<string, (bool Valid, string? Path, string? Error)> UriHandlers { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public List<(string ExecutablePath, string? Arguments)> LaunchedExecutables { get; } = new();
     public List<string> OpenedUris { get; } = new();
+    public HashSet<string> RunningProcesses { get; } = new(StringComparer.OrdinalIgnoreCase);
     public List<string> TerminatedProcesses { get; } = new();
 
-    public bool ShouldFailWaitForProcess { get; set; }
-    public int TerminateCountToReturn { get; set; } = 1;
+    public Func<string, string?, ProcessLaunchResult>? LaunchExecutableHandler { get; set; }
+    public Func<string, ProcessLaunchResult>? OpenUriHandler { get; set; }
+    public bool WaitForProcessReturnValue { get; set; } = true;
 
     public bool ValidateUriHandler(string uriScheme, out string? resolvedExecutablePath)
     {
-        if (ValidUriSchemes.Contains(uriScheme))
+        return ValidateUriHandler(uriScheme, out resolvedExecutablePath, out _);
+    }
+
+    public bool ValidateUriHandler(string uriScheme, out string? resolvedExecutablePath, out string? errorMessage)
+    {
+        if (UriHandlers.TryGetValue(uriScheme, out var handler))
         {
-            SchemeToExecutableMap.TryGetValue(uriScheme, out resolvedExecutablePath);
-            return true;
+            resolvedExecutablePath = handler.Path;
+            errorMessage = handler.Error;
+            return handler.Valid;
         }
 
-        resolvedExecutablePath = null;
-        return false;
+        resolvedExecutablePath = @"C:\Mock\" + uriScheme + ".exe";
+        errorMessage = null;
+        return true;
     }
 
     public ProcessLaunchResult LaunchExecutable(string executablePath, string? arguments = null)
     {
-        if (!ExistingExecutables.Contains(executablePath))
+        LaunchedExecutables.Add((executablePath, arguments));
+        if (LaunchExecutableHandler != null)
         {
-            return new ProcessLaunchResult(false, Error: $"Executable not found: {executablePath}");
+            return LaunchExecutableHandler(executablePath, arguments);
         }
-
-        ExecutableLaunches.Add((executablePath, arguments));
-        return new ProcessLaunchResult(true, ProcessId: 1234);
+        return new ProcessLaunchResult(true, 1234);
     }
 
     public ProcessLaunchResult OpenUri(string uri)
     {
-        var colonIdx = uri.IndexOf(':');
-        if (colonIdx <= 0)
-        {
-            return new ProcessLaunchResult(false, Error: "Malformed URI");
-        }
-
-        var scheme = uri.Substring(0, colonIdx);
-        if (!ValidateUriHandler(scheme, out _))
-        {
-            return new ProcessLaunchResult(false, Error: $"No handler for URI scheme: {scheme}");
-        }
-
         OpenedUris.Add(uri);
-        return new ProcessLaunchResult(true, ProcessId: 5678);
+        if (OpenUriHandler != null)
+        {
+            return OpenUriHandler(uri);
+        }
+        return new ProcessLaunchResult(true, 5678);
     }
 
     public bool IsProcessRunning(string processName)
     {
-        var cleanName = processName.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)
-            ? processName[..^4]
-            : processName;
-        return RunningProcesses.Contains(cleanName);
+        return RunningProcesses.Contains(processName);
     }
 
     public Task<bool> WaitForProcessAsync(string processName, TimeSpan timeout, CancellationToken cancellationToken = default)
     {
-        if (ShouldFailWaitForProcess)
-        {
-            return Task.FromResult(false);
-        }
-
-        var cleanName = processName.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)
-            ? processName[..^4]
-            : processName;
-        RunningProcesses.Add(cleanName);
-        return Task.FromResult(true);
+        return Task.FromResult(WaitForProcessReturnValue);
     }
 
     public int TerminateProcessByName(string processName)
     {
-        var cleanName = processName.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)
-            ? processName[..^4]
-            : processName;
-
-        TerminatedProcesses.Add(cleanName);
-        RunningProcesses.Remove(cleanName);
-        return TerminateCountToReturn;
+        TerminatedProcesses.Add(processName);
+        if (RunningProcesses.Remove(processName))
+        {
+            return 1;
+        }
+        return 1;
     }
 }

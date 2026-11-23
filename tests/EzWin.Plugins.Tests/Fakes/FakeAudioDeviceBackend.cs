@@ -6,73 +6,59 @@ public class FakeAudioDeviceBackend : IAudioDeviceBackend
 {
     public event EventHandler? StateChanged;
 
-    public AudioSystemState CurrentState { get; set; } = new(
-        Volume: 65,
-        IsMuted: false,
-        OutputDevices: new List<AudioDeviceInfo>
-        {
-            new("dev-out-1", "Speakers", true),
-            new("dev-out-2", "Headphones", false)
-        },
-        DefaultOutputId: "dev-out-1",
-        InputDevices: new List<AudioDeviceInfo>
-        {
-            new("dev-in-1", "Microphone", true)
-        },
-        DefaultInputId: "dev-in-1"
-    );
+    public int Volume { get; set; } = 50;
+    public bool IsMuted { get; set; } = false;
+    public List<AudioDeviceInfo> OutputDevices { get; set; } = new();
+    public string? DefaultOutputId { get; set; }
+    public List<AudioDeviceInfo> InputDevices { get; set; } = new();
+    public string? DefaultInputId { get; set; }
 
-    public int? LastSetVolume { get; private set; }
-    public bool? LastSetMute { get; private set; }
-    public (string EndpointId, AudioRole[] Roles)? LastSetDefaultEndpoint { get; private set; }
+    public List<(string EndpointId, AudioRole[] Roles)> SetDefaultEndpointCalls { get; } = new();
+    public List<int> SetVolumeCalls { get; } = new();
+    public List<bool> SetMuteCalls { get; } = new();
     public bool IsDisposed { get; private set; }
 
-    public AudioSystemState GetCurrentState() => CurrentState;
+    public AudioSystemState GetCurrentState()
+    {
+        return new AudioSystemState(
+            Volume,
+            IsMuted,
+            OutputDevices.ToList(),
+            DefaultOutputId,
+            InputDevices.ToList(),
+            DefaultInputId
+        );
+    }
 
     public void SetVolume(int volume)
     {
-        LastSetVolume = volume;
-        CurrentState = CurrentState with { Volume = volume };
+        SetVolumeCalls.Add(volume);
+        Volume = volume;
     }
 
     public void SetMute(bool isMuted)
     {
-        LastSetMute = isMuted;
-        CurrentState = CurrentState with { IsMuted = isMuted };
+        SetMuteCalls.Add(isMuted);
+        IsMuted = isMuted;
     }
 
     public void SetDefaultEndpoint(string endpointId, AudioRole[] roles)
     {
-        LastSetDefaultEndpoint = (endpointId, roles);
-        
-        var isOutput = CurrentState.OutputDevices.Any(d => d.Id == endpointId);
-        if (isOutput)
+        SetDefaultEndpointCalls.Add((endpointId, roles));
+        if (OutputDevices.Any(d => d.Id == endpointId))
         {
-            var updated = CurrentState.OutputDevices
-                .Select(d => d with { IsDefault = d.Id == endpointId })
-                .ToList();
-            CurrentState = CurrentState with
-            {
-                OutputDevices = updated,
-                DefaultOutputId = endpointId
-            };
+            DefaultOutputId = endpointId;
+            OutputDevices = OutputDevices.Select(d => d with { IsDefault = (d.Id == endpointId) }).ToList();
         }
-        else
+        else if (InputDevices.Any(d => d.Id == endpointId))
         {
-            var updated = CurrentState.InputDevices
-                .Select(d => d with { IsDefault = d.Id == endpointId })
-                .ToList();
-            CurrentState = CurrentState with
-            {
-                InputDevices = updated,
-                DefaultInputId = endpointId
-            };
+            DefaultInputId = endpointId;
+            InputDevices = InputDevices.Select(d => d with { IsDefault = (d.Id == endpointId) }).ToList();
         }
     }
 
-    public void TriggerStateChanged(AudioSystemState newState)
+    public void TriggerStateChanged()
     {
-        CurrentState = newState;
         StateChanged?.Invoke(this, EventArgs.Empty);
     }
 

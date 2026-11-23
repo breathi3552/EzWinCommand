@@ -21,7 +21,8 @@ public class StateHub : IStateHub
     private readonly LinkedList<StateChangedEvent> _replayBuffer = new();
     private const int MaxReplaySize = 128;
 
-    private readonly ConcurrentDictionary<Channel<SseMessage>, byte> _subscribers = new();
+    public record SubscriberRegistration(Channel<SseMessage> Channel, string? DeviceId, bool IsLoopbackManagement);
+    private readonly ConcurrentDictionary<SubscriberRegistration, byte> _subscribers = new();
     private readonly ConcurrentDictionary<string, ConcurrentDictionary<CancellationTokenSource, byte>> _deviceCtsMap = new(StringComparer.OrdinalIgnoreCase);
 
     public record SseMessage(string Event, object? Data, string? Id = null);
@@ -86,10 +87,21 @@ public class StateHub : IStateHub
         }
     }
 
-    public void NotifyCatalogChanged()
+    public void NotifyCatalogChanged(string? pluginId = null)
     {
-        _logger.LogDebug("Broadcasting catalog_changed notification");
-        Broadcast(new SseMessage("catalog_changed", new CatalogChangedEvent()));
+        _logger.LogDebug("Broadcasting catalog_changed notification (plugin: {PluginId})", pluginId);
+        var evt = new CatalogChangedEvent { PluginId = pluginId };
+        Broadcast(new SseMessage("catalog_changed", evt));
+        Broadcast(new SseMessage("plugin.catalog_changed", evt));
+    }
+
+    public object? GetPluginState(string pluginId)
+    {
+        if (string.IsNullOrWhiteSpace(pluginId)) return null;
+        lock (_stateLock)
+        {
+            return _states.TryGetValue(pluginId, out var state) ? state : null;
+        }
     }
 
     public void RemovePluginState(string pluginId)
@@ -103,7 +115,12 @@ public class StateHub : IStateHub
 
     public Task SubscribeAsync(HttpResponse response, long? since, CancellationToken cancellationToken)
     {
-        return SubscribeAsync(response, since, null, cancellationToken);
+        return SubscribeAsync(response, since, null, false, cancellationToken);
+    }
+
+    public Task SubscribeAsync(HttpResponse response, long? since, string? deviceId, CancellationToken cancellationToken)
+    {
+        return SubscribeAsync(response, since, deviceId, false, cancellationToken);
     }
 
     public void DisconnectDevice(string deviceId)
@@ -124,7 +141,7 @@ public class StateHub : IStateHub
         }
     }
 
-    public async Task SubscribeAsync(HttpResponse response, long? since, string? deviceId, CancellationToken cancellationToken)
+    public async Task SubscribeAsync(HttpResponse response, long? since, string? deviceId, bool isLoopbackManagement, CancellationToken cancellationToken)
     {
         using var disconnectCts = new CancellationTokenSource();
         using var effectiveCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, disconnectCts.Token);
@@ -156,7 +173,8 @@ public class StateHub : IStateHub
             }
         }
 
-        _subscribers.TryAdd(channel, 0);
+        var subReg = new SubscriberRegistration(channel, deviceId, isLoopbackManagement);
+        _subscribers.TryAdd(subReg, 0);
 
         try
         {
@@ -190,7 +208,7 @@ public class StateHub : IStateHub
         }
         finally
         {
-            _subscribers.TryRemove(channel, out _);
+            _subscribers.TryRemove(subReg, out _);
             channel.Writer.TryComplete();
 
             if (!string.IsNullOrWhiteSpace(deviceId) && _deviceCtsMap.TryGetValue(deviceId, out var ctsMap))
@@ -204,11 +222,20 @@ public class StateHub : IStateHub
         }
     }
 
-    private void Broadcast(SseMessage message)
+    public void BroadcastEvent(string eventType, object? data, bool loopbackOnly = false)
     {
-        foreach (var channel in _subscribers.Keys)
+        Broadcast(new SseMessage(eventType, data), loopbackOnly);
+    }
+
+    private void Broadcast(SseMessage message, bool loopbackOnly = false)
+    {
+        foreach (var sub in _subscribers.Keys)
         {
-            channel.Writer.TryWrite(message);
+            if (loopbackOnly && !sub.IsLoopbackManagement)
+            {
+                continue;
+            }
+            sub.Channel.Writer.TryWrite(message);
         }
     }
 
