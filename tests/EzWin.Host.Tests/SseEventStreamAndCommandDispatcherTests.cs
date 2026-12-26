@@ -141,17 +141,7 @@ public class SseEventStreamAndCommandDispatcherTests
         await gate.ReleaseAsync(deadline.Token);
         var completed = await events.ReadUntilAsync("state_changed", deadline.Token);
         Assert.Equal("completed", completed.Payload["state"]!["status"]!.GetValue<string>());
-
-        // The plugin publishes completion before returning. The first accepted write confirms
-        // that the Host has also released the slot; a final in-flight conflict is still valid.
-        while (true)
-        {
-            using var saved = await client.PutAsJsonAsync(configPath, config, deadline.Token);
-            if (saved.StatusCode == HttpStatusCode.Conflict && !deadline.IsCancellationRequested) continue;
-            Assert.Equal(HttpStatusCode.OK, saved.StatusCode);
-            break;
-        }
-        Assert.Equal(21, (await client.GetFromJsonAsync<JsonNode>(configPath, deadline.Token))!["intervalSeconds"]!.GetValue<int>());
+        // 状态事件发生在插件返回之前。释放后的写入用下一个用例的请求完成信号验证。
     }
 
     [Fact]
@@ -166,9 +156,16 @@ public class SseEventStreamAndCommandDispatcherTests
         await gate.WaitForCommandAsync(deadline.Token);
         using var busy = await client.PluginCommandAsync(A, "echo", """{"message":"retry"}""", deadline.Token);
         Assert.Equal("PLUGIN_BUSY", (await busy.JsonAsync(HttpStatusCode.Conflict))["errorCode"]!.GetValue<string>());
+        const string configPath = $"/api/v3/admin/plugins/{A}/config";
+        var config = new { intervalSeconds = 21 };
+        using var blocked = await client.PutAsJsonAsync(configPath, config, deadline.Token);
+        Assert.Equal(HttpStatusCode.Conflict, blocked.StatusCode);
         await gate.ReleaseAsync(deadline.Token);
         using var finished = await running;
         finished.EnsureSuccessStatusCode();
+        using var saved = await client.PutAsJsonAsync(configPath, config, deadline.Token);
+        Assert.Equal(HttpStatusCode.OK, saved.StatusCode);
+        Assert.Equal(21, (await client.GetFromJsonAsync<JsonNode>(configPath, deadline.Token))!["intervalSeconds"]!.GetValue<int>());
         using var accepted = await client.PluginCommandAsync(A, "echo", """{"message":"retry"}""", deadline.Token);
         Assert.Equal("retry", (await accepted.JsonAsync())["data"]!["reply"]!.GetValue<string>());
     }

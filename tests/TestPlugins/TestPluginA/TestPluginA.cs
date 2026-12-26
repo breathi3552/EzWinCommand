@@ -56,10 +56,13 @@ public sealed class PluginA : IPlugin
 
     public Task OnConfigChangedAsync(string configJson, CancellationToken cancellationToken)
     {
-        using var document = JsonDocument.Parse(_host.GetConfigJson() ?? "{}");
+        using var document = JsonDocument.Parse(configJson);
+        using var saved = JsonDocument.Parse(_host.GetConfigJson() ?? "{}");
         if (document.RootElement.TryGetProperty("intervalSeconds", out var interval))
         {
             var seconds = interval.GetInt32();
+            if (saved.RootElement.GetProperty("intervalSeconds").GetInt32() != seconds)
+                throw new InvalidOperationException("The saved interval does not match the live configuration.");
             if (seconds == 13) throw new InvalidOperationException("This interval cannot be applied live.");
             _host.PublishState(new JsonObject { ["intervalSeconds"] = seconds });
         }
