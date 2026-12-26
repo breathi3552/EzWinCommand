@@ -96,7 +96,6 @@ public class EsportsModePlugin : IPlugin
     private IPluginHostContext? _hostContext;
     private EsportsModeConfig _config = new();
     private EsportsModePluginState _state = new();
-    private List<SelectOption> _audioOutputs = [];
 
     public PluginDescriptor Describe()
     {
@@ -320,7 +319,6 @@ public class EsportsModePlugin : IPlugin
             if (_hostContext is { } host) host.PeerStateChanged -= OnPeerStateChanged;
             _hostContext = null;
             _state = new EsportsModePluginState();
-            _audioOutputs = [];
         }
         return Task.CompletedTask;
     }
@@ -338,7 +336,7 @@ public class EsportsModePlugin : IPlugin
 
         lock (_stateLock)
         {
-            if (_hostContext != null && !AudioOutputsUnchanged(state)) PublishConfigState(state);
+            if (_hostContext != null) PublishConfigState(state);
         }
     }
 
@@ -353,8 +351,7 @@ public class EsportsModePlugin : IPlugin
         if (NonEmpty(config.YyProcessName) == null)
             return FailStage("launch_yy", "必须配置已登记的 YY 进程名。", "VALIDATION_ERROR");
 
-        var audioState = host.GetPeerPluginState(AudioPlugin);
-        var endpointId = ResolveEndpoint(audioState, config.EnterAudioDevice);
+        var endpointId = new AudioOutputs(host.GetPeerPluginState(AudioPlugin)).Resolve(config.EnterAudioDevice);
         if (endpointId == null)
             return FailStage("switch_audio", "请为进入电竞模式选择唯一且当前可用的输出设备。", "AUDIO_SWITCH_FAILED");
 
@@ -402,8 +399,7 @@ public class EsportsModePlugin : IPlugin
         var game = await TerminateAsync(config.GameProcessName);
         var yy = await TerminateAsync(config.YyProcessName);
 
-        var audioState = host.GetPeerPluginState(AudioPlugin);
-        var endpointId = ResolveEndpoint(audioState, config.ExitAudioDevice);
+        var endpointId = new AudioOutputs(host.GetPeerPluginState(AudioPlugin)).Resolve(config.ExitAudioDevice);
         var audio = endpointId == null
             ? CommandResult.Fail("请为退出电竞模式选择唯一且当前可用的输出设备。")
             : await SwitchAudioAsync(host, endpointId, cancellationToken);
@@ -451,7 +447,7 @@ public class EsportsModePlugin : IPlugin
                 return CommandResult.Fail("配置参数必须为对象。", "INVALID_ARGUMENTS");
 
             var candidate = config;
-            var audioState = host.GetPeerPluginState(AudioPlugin);
+            AudioOutputs? outputs = null;
             foreach (var property in doc.RootElement.EnumerateObject())
             {
                 if (property.Value.ValueKind is not (JsonValueKind.String or JsonValueKind.Null))
@@ -465,14 +461,14 @@ public class EsportsModePlugin : IPlugin
                 }
                 else if (property.Name is "enterAudioDevice" or "exitAudioDevice")
                 {
-                    var previous = property.Name == "enterAudioDevice" ? config.EnterAudioDevice : config.ExitAudioDevice;
-                    value = NonEmpty(value);
-                    var endpointId = ResolveEndpoint(audioState, value);
-                    if (value != null && endpointId == null && !string.Equals(value, previous, StringComparison.OrdinalIgnoreCase))
+                    outputs ??= new AudioOutputs(host.GetPeerPluginState(AudioPlugin));
+                    var entering = property.Name == "enterAudioDevice";
+                    var previous = entering ? config.EnterAudioDevice : config.ExitAudioDevice;
+                    if (!outputs.TryEdit(value, previous, out var selected))
                         return CommandResult.Fail("请选择当前可用的输出设备。", "DEVICE_NOT_FOUND");
-                    candidate = property.Name == "enterAudioDevice"
-                        ? candidate with { EnterAudioDevice = endpointId ?? value }
-                        : candidate with { ExitAudioDevice = endpointId ?? value };
+                    candidate = entering
+                        ? candidate with { EnterAudioDevice = selected }
+                        : candidate with { ExitAudioDevice = selected };
                 }
                 else
                 {
@@ -515,79 +511,9 @@ public class EsportsModePlugin : IPlugin
         return host.InvokeCommandAsync(pluginId, command, JsonSerializer.Serialize(args, InvocationOptions), cancellationToken);
     }
 
-    private static string? ResolveEndpoint(JsonElement? state, string? value) =>
-        ResolveEndpoint(ReadOutputs(state), value);
-
-    private static string? ResolveEndpoint(List<SelectOption> outputs, string? value)
-    {
-        value = NonEmpty(value);
-        if (value == null) return null;
-        string? byName = null;
-        var ambiguous = false;
-        foreach (var output in outputs)
-        {
-            if (string.Equals(output.Value, value, StringComparison.OrdinalIgnoreCase)) return output.Value;
-            if (string.Equals(output.Label, value, StringComparison.Ordinal))
-            {
-                ambiguous |= byName != null;
-                byName = output.Value;
-            }
-        }
-        return ambiguous ? null : byName;
-    }
-
-    private static List<SelectOption> ReadOutputs(JsonElement? peerState)
-    {
-        var outputs = new List<SelectOption>();
-        if (peerState is not { ValueKind: JsonValueKind.Object } state ||
-            !state.TryGetProperty("outputDevices", out var array) || array.ValueKind != JsonValueKind.Array)
-            return outputs;
-
-        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var item in array.EnumerateArray())
-        {
-            var id = GetString(item, "id");
-            if (!string.IsNullOrWhiteSpace(id) && id != "none" && seen.Add(id))
-                outputs.Add(new SelectOption { Label = GetString(item, "name") ?? id, Value = id });
-        }
-        return outputs;
-    }
-
-    private bool AudioOutputsUnchanged(JsonElement state)
-    {
-        if (state.ValueKind != JsonValueKind.Object || !state.TryGetProperty("outputDevices", out var outputs) ||
-            outputs.ValueKind != JsonValueKind.Array)
-            return _audioOutputs.Count == 0;
-        if (outputs.GetArrayLength() != _audioOutputs.Count) return false;
-
-        var index = 0;
-        foreach (var output in outputs.EnumerateArray())
-        {
-            var previous = _audioOutputs[index++];
-            if (output.ValueKind != JsonValueKind.Object ||
-                !output.TryGetProperty("id", out var id) || id.ValueKind != JsonValueKind.String || !id.ValueEquals(previous.Value) ||
-                !output.TryGetProperty("name", out var name) || name.ValueKind != JsonValueKind.String || !name.ValueEquals(previous.Label))
-                return false;
-        }
-        return true;
-    }
-
     private void PublishConfigState(JsonElement? peerState, bool publishInitial = false)
     {
-        _audioOutputs = ReadOutputs(peerState);
-        var outputs = new List<SelectOption>(_audioOutputs);
-        var enter = ResolveEndpoint(outputs, _config.EnterAudioDevice) ?? NonEmpty(_config.EnterAudioDevice);
-        var exit = ResolveEndpoint(outputs, _config.ExitAudioDevice) ?? NonEmpty(_config.ExitAudioDevice);
-        var duplicates = outputs.GroupBy(option => option.Label, StringComparer.Ordinal)
-            .Where(group => group.Count() > 1).Select(group => group.Key).ToHashSet(StringComparer.Ordinal);
-        for (int i = 0; i < outputs.Count; i++)
-        {
-            var option = outputs[i];
-            if (duplicates.Contains(option.Label))
-                outputs[i] = new SelectOption { Value = option.Value, Label = $"{option.Label} ({option.Value})" };
-        }
-        AddConfiguredOption(enter);
-        AddConfiguredOption(exit);
+        var (enter, exit, outputs) = new AudioOutputs(peerState).Project(_config.EnterAudioDevice, _config.ExitAudioDevice);
         if (!publishInitial && _state.YyRoomId == _config.YyRoomId && _state.YyPath == _config.YyPath && _state.SteamPath == _config.SteamPath &&
             _state.EnterAudioDevice == enter && _state.ExitAudioDevice == exit &&
             _state.AudioOutputDevices.Select(option => (option.Label, option.Value)).SequenceEqual(outputs.Select(option => (option.Label, option.Value))))
@@ -602,12 +528,6 @@ public class EsportsModePlugin : IPlugin
             ExitAudioDevice = exit,
             AudioOutputDevices = outputs
         });
-
-        void AddConfiguredOption(string? value)
-        {
-            if (value != null && !outputs.Exists(option => option.Value == value))
-                outputs.Add(new SelectOption { Label = $"未连接：{value}", Value = value });
-        }
     }
 
     private void SetStatus(string status, string? action = null)
@@ -630,10 +550,6 @@ public class EsportsModePlugin : IPlugin
         _state = state;
         _hostContext.PublishState(state);
     }
-
-    private static string? GetString(JsonElement? element, string name) =>
-        element is { ValueKind: JsonValueKind.Object } value && value.TryGetProperty(name, out var property) &&
-        property.ValueKind == JsonValueKind.String ? property.GetString() : null;
 
     private static bool IsDigits(string? value) =>
         value is { Length: > 0 } && value.All(static digit => digit is >= '0' and <= '9');

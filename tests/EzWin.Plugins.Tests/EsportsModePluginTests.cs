@@ -117,15 +117,52 @@ public class EsportsModePluginTests
     public async Task New_Windows_output_is_selectable_without_restarting_the_workflow_plugin()
     {
         var rig = await Rig.StartAsync();
-        rig.Audio.OutputDevices.Add(new("dock", "Dock audio", false));
+        rig.Audio.OutputDevices.Add(new("other", "DOCK", false));
+        rig.Audio.OutputDevices.Add(new("dock", "Speakers", false));
+        rig.Audio.OutputDevices.Add(new("DOCK", "Duplicate ID", false));
         rig.Audio.NotifyChange();
-        Assert.Contains(rig.Host.State.GetProperty("audioOutputDevices").EnumerateArray(), option =>
-            option.GetProperty("value").GetString() == "dock" && option.GetProperty("label").GetString() == "Dock audio");
+        Assert.Contains(("desk", "Speakers (desk)"), rig.OutputOptions);
+        Assert.Contains(("dock", "Speakers (dock)"), rig.OutputOptions);
+        Assert.DoesNotContain(("DOCK", "Duplicate ID"), rig.OutputOptions);
 
-        var settings = await rig.Plugin.ExecuteAsync("update_settings", """{"enterAudioDevice":"dock"}""", default);
+        var ambiguous = await rig.Plugin.ExecuteAsync("update_settings", """{"enterAudioDevice":"Speakers"}""", default);
+        Assert.Equal("DEVICE_NOT_FOUND", ambiguous.ErrorCode);
+        Assert.Null(rig.Host.SavedConfig);
+
+        var settings = await rig.Plugin.ExecuteAsync("update_settings", """{"enterAudioDevice":" DOCK "}""", default);
         Assert.True(settings.Success);
+        Assert.Equal("dock", rig.Host.SavedConfig?.GetProperty("enterAudioDevice").GetString());
         Assert.True((await rig.Plugin.ExecuteAsync("enter_esports", null, default)).Success);
+        var exit = await rig.Plugin.ExecuteAsync("exit_esports", null, default);
+        Assert.Equal("AUDIO_RESTORE_FAILED", exit.ErrorCode);
         AssertAllAudioRoles("dock", Assert.Single(rig.Requests.OfType<AudioEndpointRequest>()));
+    }
+
+    [Fact]
+    public async Task Offline_output_can_be_kept_but_not_selected_or_used_until_it_reconnects()
+    {
+        var rig = await Rig.StartAsync();
+        rig.Audio.OutputDevices.RemoveAll(device => device.Id == "headset");
+        rig.Audio.NotifyChange();
+        Assert.Contains(("Headset", "未连接：Headset"), rig.OutputOptions);
+
+        var invalid = await rig.Plugin.ExecuteAsync("update_settings", """{"exitAudioDevice":"Headset"}""", default);
+        Assert.Equal("DEVICE_NOT_FOUND", invalid.ErrorCode);
+        Assert.Null(rig.Host.SavedConfig);
+
+        var saved = await rig.Plugin.ExecuteAsync("update_settings",
+            """{"enterAudioDevice":"HEADSET","exitAudioDevice":"  "}""", default);
+        Assert.True(saved.Success);
+        Assert.Equal("HEADSET", rig.Host.SavedConfig?.GetProperty("enterAudioDevice").GetString());
+        Assert.Null(rig.Host.SavedConfig?.GetProperty("exitAudioDevice").GetString());
+        Assert.Equal("AUDIO_SWITCH_FAILED", (await rig.Plugin.ExecuteAsync("enter_esports", null, default)).ErrorCode);
+        Assert.Empty(rig.Requests);
+
+        rig.Audio.OutputDevices.Add(new("usb", "HEADSET", false));
+        rig.Audio.NotifyChange();
+        Assert.Equal("usb", rig.Host.State.GetProperty("enterAudioDevice").GetString());
+        Assert.True((await rig.Plugin.ExecuteAsync("enter_esports", null, default)).Success);
+        AssertAllAudioRoles("usb", Assert.Single(rig.Requests.OfType<AudioEndpointRequest>()));
     }
 
     private static void AssertAllAudioRoles(string endpoint, WindowsRequest request)
@@ -143,6 +180,9 @@ public class EsportsModePluginTests
         public TestPluginHostContext Host { get; }
         public IPlugin Plugin { get; } = new EsportsModePlugin();
         public string? Status => Host.State.GetProperty("status").GetString();
+        public IEnumerable<(string? Value, string? Label)> OutputOptions =>
+            Host.State.GetProperty("audioOutputDevices").EnumerateArray()
+                .Select(option => (option.GetProperty("value").GetString(), option.GetProperty("label").GetString()));
 
         private Rig(string? room, string? exit, string gameProcess)
         {
