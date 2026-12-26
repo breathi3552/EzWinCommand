@@ -1,6 +1,6 @@
 import { Platform } from "react-native";
 
-export const DEFAULT_DEVICE_NAME_FALLBACK = "Android 设备";
+const DEFAULT_DEVICE_NAME_FALLBACK = "Android 设备";
 
 /**
  * Resolves a friendly, non-sensitive default device name for pairing (APP-05).
@@ -59,5 +59,5 @@ export function sanitizeDeviceNameUpdate(
   if (trimmed.length === 0) {
     return previousName;
   }
-  return trimmed;
+  return trimmed.slice(0, 64);
 }

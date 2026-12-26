@@ -22,16 +22,8 @@ export interface ISseClient {
   ): ISseConnection;
 }
 
-export interface XhrSseClientOptions {
-  xhrFactory?: () => XMLHttpRequest;
-  maxBufferLength?: number;
-}
-
-/**
- * Default maximum length of xhr.responseText before initiating smooth reconnect (512KB).
- * Prevents unbounded memory growth in long-running React Native event streams.
- */
-export const DEFAULT_MAX_SSE_BUFFER_LENGTH = 512 * 1024;
+// Prevent unbounded responseText growth in long-running native event streams.
+const maxBufferLength = 512 * 1024;
 
 /**
  * XMLHttpRequest-based streaming SSE client for React Native Android / iOS.
@@ -138,21 +130,6 @@ function parseSseBuffer(
 
 
 export class XhrSseClient implements ISseClient {
-  private readonly xhrFactory: () => XMLHttpRequest;
-  private readonly maxBufferLength: number;
-
-  constructor(options?: XhrSseClientOptions) {
-    this.xhrFactory =
-      options?.xhrFactory ??
-      (() => {
-        if (typeof XMLHttpRequest !== "undefined") {
-          return new XMLHttpRequest();
-        }
-        throw new Error("XMLHttpRequest is not available in current environment.");
-      });
-    this.maxBufferLength = options?.maxBufferLength ?? DEFAULT_MAX_SSE_BUFFER_LENGTH;
-  }
-
   public connect(
     url: string,
     headers: Record<string, string>,
@@ -169,11 +146,37 @@ export class XhrSseClient implements ISseClient {
       currentId: "",
       discardNextLf: false,
     };
+    let idleTimer: ReturnType<typeof setTimeout> | undefined;
+
+    const close = () => {
+      closed = true;
+      clearTimeout(idleTimer);
+      const current = xhr;
+      xhr = null;
+      if (!current) return;
+      current.onreadystatechange = null;
+      current.onprogress = null;
+      current.onerror = null;
+      current.abort();
+    };
+    const fail = (error: unknown) => {
+      if (closed) return;
+      close();
+      onError(error);
+    };
+    const resetIdleTimer = () => {
+      clearTimeout(idleTimer);
+      // Host emits a heartbeat at least every 15 seconds by default.
+      idleTimer = setTimeout(() => fail(new Error("电脑暂时未响应，正在重新连接。")), 60000);
+    };
     let lastDispatchedId = "";
 
     const openConnection = (requestUrl: string, requestHeaders: Record<string, string>) => {
       try {
-        xhr = this.xhrFactory();
+        if (typeof XMLHttpRequest === "undefined") {
+          throw new Error("XMLHttpRequest is not available in current environment.");
+        }
+        xhr = new XMLHttpRequest();
       } catch (err) {
         if (!closed) {
           closed = true;
@@ -200,54 +203,17 @@ export class XhrSseClient implements ISseClient {
         xhr.setRequestHeader("Last-Event-ID", lastDispatchedId);
       }
 
-      const checkHttpStatus = (currentXhr: XMLHttpRequest): boolean => {
-        let status = 0;
-        let statusText = "";
-        try {
-          status = currentXhr.status;
-          statusText = currentXhr.statusText || "";
-        } catch {
-          return false;
-        }
-
-        if (status === 401 || status === 403) {
-          closed = true;
-          currentXhr.onreadystatechange = null;
-          currentXhr.onprogress = null;
-          currentXhr.onerror = null;
-          try {
-            currentXhr.abort();
-          } catch {}
-          onError(new ApiError(status, statusText || "Unauthorized"));
-          return true;
-        }
-
-        if (status >= 400) {
-          closed = true;
-          currentXhr.onreadystatechange = null;
-          currentXhr.onprogress = null;
-          currentXhr.onerror = null;
-          try {
-            currentXhr.abort();
-          } catch {}
-          onError(new ApiError(status, statusText || "HTTP Error"));
-          return true;
-        }
-
-        return false;
-      };
+      const currentXhr = xhr;
+      resetIdleTimer();
 
       const processNewText = () => {
-        if (closed || !xhr) return;
+        if (closed || xhr !== currentXhr || currentXhr.status !== 200) return;
 
-        if (xhr.readyState >= 2) {
-          if (checkHttpStatus(xhr)) return;
-        }
-
-        const fullText = xhr.responseText || "";
+        const fullText = currentXhr.responseText || "";
         if (fullText.length <= currentProcessedOffset) {
           return;
         }
+        resetIdleTimer();
 
         const chunk = fullText.slice(currentProcessedOffset);
         currentProcessedOffset = fullText.length;
@@ -260,8 +226,8 @@ export class XhrSseClient implements ISseClient {
         }
 
         // Memory protection: if responseText reaches maxBufferLength, smoothly reconnect
-        if (fullText.length >= this.maxBufferLength && !closed) {
-          const oldXhr = xhr;
+        if (fullText.length >= maxBufferLength && !closed) {
+          const oldXhr = currentXhr;
           oldXhr.onreadystatechange = null;
           oldXhr.onprogress = null;
           oldXhr.onerror = null;
@@ -281,59 +247,30 @@ export class XhrSseClient implements ISseClient {
         processNewText();
       };
 
-      xhr.onreadystatechange = () => {
-        if (closed || !xhr) return;
-
-        if (xhr.readyState >= 2) {
-          if (checkHttpStatus(xhr)) return;
+      currentXhr.onreadystatechange = () => {
+        if (closed || xhr !== currentXhr) return;
+        if (currentXhr.readyState >= 2 && currentXhr.status >= 400) {
+          fail(new ApiError(currentXhr.status, currentXhr.statusText || "HTTP Error"));
+          return;
         }
-
-        if (xhr.readyState === 3 || xhr.readyState === 4) {
-          processNewText();
-        }
-
-        if (xhr.readyState === 4) {
-          if (!closed) {
-            closed = true;
-            // Remote ended stream (e.g. server restarted or socket closed)
-            onError(new Error("SSE connection ended by server."));
-          }
+        if (currentXhr.readyState === 3 || currentXhr.readyState === 4) processNewText();
+        if (xhr === currentXhr && currentXhr.readyState === 4) {
+          fail(new Error("SSE connection ended by server."));
         }
       };
-
-      xhr.onerror = () => {
-        if (!closed) {
-          closed = true;
-          onError(new Error("SSE network error occurred."));
-        }
+      currentXhr.onerror = () => {
+        if (xhr === currentXhr) fail(new Error("SSE network error occurred."));
       };
-
       try {
-        xhr.send();
+        currentXhr.send();
       } catch (err) {
-        if (!closed) {
-          closed = true;
-          onError(err);
-        }
+        fail(err);
       }
     };
 
     openConnection(url, headers);
 
-    return {
-      close: () => {
-        closed = true;
-        if (xhr) {
-          xhr.onreadystatechange = null;
-          xhr.onprogress = null;
-          xhr.onerror = null;
-          try {
-            xhr.abort();
-          } catch {}
-          xhr = null;
-        }
-      },
-    };
+    return { close };
   }
 }
 

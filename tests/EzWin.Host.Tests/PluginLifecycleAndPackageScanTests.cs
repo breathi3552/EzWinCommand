@@ -1,222 +1,173 @@
+using System.IO.Compression;
 using System.Net;
-using System.Text;
-using System.Text.Json;
+using System.Net.Http.Json;
 using System.Text.Json.Nodes;
-using EzWin.Host.Plugins;
-using EzWin.Host.State;
-using EzWin.PluginAbstractions;
-using EzWin.Protocol;
-using Microsoft.Extensions.DependencyInjection;
 using Xunit;
 
 namespace EzWin.Host.Tests;
 
 public class PluginLifecycleAndPackageScanTests
 {
-    private static TestHostFixture CreateFixtureWithPlugins()
+    private const string A = "sample.plugin-a";
+    private const string B = "sample.plugin-b";
+    private const string Admin = "/api/v3/admin/plugins";
+    private const string Config = Admin + "/" + A + "/config";
+
+    [Fact]
+    public async Task DropInPackageBecomesCallableOnTheSameHostWithoutRestart()
     {
-        var fixture = new TestHostFixture();
-        fixture.DeployPlugin("test.plugin-a");
-        fixture.DeployPlugin("test.plugin-b");
+        using var host = new TestHostFixture();
+        var incoming = host.DeployPlugin(B, Path.Combine(host.TempDataRoot, "incoming"));
+        using var desktop = host.CreateLoopbackClient();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        Assert.Empty(await CatalogAsync(desktop));
+        using var events = await HostEvents.OpenAsync(desktop, deadline.Token);
 
-        var pluginManager = fixture.Factory.Services.GetRequiredService<PluginManager>();
-        pluginManager.StartAsync(CancellationToken.None).GetAwaiter().GetResult();
+        Directory.Move(incoming, Path.Combine(host.TempPluginsDir, B));
 
-        return fixture;
+        await events.ReadUntilAsync("catalog_changed", deadline.Token);
+        Assert.Equal(B, Assert.Single(await CatalogAsync(desktop))!["id"]!.GetValue<string>());
+        await AssertAdditionAsync(desktop);
     }
 
     [Fact]
-    public void PluginPackageScanner_PreStartupMaintenance_PromotesStagingAndDeletesPendingDelete()
+    public async Task ImportedUpdateBecomesLiveAtRestartWithoutLosingUserConfig()
     {
-        // D-002: Staging promotion and .pending-delete cleanup before loading DLLs
-        var tempDir = Path.Combine(Path.GetTempPath(), "EzWinScanTest_" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(tempDir);
+        using var host = new TestHostFixture();
+        var source = host.DeployPlugin(A, Path.Combine(host.TempDataRoot, "package"));
+        using var before = host.CreateLoopbackClient();
+        var installed = await ImportAsync(before, source);
+        Assert.False(installed["restartRequired"]!.GetValue<bool>());
+        await AssertEchoAsync(before);
+        using var save = await before.PutAsJsonAsync(Config, new { intervalSeconds = 24 });
+        save.EnsureSuccessStatusCode();
 
-        try
-        {
-            // 1. Prepare a .staging directory
-            var mainDir = Path.Combine(tempDir, "sample-plugin");
-            var stagingDir = Path.Combine(tempDir, "sample-plugin.staging");
-            Directory.CreateDirectory(mainDir);
-            File.WriteAllText(Path.Combine(mainDir, "old.dll"), "v1");
+        var manifest = Path.Combine(source, "plugin.json");
+        var updated = JsonNode.Parse(File.ReadAllText(manifest))!;
+        updated["version"] = "2.0.0";
+        File.WriteAllText(manifest, updated.ToJsonString());
+        var update = await ImportAsync(before, source);
+        Assert.True(update["restartRequired"]!.GetValue<bool>());
+        Assert.Equal("1.0.0", Assert.Single(await CatalogAsync(before))!["version"]!.GetValue<string>());
 
-            Directory.CreateDirectory(stagingDir);
-            File.WriteAllText(Path.Combine(stagingDir, "new.dll"), "v2");
-
-            // 2. Prepare a .pending-delete directory
-            var deleteDir = Path.Combine(tempDir, "dead-plugin");
-            Directory.CreateDirectory(deleteDir);
-            File.WriteAllText(Path.Combine(deleteDir, ".pending-delete"), "delete-me");
-
-            // Act: Run pre-startup maintenance
-            PluginPackageScanner.ApplyPreStartupMaintenance(tempDir);
-
-            // Assert: staging promoted to mainDir
-            Assert.False(Directory.Exists(stagingDir), "Staging directory must be promoted.");
-            Assert.True(Directory.Exists(mainDir));
-            Assert.True(File.Exists(Path.Combine(mainDir, "new.dll")));
-            Assert.False(File.Exists(Path.Combine(mainDir, "old.dll")));
-
-            // Assert: pending-delete directory removed
-            Assert.False(Directory.Exists(deleteDir), "Directory marked with .pending-delete must be deleted.");
-        }
-        finally
-        {
-            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
-        }
+        host.Restart();
+        using var after = host.CreateLoopbackClient();
+        Assert.Equal("2.0.0", Assert.Single(await CatalogAsync(after))!["version"]!.GetValue<string>());
+        Assert.Equal(24, (await after.GetFromJsonAsync<JsonNode>(Config))!["intervalSeconds"]!.GetValue<int>());
+        await AssertEchoAsync(after);
     }
 
     [Fact]
-    public async Task BundledPlugins_CannotBeUninstalled_Returns400BadRequest()
+    public async Task BundledPluginsStayAvailableButAnUninstalledExternalPluginDoesNotReturn()
     {
-        // D-002, S-002: Official bundled plugins cannot be uninstalled
         using var fixture = new TestHostFixture();
-        // Deploy bundled plugin with isBundled: true
-        fixture.DeployPlugin("ezwin.media-playback");
+        var bundledRoot = Path.Combine(fixture.TempDataRoot, "bundled");
+        // Use a separate host data root so the bundled package is outside its writable plugin directory.
+        using var host = new TestHostFixture(new Dictionary<string, string?> { ["Plugins:BundledDirectory"] = bundledRoot });
+        fixture.DeployPlugin(B, Path.Combine(bundledRoot, B));
+        var external = host.DeployPlugin(A);
+        using var before = host.CreateLoopbackClient();
+        using var bundled = await before.PostAsync($"{Admin}/{B}/uninstall", null);
+        Assert.Equal(HttpStatusCode.BadRequest, bundled.StatusCode);
+        await AssertAdditionAsync(before);
 
-        var pluginManager = fixture.Factory.Services.GetRequiredService<PluginManager>();
-        var manifest = new PluginManifest
-        {
-            Id = "ezwin.media-playback",
-            Name = "Media Playback",
-            Version = "1.0.0",
-            EntryAssembly = "EzWin.Plugin.MediaPlayback.dll"
-        };
-        var bundledDir = Path.Combine(fixture.TempPluginsDir, "ezwin.media-playback");
-        await pluginManager.LoadAndInitializePluginAsync(bundledDir, manifest, isDisabled: false, isBundled: true, CancellationToken.None);
-
-        using var client = fixture.CreateLoopbackClient();
-        var uninstallRes = await client.PostAsync("/api/v3/admin/plugins/ezwin.media-playback/uninstall", null);
-
-        Assert.Equal(HttpStatusCode.BadRequest, uninstallRes.StatusCode);
-        Assert.False(File.Exists(Path.Combine(bundledDir, ".pending-delete")),
-            "Bundled plugin must not generate .pending-delete marker.");
+        await AssertEchoAsync(before);
+        using var removed = await before.PostAsync($"{Admin}/{A}/uninstall", null);
+        Assert.True((await removed.JsonAsync())["restartRequired"]!.GetValue<bool>());
+        Assert.Equal(B, Assert.Single(await CatalogAsync(before))!["id"]!.GetValue<string>());
+        host.Restart();
+        using var after = host.CreateLoopbackClient();
+        Assert.False(Directory.Exists(external));
+        Assert.Equal(B, Assert.Single(await CatalogAsync(after))!["id"]!.GetValue<string>());
+        await AssertAdditionAsync(after);
     }
 
     [Fact]
-    public async Task ExternalPlugin_CanBeUninstalled_SetsPendingDelete()
+    public async Task DisabledPluginAndItsStateStayHiddenAcrossRestartWhileOtherPluginsRemainCallable()
     {
-        // D-002: External plugin uninstall stops plugin, marks .pending-delete
-        using var fixture = CreateFixtureWithPlugins();
-        using var client = fixture.CreateLoopbackClient();
+        using var host = new TestHostFixture();
+        host.DeployPlugin(A);
+        host.DeployPlugin(B);
+        using var before = host.CreateLoopbackClient();
+        await AssertEchoAsync(before);
+        Assert.NotNull((await before.GetFromJsonAsync<JsonNode>("/api/v3/state"))!["states"]![A]);
+        using var disabled = await before.PostAsync($"{Admin}/{A}/disable", null);
+        disabled.EnsureSuccessStatusCode();
+        await AssertDisabledAsync(before);
 
-        var res = await client.PostAsync("/api/v3/admin/plugins/test.plugin-a/uninstall", null);
-        Assert.Equal(HttpStatusCode.OK, res.StatusCode);
-
-        var pluginDir = Path.Combine(fixture.TempPluginsDir, "test.plugin-a");
-        var pendingDeleteFile = Path.Combine(pluginDir, ".pending-delete");
-        Assert.True(File.Exists(pendingDeleteFile), "External plugin must have .pending-delete marker created.");
+        host.Restart();
+        using var after = host.CreateLoopbackClient();
+        await AssertDisabledAsync(after);
+        using var enabled = await after.PostAsync($"{Admin}/{A}/enable", null);
+        enabled.EnsureSuccessStatusCode();
+        await AssertEchoAsync(after);
+        Assert.Contains(await CatalogAsync(after), plugin => plugin!["id"]!.GetValue<string>() == A);
     }
 
     [Fact]
-    public async Task PluginDisableAndEnable_LifecycleAndCatalogRefresh()
+    public async Task OnlySchemaValidConfigurationIsAppliedToTheLivePluginAndPersisted()
     {
-        // PLUG-07, D-002, HOST-11: Disabling stops plugin and hides from catalog; enabling restores it
-        using var fixture = CreateFixtureWithPlugins();
-        using var client = fixture.CreateLoopbackClient();
-
-        // 1. Initial catalog includes test.plugin-a
-        var catRes1 = await client.GetAsync("/api/v3/catalog");
-        var catJson1 = await catRes1.Content.ReadAsStringAsync();
-        Assert.Contains("test.plugin-a", catJson1);
-
-        // 2. Disable plugin
-        var disableRes = await client.PostAsync("/api/v3/admin/plugins/test.plugin-a/disable", null);
-        Assert.Equal(HttpStatusCode.OK, disableRes.StatusCode);
-
-        // Catalog now hides disabled plugin
-        var catRes2 = await client.GetAsync("/api/v3/catalog");
-        var catJson2 = await catRes2.Content.ReadAsStringAsync();
-        Assert.DoesNotContain("test.plugin-a", catJson2);
-        // 3. Re-enable plugin
-        var enableRes = await client.PostAsync("/api/v3/admin/plugins/test.plugin-a/enable", null);
-        Assert.Equal(HttpStatusCode.OK, enableRes.StatusCode);
-
-        // Catalog shows plugin again
-        var catRes3 = await client.GetAsync("/api/v3/catalog");
-        var catJson3 = await catRes3.Content.ReadAsStringAsync();
-        Assert.Contains("test.plugin-a", catJson3);
+        using var host = new TestHostFixture();
+        host.DeployPlugin(A);
+        using var desktop = host.CreateLoopbackClient();
+        using var valid = await desktop.PutAsJsonAsync(Config, new { intervalSeconds = 21 });
+        valid.EnsureSuccessStatusCode();
+        using var invalid = await desktop.PutAsJsonAsync(Config, new { intervalSeconds = 61 });
+        Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
+        Assert.Equal(21, (await desktop.GetFromJsonAsync<JsonNode>("/api/v3/state"))!["states"]![A]?["intervalSeconds"]?.GetValue<int>());
+        host.Restart();
+        using var restored = host.CreateLoopbackClient();
+        Assert.Equal(21, (await restored.GetFromJsonAsync<JsonNode>(Config))!["intervalSeconds"]!.GetValue<int>());
     }
 
     [Fact]
-    public async Task DisabledPlugin_ExecutingCommand_ReturnsPluginDisabled400()
+    public async Task FaultedPackageIsReportedToManagementButDoesNotDisruptHealthyPlugins()
     {
-        // Table 2 (BEHAVIOR-SPEC.md): PLUGIN_DISABLED -> HTTP 400 Bad Request
-        using var fixture = CreateFixtureWithPlugins();
-        using var client = fixture.CreateLoopbackClient();
-
-        await client.PostAsync("/api/v3/admin/plugins/test.plugin-a/disable", null);
-
-        // Attempting to execute command on disabled plugin must return 400 (PLUGIN_DISABLED)
-        var cmdRes = await client.PostAsync("/api/v3/commands/test.plugin-a/echo",
-            new StringContent("{\"message\":\"test\"}", Encoding.UTF8, "application/json"));
-        Assert.Equal(HttpStatusCode.BadRequest, cmdRes.StatusCode);
+        using var host = new TestHostFixture();
+        var broken = host.DeployPlugin(A);
+        File.WriteAllText(Path.Combine(broken, "TestPluginA.dll"), "This is not a loadable plugin assembly.");
+        host.DeployPlugin(B);
+        using var desktop = host.CreateLoopbackClient();
+        Assert.Equal(B, Assert.Single(await CatalogAsync(desktop))!["id"]!.GetValue<string>());
+        var admin = (await desktop.GetFromJsonAsync<JsonNode>(Admin))!["plugins"]!.AsArray();
+        var failed = Assert.Single(admin, plugin => plugin!["id"]!.GetValue<string>() == A)!;
+        Assert.Equal("Faulted", failed["status"]!.GetValue<string>());
+        using var notCallable = await desktop.PluginCommandAsync(A, "echo", """{"message":"check"}""");
+        Assert.Equal("PLUGIN_DISABLED", (await notCallable.JsonAsync(HttpStatusCode.BadRequest))["errorCode"]!.GetValue<string>());
+        await AssertAdditionAsync(desktop);
     }
 
-    [Fact]
-    public async Task PluginConfiguration_SchemaValidationAndHotUpdate()
+    private static async Task<JsonNode> ImportAsync(HttpClient client, string directory)
     {
-        // D-001, D-002: Read config, validate against ConfigSchema on update, notify plugin
-        using var fixture = CreateFixtureWithPlugins();
-        using var client = fixture.CreateLoopbackClient();
-
-        // 1. Read initial config
-        var getRes = await client.GetAsync("/api/v3/admin/plugins/test.plugin-a/config");
-        Assert.Equal(HttpStatusCode.OK, getRes.StatusCode);
-
-        // 2. Update with invalid config (missing required 'serverUrl') -> 400 Bad Request
-        var invalidConfig = new { intervalSeconds = 5 };
-        var invalidContent = new StringContent(JsonSerializer.Serialize(invalidConfig), Encoding.UTF8, "application/json");
-        var putInvalidRes = await client.PutAsync("/api/v3/admin/plugins/test.plugin-a/config", invalidContent);
-        Assert.Equal(HttpStatusCode.BadRequest, putInvalidRes.StatusCode);
-
-        // 3. Update with valid config -> 200 OK
-        var validConfig = new { serverUrl = "https://example.com/api", intervalSeconds = 10 };
-        var validContent = new StringContent(JsonSerializer.Serialize(validConfig), Encoding.UTF8, "application/json");
-        var putValidRes = await client.PutAsync("/api/v3/admin/plugins/test.plugin-a/config", validContent);
-        Assert.Equal(HttpStatusCode.OK, putValidRes.StatusCode);
-
-        // Verify config updated
-        var getUpdatedRes = await client.GetAsync("/api/v3/admin/plugins/test.plugin-a/config");
-        var updatedJson = await getUpdatedRes.Content.ReadAsStringAsync();
-        Assert.Contains("https://example.com/api", updatedJson);
+        using var zip = new MemoryStream();
+        ZipFile.CreateFromDirectory(directory, zip);
+        zip.Position = 0;
+        using var upload = new StreamContent(zip);
+        using var response = await client.PostAsync(Admin + "/import", upload);
+        return await response.JsonAsync();
     }
 
-    [Fact]
-    public async Task FaultIsolation_CorruptedPluginDoesNotCrashHostOrOtherPlugins()
+    private static async Task<JsonArray> CatalogAsync(HttpClient client) =>
+        (await client.GetFromJsonAsync<JsonNode>("/api/v3/catalog"))!["plugins"]!.AsArray();
+
+    private static async Task AssertDisabledAsync(HttpClient client)
     {
-        // D-001, D-002: Single plugin failure leaves other plugins and host fully operational
-        using var fixture = CreateFixtureWithPlugins();
-        var pluginManager = fixture.Factory.Services.GetRequiredService<PluginManager>();
+        Assert.Equal(B, Assert.Single(await CatalogAsync(client))!["id"]!.GetValue<string>());
+        Assert.False((await client.GetFromJsonAsync<JsonNode>("/api/v3/state"))!["states"]!.AsObject().ContainsKey(A));
+        using var denied = await client.PluginCommandAsync(A, "echo", """{"message":"check"}""");
+        Assert.Equal("PLUGIN_DISABLED", (await denied.JsonAsync(HttpStatusCode.BadRequest))["errorCode"]!.GetValue<string>());
+        await AssertAdditionAsync(client);
+    }
 
-        // Place a plugin with plugin.json pointing to non-existent DLL
-        var badDir = Path.Combine(fixture.TempPluginsDir, "corrupted.plugin");
-        Directory.CreateDirectory(badDir);
-        var badManifest = new
-        {
-            id = "corrupted.plugin",
-            name = "Corrupted Plugin",
-            version = "1.0.0",
-            entryAssembly = "NonExistentAssembly.dll"
-        };
-        File.WriteAllText(Path.Combine(badDir, "plugin.json"), JsonSerializer.Serialize(badManifest));
+    private static async Task AssertEchoAsync(HttpClient client)
+    {
+        using var response = await client.PluginCommandAsync(A, "echo", """{"message":"hello"}""");
+        Assert.Equal("hello", (await response.JsonAsync())["data"]!["reply"]!.GetValue<string>());
+    }
 
-        // Act: StartAsync should not crash
-        await pluginManager.StartAsync(CancellationToken.None);
-        using var client = fixture.CreateLoopbackClient();
-
-        // Host is alive
-        var pingRes = await client.GetAsync("/ping");
-        Assert.Equal(HttpStatusCode.OK, pingRes.StatusCode);
-
-        // Other plugins are still functioning normally
-        var cmdRes = await client.PostAsync("/api/v3/commands/test.plugin-b/add",
-            new StringContent("{\"a\":10,\"b\":5}", Encoding.UTF8, "application/json"));
-        Assert.Equal(HttpStatusCode.OK, cmdRes.StatusCode);
-
-        // Corrupted plugin status is Faulted in admin list
-        var adminPluginsRes = await client.GetAsync("/api/v3/admin/plugins");
-        var adminJson = await adminPluginsRes.Content.ReadAsStringAsync();
-        Assert.Contains("Faulted", adminJson);
+    private static async Task AssertAdditionAsync(HttpClient client)
+    {
+        using var response = await client.PluginCommandAsync(B, "add", """{"a":4,"b":8}""");
+        Assert.Equal(12, (await response.JsonAsync())["data"]!["sum"]!.GetValue<double>());
     }
 }

@@ -1,4 +1,6 @@
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Markup;
+using Microsoft.UI.Xaml.XamlTypeInfo;
 using EzWin.Desktop.Clients;
 using EzWin.Desktop.Hosting;
 using EzWin.Desktop.ViewModels;
@@ -6,12 +8,16 @@ using EzWin.Desktop.Views;
 
 namespace EzWin.Desktop;
 
-public class App : Application
+public class App : Application, IXamlMetadataProvider
 {
+    private readonly XamlControlsXamlMetaDataProvider _xamlMetaDataProvider = new();
     private readonly HostProcessSupervisor _supervisor;
     private readonly EventWaitHandle? _bringToFrontEvent;
     private MainWindow? _mainWindow;
-    private bool _isDisposed;
+
+    public IXamlType GetXamlType(Type type) => _xamlMetaDataProvider.GetXamlType(type);
+    public IXamlType GetXamlType(string fullName) => _xamlMetaDataProvider.GetXamlType(fullName);
+    public XmlnsDefinition[] GetXmlnsDefinitions() => _xamlMetaDataProvider.GetXmlnsDefinitions();
 
     public App(HostProcessSupervisor supervisor, EventWaitHandle? bringToFrontEvent = null)
     {
@@ -20,7 +26,15 @@ public class App : Application
 
         UnhandledException += (_, e) =>
         {
-            Console.Error.WriteLine($"[EzWin.Desktop UnhandledException] {e.Exception}");
+            try
+            {
+                var logDir = Path.Combine(HostEndpointResolver.ResolveDataDirectory(), "logs");
+                Directory.CreateDirectory(logDir);
+                File.AppendAllText(
+                    Path.Combine(logDir, "desktop.log"),
+                    $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff}] [ERR] [UnhandledException] {e.Exception}{Environment.NewLine}");
+            }
+            catch { }
             e.Handled = true;
         };
     }
@@ -28,45 +42,27 @@ public class App : Application
     protected override void OnLaunched(LaunchActivatedEventArgs args)
     {
         base.OnLaunched(args);
-        try
-        {
-            Resources?.MergedDictionaries?.Add(new Microsoft.UI.Xaml.Controls.XamlControlsResources());
-        }
-        catch
-        {
-            // Pure-code CLI build uses inbox WinUI 3 controls from Microsoft.ui.xaml.dll generic.xaml
-        }
+        Resources.MergedDictionaries.Add(new Microsoft.UI.Xaml.Controls.XamlControlsResources());
 
         var baseAddress = HostEndpointResolver.ResolveBaseAddress();
         var client = new EzWinHostClient(baseAddress: baseAddress);
         var mainVm = new MainWindowViewModel(client, _supervisor);
         _mainWindow = new MainWindow(mainVm);
         _mainWindow.Activate();
-        _mainWindow.Closed += (_, _) => { _isDisposed = true; };
-
-        if (_bringToFrontEvent != null)
+        // 托盘退出只影响本次登录会话；即使 SSE 暂时离线，窗口也能正常收到关闭请求。
+        var queue = _mainWindow.DispatcherQueue;
+        var exit = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\EzWinCommand.Desktop.Exit");
+        var exitWait = ThreadPool.RegisterWaitForSingleObject(exit,
+            (_, _) => queue.TryEnqueue(() => _mainWindow?.Close()), null, Timeout.Infinite, true);
+        var activateWait = _bringToFrontEvent == null ? null : ThreadPool.RegisterWaitForSingleObject(
+            _bringToFrontEvent, (_, _) => queue.TryEnqueue(() => _mainWindow?.BringToFront()),
+            null, Timeout.Infinite, false);
+        _mainWindow.Closed += (_, _) =>
         {
-            var evt = _bringToFrontEvent;
-            Task.Run(() =>
-            {
-                while (!_isDisposed)
-                {
-                    try
-                    {
-                        if (evt.WaitOne())
-                        {
-                            _mainWindow?.DispatcherQueue?.TryEnqueue(() =>
-                            {
-                                _mainWindow.BringToFront();
-                            });
-                        }
-                    }
-                    catch
-                    {
-                        break;
-                    }
-                }
-            });
-        }
+            activateWait?.Unregister(null);
+            exitWait.Unregister(null);
+            exit.Dispose();
+            _mainWindow = null;
+        };
     }
 }

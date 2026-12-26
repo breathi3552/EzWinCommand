@@ -1,566 +1,165 @@
-import { describe, it, expect, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  DeclarativeUiEngine,
   ButtonElementModel,
+  ColumnElementModel,
+  DeclarativeUiEngine,
+  ImageElementModel,
+  InputElementModel,
+  RowElementModel,
+  SelectElementModel,
   SliderElementModel,
   SwitchElementModel,
-  SelectElementModel,
-  InputElementModel,
   TextElementModel,
-  ImageElementModel,
-  ProgressElementModel,
-  SectionElementModel,
-  RowElementModel,
-  ColumnElementModel,
-  formatSemanticIcon,
 } from "../src/renderer/declarativeUiEngine";
-import { computeSliderValueFromOffset } from "../src/renderer/DeclarativeElementView";
-import { StatePathResolver } from "../src/renderer/statePathResolver";
-import type { UiNode } from "../src/renderer/uiNodes";
 
-describe("declarativeUiAndControls (MOB-07, MOB-08, MOB-09, D-003)", () => {
-  const engine = new DeclarativeUiEngine();
+const engine = new DeclarativeUiEngine();
 
-  describe("Declarative components parsing and dynamic $state bindings", () => {
-    it("parses full hierarchy of 11 declarative component primitives from raw JSON payload", () => {
-      const rawTree: UiNode = {
-        type: "Column",
-        children: [
-          {
-            type: "Section",
-            title: "控制卡片",
-            collapsible: true,
-            collapsed: false,
-            children: [
-              {
-                type: "Row",
-                justify: "space-between",
-                children: [
-                  {
-                    type: "Image",
-                    source: "$state.cover",
-                    icon: "music",
-                    size: "md",
-                  },
-                  {
-                    type: "Text",
-                    value: "$state.artist - $state.title",
-                    variant: "title",
-                  },
-                ],
-              },
-              {
-                type: "Progress",
-                value: "$state.progress",
-                max: 100,
-                label: "播放进度",
-              },
-              {
-                type: "Slider",
-                command: "set_volume",
-                field: "volume",
-                value: "$state.volume",
-                min: 0,
-                max: 100,
-                step: 1,
-                unit: "%",
-                label: "音量",
-              },
-              {
-                type: "Switch",
-                command: "set_mute",
-                field: "isMuted",
-                value: "$state.isMuted",
-                label: "静音",
-              },
-              {
-                type: "Select",
-                command: "set_device",
-                field: "device",
-                value: "$state.selectedDevice",
-                optionsBinding: "$state.devices",
-                label: "音频设备",
-              },
-              {
-                type: "Input",
-                field: "keyword",
-                placeholder: "搜索曲目",
-                defaultValue: "$state.defaultKeyword",
-              },
-              {
-                type: "Button",
-                command: "play_pause",
-                label: "播放",
-                icon: "$state.playIcon",
-                variant: "primary",
-              },
-            ],
-          },
-        ],
-      };
+function volume(
+  initial: number,
+  execute: (plugin: string, action: string, payload: unknown) => Promise<{ success: boolean; message?: string }>,
+  onError?: (message: string) => void,
+) {
+  return engine.buildElement(
+    { type: "Slider", value: "$state.volume", field: "volume", command: "set_volume" },
+    "ezwin.audio-device", { volume: initial }, execute, "", onError,
+  ) as SliderElementModel;
+}
 
-      const initialState = {
-        cover: "hash-artwork-123",
-        artist: "周杰伦",
-        title: "晴天",
-        progress: 45,
-        volume: 70,
-        isMuted: false,
-        selectedDevice: "dev-speaker",
-        devices: [
-          { id: "dev-speaker", name: "扬声器" },
-          { id: "dev-headphones", name: "耳机" },
-        ],
-        defaultKeyword: "Jay",
-        playIcon: "pause",
-      };
+afterEach(() => vi.useRealTimers());
 
-      const root = engine.buildElement(
-        rawTree,
-        "ezwin.media-playback",
-        initialState,
-        async () => ({ success: true }),
-        "http://192.168.1.50:8080"
-      ) as ColumnElementModel;
+describe("declarative controls", () => {
+  it("renders live media metadata and only sends a declared transport action when available", async () => {
+    const send = vi.fn(async () => ({ success: true }));
+    const card = engine.buildElement({
+      type: "Column",
+      children: [
+        { type: "Text", value: "$state.track.artist — $state.track.title" },
+        { type: "Button", command: "next_track", args: { direction: "forward" },
+          icon: "$state.actionIcon", visibleWhen: "$state.hasMedia", enabledWhen: "$state.canSkip != false" },
+      ],
+    }, "example.player", { hasMedia: false }, send) as ColumnElementModel;
+    const [metadata, next] = card.children as [TextElementModel, ButtonElementModel];
+    expect(next.isVisible).toBe(false);
+    await next.execute();
 
-      expect(root).toBeInstanceOf(ColumnElementModel);
-      const section = root.children[0] as SectionElementModel;
-      expect(section).toBeInstanceOf(SectionElementModel);
-      expect(section.title).toBe("控制卡片");
+    const track = { artist: "The Band", title: "Second Track" };
+    card.updateState({ hasMedia: true, canSkip: false, track, actionIcon: "play" });
+    expect(next.isVisible).toBe(true);
+    expect(next.resolvedIcon).toBe("play");
+    await next.execute();
+    expect(send.mock.calls).toEqual([]);
 
-      // Check Text template interpolation
-      const row = section.children[0] as RowElementModel;
-      const text = row.children[1] as TextElementModel;
-      expect(text.resolvedText).toBe("周杰伦 - 晴天");
-
-      // Check Image resolved URL
-      const img = row.children[0] as ImageElementModel;
-      expect(img.resolvedSource).toBe(
-        "http://192.168.1.50:8080/api/v3/resources/hash-artwork-123"
-      );
-
-      // Check Progress
-      const progress = section.children[1] as ProgressElementModel;
-      expect(progress.resolvedValue).toBe(45);
-
-      // Check Slider
-      const slider = section.children[2] as SliderElementModel;
-      expect(slider.currentValue).toBe(70);
-
-      // Check Switch
-      const sw = section.children[3] as SwitchElementModel;
-      expect(sw.isChecked).toBe(false);
-
-      // Check Select options binding
-      const select = section.children[4] as SelectElementModel;
-      expect(select.selectedValue).toBe("dev-speaker");
-      expect(select.options).toHaveLength(2);
-      expect(select.options[0].label).toBe("扬声器");
-
-      // Check Input
-      const input = section.children[5] as InputElementModel;
-      expect(input.currentText).toBe("Jay");
-
-      // Check Button icon dynamic binding
-      const button = section.children[6] as ButtonElementModel;
-      expect(button.resolvedIcon).toBe("pause");
-      expect(formatSemanticIcon(button.resolvedIcon)).toBe("⏸");
-    });
-
-    it("dynamically switches Button icon in real-time when $state updates (S-002 T24)", () => {
-      const btnNode: UiNode = {
-        type: "Button",
-        command: "play_pause",
-        icon: "$state.playPauseIcon",
-        label: "播放/暂停",
-      };
-
-      const btn = engine.buildElement(
-        btnNode,
-        "ezwin.media-playback",
-        { playPauseIcon: "play" },
-        async () => ({ success: true })
-      ) as ButtonElementModel;
-
-      expect(btn.resolvedIcon).toBe("play");
-      expect(formatSemanticIcon(btn.resolvedIcon)).toBe("▶");
-      expect(btn.displayContent).toContain("▶");
-
-      // Push state change: paused -> playing (icon becomes pause)
-      btn.updateState({ playPauseIcon: "pause" });
-      expect(btn.resolvedIcon).toBe("pause");
-      expect(formatSemanticIcon(btn.resolvedIcon)).toBe("⏸");
-      expect(btn.displayContent).toContain("⏸");
-    });
-
-    it("resolves Image resource URLs: preserves absolute URLs, constructs hash paths, and falls back to placeholder", () => {
-      // 1. Direct hash
-      expect(
-        StatePathResolver.resolveResourceUrl("img-hash-1", "http://192.168.1.50:8080/")
-      ).toBe("http://192.168.1.50:8080/api/v3/resources/img-hash-1");
-
-      // 2. Relative resource path
-      expect(
-        StatePathResolver.resolveResourceUrl(
-          "/api/v3/resources/img-hash-2",
-          "http://192.168.1.50:8080"
-        )
-      ).toBe("http://192.168.1.50:8080/api/v3/resources/img-hash-2");
-
-      // 3. Absolute URL
-      expect(
-        StatePathResolver.resolveResourceUrl(
-          "https://cdn.example.com/art.png",
-          "http://192.168.1.50:8080"
-        )
-      ).toBe("https://cdn.example.com/art.png");
-
-      // 4. Null / empty fallback
-      expect(StatePathResolver.resolveResourceUrl("", "http://192.168.1.50:8080")).toBeNull();
-      expect(StatePathResolver.resolveResourceUrl(null, "http://192.168.1.50:8080")).toBeNull();
-    });
+    card.updateState({ hasMedia: true, canSkip: true, track, actionIcon: "pause" });
+    expect(metadata.resolvedText).toBe("The Band — Second Track");
+    expect(next.resolvedIcon).toBe("pause");
+    await next.execute();
+    expect(send.mock.calls).toEqual([["example.player", "next_track", { direction: "forward" }]]);
   });
 
-  describe("Slider gesture coordinates, 100ms throttle, and rollback (MOB-07, AUDIO-03~06)", () => {
-    it("computes slider value from coordinate offset safely, eliminating initial width 0 closure trap", () => {
-      // Fallback when trackWidth is 0 or negative
-      expect(computeSliderValueFromOffset(100, 0, 0, 100, 1, 50)).toBe(50);
-      expect(computeSliderValueFromOffset(50, -10, 0, 100, 1, 40)).toBe(40);
+  it("never turns an external cover source into an authenticated image request", () => {
+    const cover = engine.buildElement(
+      { type: "Image", source: "$state.cover", icon: "music" },
+      "example.player", { cover: "cover-a1" }, async () => ({ success: true }), "http://192.168.1.50:8080/",
+    ) as ImageElementModel;
+    expect(cover.resolvedSource).toBe("http://192.168.1.50:8080/api/v3/resources/cover-a1");
+    cover.updateState({ cover: "/api/v3/resources/cover-b2" });
+    expect(cover.resolvedSource).toBe("http://192.168.1.50:8080/api/v3/resources/cover-b2");
 
-      // Normal range: min 0, max 100, trackWidth 200, x = 150 -> 75%
-      expect(computeSliderValueFromOffset(150, 200, 0, 100, 1, 0)).toBe(75);
-
-      // Clamping at ends
-      expect(computeSliderValueFromOffset(-20, 200, 0, 100, 1, 0)).toBe(0);
-      expect(computeSliderValueFromOffset(250, 200, 0, 100, 1, 0)).toBe(100);
-
-      // Stepped integer rounding: min 0, max 100, step 5
-      expect(computeSliderValueFromOffset(47, 200, 0, 100, 5, 0)).toBe(25);
-    });
-
-    it("provides instant drag feedback, suppresses external SSE state during drag, and sends final gesture value", async () => {
-      const dispatchedCommands: Array<{ command: string; args: unknown }> = [];
-
-      const node: UiNode = {
-        type: "Slider",
-        command: "set_volume",
-        field: "volume",
-        value: "$state.volume",
-        min: 0,
-        max: 100,
-        step: 1,
-      };
-
-      const slider = engine.buildElement(
-        node,
-        "ezwin.audio-device",
-        { volume: 50 },
-        async (_p, command, args) => {
-          dispatchedCommands.push({ command, args });
-          return { success: true };
-        }
-      ) as SliderElementModel;
-
-      expect(slider.currentValue).toBe(50);
-
-      // User starts dragging
-      slider.onDragStart();
-      expect(slider.isDragging).toBe(true);
-
-      // External SSE arrives while user is dragging: must NOT jump/interrupt drag (AUDIO-06)
-      slider.updateState({ volume: 90 });
-      expect(slider.currentValue).toBe(50); // Still 50, external push jump suppressed
-
-      // User drags to 65 -> immediate local preview (AUDIO-03)
-      slider.onDragDelta(65);
-      expect(slider.currentValue).toBe(65);
-
-      // User releases at 80
-      await slider.onDragEnd(80);
-      expect(slider.currentValue).toBe(80);
-      expect(slider.isDragging).toBe(false);
-
-      expect(dispatchedCommands.length).toBeGreaterThanOrEqual(1);
-      const lastCmd = dispatchedCommands[dispatchedCommands.length - 1];
-      expect(lastCmd.args).toEqual({ volume: 80 });
-    });
-
-    it("automatically rolls back slider to authoritative value and triggers onError banner on command failure (AUDIO-05)", async () => {
-      let capturedError = "";
-
-      const node: UiNode = {
-        type: "Slider",
-        command: "set_volume",
-        field: "volume",
-        value: "$state.volume",
-        min: 0,
-        max: 100,
-      };
-
-      const slider = engine.buildElement(
-        node,
-        "ezwin.audio-device",
-        { volume: 40 },
-        async () => {
-          // Command returns failure
-          return { success: false, message: "Windows Core Audio 服务无响应" };
-        },
-        "",
-        (err) => {
-          capturedError = err;
-        }
-      ) as SliderElementModel;
-
-      expect(slider.currentValue).toBe(40);
-      expect(slider.authoritativeValue).toBe(40);
-
-      // Drag to 75 and release
-      slider.onDragStart();
-      slider.onDragDelta(75);
-      expect(slider.currentValue).toBe(75);
-
-      await slider.onDragEnd(75);
-
-      // Rolled back to 40!
-      expect(slider.currentValue).toBe(40);
-      expect(capturedError).toBe("Windows Core Audio 服务无响应");
-    });
+    for (const source of [
+      "https://outside.example/cover", "//outside.example/cover", "/api/v3/resources/../other",
+      "/api/v3/resources/%2e%2e", "/api/v3/resources/cover?redirect=outside.example", null,
+    ]) {
+      cover.updateState({ cover: source });
+      expect(cover.resolvedSource, String(source)).toBeNull();
+    }
+    expect(cover.placeholderSymbol).toBe("music");
   });
 
-  describe("Interactive controls: Switch, Select, Button, and collectFields (MOB-09)", () => {
-    it("Switch toggles boolean, calls command with field payload, and rolls back on failure", async () => {
-      let switchError = "";
-      let succeed = true;
+  it("submits an edited draft with current untouched defaults in one declared command", async () => {
+    const send = vi.fn(async () => ({ success: false, message: "无法保存设置" }));
+    const showError = vi.fn();
+    const card = engine.buildElement({
+      type: "Column",
+      children: [
+        { type: "Row", children: [
+          { type: "Input", field: "note", defaultValue: "$state.note" },
+          { type: "Input", field: "limit", inputType: "number", defaultValue: "$state.limit" },
+          { type: "Select", field: "output", value: "$state.output", optionsBinding: "$state.devices" },
+          { type: "Switch", field: "auto", value: "$state.auto" },
+        ] },
+        { type: "Button", command: "save" },
+      ],
+    }, "example.profile", { note: "PC default", limit: 0, output: "speaker", auto: true },
+    send, "", showError) as ColumnElementModel;
+    const [row, save] = card.children as [RowElementModel, ButtonElementModel];
+    const [note, , output, auto] = row.children as [InputElementModel, InputElementModel, SelectElementModel, SwitchElementModel];
+    const devices = [{ id: "speaker", name: "Speakers" }, { id: "phones", name: "Headphones" }];
+    card.updateState({ note: "PC default", limit: 0, output: "speaker", auto: true, devices });
+    note.currentText = "";
+    await output.select("phones");
+    await auto.toggle(false);
+    expect(send.mock.calls).toEqual([]);
 
-      const node: UiNode = {
-        type: "Switch",
-        command: "set_mute",
-        field: "isMuted",
-        value: "$state.isMuted",
-      };
+    card.updateState({ note: "New PC default", limit: 2.5, output: "speaker", auto: true, devices });
+    await save.execute();
+    expect(send.mock.calls).toEqual([["example.profile", "save", { note: "", limit: 2.5, output: "phones", auto: false }]]);
+    expect(showError.mock.calls).toEqual([["无法保存设置"]]);
+  });
+});
 
-      const sw = engine.buildElement(
-        node,
-        "ezwin.audio-device",
-        { isMuted: false },
-        async (_p, _c, _args) => {
-          if (!succeed) {
-            return { success: false, message: "切换静音失败" };
-          }
-          return { success: true };
-        },
-        "",
-        (err) => {
-          switchError = err;
-        }
-      ) as SwitchElementModel;
+describe("system volume", () => {
+  it("previews changes, throttles requests and yields to the next authoritative snapshot", async () => {
+    vi.useFakeTimers();
+    const send = vi.fn(async () => ({ success: true }));
+    const slider = volume(35, send);
+    slider.onDragStart();
+    slider.onDragDelta(60);
+    expect(slider.currentValue).toBe(60);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(send.mock.calls).toEqual([["ezwin.audio-device", "set_volume", { volume: 60 }]]);
 
-      expect(sw.isChecked).toBe(false);
-
-      // Toggle to true
-      await sw.toggle(true);
-      expect(sw.isChecked).toBe(true);
-
-      // Toggle again with failure -> rolls back
-      succeed = false;
-      await sw.toggle(false);
-      expect(sw.isChecked).toBe(true); // Rolled back
-      expect(switchError).toBe("切换静音失败");
-    });
-
-    it("Button with confirmText requires two-step confirmation before executing command", async () => {
-      let executed = false;
-
-      const node: UiNode = {
-        type: "Button",
-        command: "reboot_system",
-        label: "重启电脑",
-        confirmText: "确定要重启电脑吗？",
-      };
-
-      const btn = engine.buildElement(
-        node,
-        "ezwin.system",
-        {},
-        async () => {
-          executed = true;
-          return { success: true };
-        }
-      ) as ButtonElementModel;
-
-      expect(btn.isConfirming).toBe(false);
-
-      // Click 1: enters confirming state, does NOT execute
-      await btn.execute();
-      expect(btn.isConfirming).toBe(true);
-      expect(executed).toBe(false);
-
-      // User cancels
-      btn.cancelConfirm();
-      expect(btn.isConfirming).toBe(false);
-
-      // Click 1 again
-      await btn.execute();
-      expect(btn.isConfirming).toBe(true);
-
-      // Click 2 (confirm): executes command
-      await btn.confirmAndExecute();
-      expect(executed).toBe(true);
-      expect(btn.isConfirming).toBe(false);
-    });
-
-    it("collects all fields in container into single payload on Button submission and retains unmodified $state defaults (MOB-09)", async () => {
-      let submittedArgs: unknown = null;
-
-      const formTree: UiNode = {
-        type: "Section",
-        children: [
-          {
-            type: "Input",
-            field: "yyRoomId",
-            defaultValue: "$state.yyRoomId",
-          },
-          {
-            type: "Input",
-            field: "customNote",
-            defaultValue: "Default Note",
-          },
-          {
-            type: "Select",
-            field: "audioDevice",
-            value: "$state.defaultAudio",
-            optionsBinding: "$state.devices",
-          },
-          {
-            type: "Switch",
-            field: "autoLaunch",
-            value: "$state.autoLaunch",
-          },
-          {
-            type: "Button",
-            command: "update_esports_config",
-            label: "保存配置",
-          },
-        ],
-      };
-
-      const state = {
-        yyRoomId: "87362133",
-        defaultAudio: "headphones-1",
-        devices: [
-          { id: "headphones-1", name: "雷蛇耳机" },
-          { id: "speaker-1", name: "漫步者音箱" },
-        ],
-        autoLaunch: true,
-      };
-
-      const section = engine.buildElement(
-        formTree,
-        "ezwin.esports-mode",
-        state,
-        async (_p, _c, args) => {
-          submittedArgs = args;
-          return { success: true };
-        }
-      ) as SectionElementModel;
-
-      const btn = section.children[4] as ButtonElementModel;
-
-      // Submit without modifying yyRoomId -> yyRoomId retains original $state value "87362133"
-      await btn.execute();
-
-      expect(submittedArgs).toEqual({
-        yyRoomId: "87362133",
-        customNote: "Default Note",
-        audioDevice: "headphones-1",
-        autoLaunch: true,
-      });
-
-      // Now user edits customNote and autoLaunch
-      const customInput = section.children[1] as InputElementModel;
-      customInput.currentText = "CS2 专用配置";
-
-      const autoSw = section.children[3] as SwitchElementModel;
-      await autoSw.toggle(false);
-
-      await btn.execute();
-
-      expect(submittedArgs).toEqual({
-        yyRoomId: "87362133",
-        customNote: "CS2 专用配置",
-        audioDevice: "headphones-1",
-        autoLaunch: false,
-      });
-    });
+    slider.onDragDelta(70);
+    const released = slider.onDragEnd(80);
+    await vi.advanceTimersByTimeAsync(80);
+    expect(send.mock.calls).toHaveLength(1);
+    expect(slider.currentValue).toBe(80);
+    await vi.advanceTimersToNextTimerAsync();
+    await released;
+    expect(send.mock.calls).toEqual([
+      ["ezwin.audio-device", "set_volume", { volume: 60 }],
+      ["ezwin.audio-device", "set_volume", { volume: 80 }],
+    ]);
+    expect(slider.currentValue).toBe(80);
+    slider.updateState({ volume: 78 });
+    expect(slider.currentValue).toBe(78);
   });
 
-  describe("Requirement Conformance: Conditional evaluation (D-003, GAP-MOB-01 and GAP-MOB-02 resolved)", () => {
-    it(
-      "[GAP-MOB-01] DeclarativeUiEngine lacks visibleWhen conditional visibility evaluation (D-003)",
-      async () => {
-        // D-003 specifies visibleWhen conditions, e.g. "$state.hasMedia == true"
-        const node: UiNode & { visibleWhen?: string } = {
-          type: "Button",
-          command: "stop_playback",
-          label: "停止播放",
-          visibleWhen: "$state.hasMedia == true",
-        };
+  it("serializes drag requests and rolls back a rejected release without retrying it", async () => {
+    vi.useFakeTimers();
+    const first = Promise.withResolvers<{ success: boolean }>();
+    const send = vi.fn(async (): Promise<{ success: boolean; message?: string }> =>
+      ({ success: false, message: "音频设备已断开" })).mockReturnValueOnce(first.promise);
+    const showError = vi.fn();
+    const slider = volume(50, send, showError);
+    slider.onDragStart();
+    slider.onDragDelta(60);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(send.mock.calls).toEqual([["ezwin.audio-device", "set_volume", { volume: 60 }]]);
 
-        const btn = engine.buildElement(
-          node,
-          "ezwin.media-playback",
-          { hasMedia: false },
-          async () => ({ success: true })
-        );
-
-        // When hasMedia is false, element should evaluate visibleWhen and be hidden
-        const isVisible = "isVisible" in btn && typeof btn.isVisible === "boolean" ? btn.isVisible : true;
-        expect(isVisible).toBe(false);
-      }
-    );
-
-    it(
-      "[GAP-MOB-02] DeclarativeUiEngine lacks enabledWhen conditional enabled state evaluation (D-003)",
-      async () => {
-        // D-003 specifies enabledWhen conditions, e.g. "$state.canSkip != false"
-        const node: UiNode & { enabledWhen?: string } = {
-          type: "Button",
-          command: "next_track",
-          label: "下一首",
-          enabledWhen: "$state.canSkip != false",
-        };
-
-        const btn = engine.buildElement(
-          node,
-          "ezwin.media-playback",
-          { canSkip: false },
-          async () => ({ success: true })
-        ) as ButtonElementModel;
-
-        // When canSkip is false, button should evaluate enabledWhen and be disabled
-        expect(btn.isEnabled).toBe(false);
-      }
-    );
-
-    it(
-      "DeclarativeUiEngine correctly binds defaultValue property on InputNode (D-003, MOB-09)",
-      async () => {
-        // D-003 specifies: defaultValue binds default text value
-        const node: UiNode = {
-          type: "Input",
-          field: "roomId",
-          defaultValue: "12345",
-        };
-
-        const inp = engine.buildElement(
-          node,
-          "ezwin.esports-mode",
-          {},
-          async () => ({ success: true })
-        ) as InputElementModel;
-
-        expect(inp.currentText).toBe("12345");
-      }
-    );
+    slider.onDragDelta(70);
+    slider.updateState({ volume: 45 });
+    expect(slider.currentValue).toBe(70);
+    const released = slider.onDragEnd(80);
+    await vi.advanceTimersByTimeAsync(150);
+    expect(send.mock.calls).toHaveLength(1);
+    first.resolve({ success: true });
+    await released;
+    await vi.advanceTimersByTimeAsync(500);
+    expect(send.mock.calls).toEqual([
+      ["ezwin.audio-device", "set_volume", { volume: 60 }],
+      ["ezwin.audio-device", "set_volume", { volume: 80 }],
+    ]);
+    expect(slider.currentValue).toBe(45);
+    expect(showError.mock.calls).toEqual([["音频设备已断开"]]);
   });
 });

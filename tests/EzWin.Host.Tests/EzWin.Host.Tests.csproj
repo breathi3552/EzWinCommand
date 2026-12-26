@@ -25,5 +25,7 @@
     <ProjectReference Include="..\..\src\EzWin.Protocol\EzWin.Protocol.csproj" />
     <ProjectReference Include="..\TestPlugins\TestPluginA\TestPluginA.csproj" />
     <ProjectReference Include="..\TestPlugins\TestPluginB\TestPluginB.csproj" />
+    <None Include="..\TestPlugins\TestPluginA\plugin.json" Link="packages\sample.plugin-a\plugin.json" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\TestPlugins\TestPluginB\plugin.json" Link="packages\sample.plugin-b\plugin.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

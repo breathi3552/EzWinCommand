@@ -74,21 +74,31 @@ public class MdnsAdvertiser : IMdnsAdvertiser, IHostedService
 
     public Task StartAsync(CancellationToken cancellationToken)
     {
-        if (IsAdvertising) return Task.CompletedTask;
+        if (IsAdvertising || !_options.Enabled) return Task.CompletedTask;
 
         _cts = new CancellationTokenSource();
-        var lanIps = GetValidLanIPv4Addresses();
+        IsAdvertising = true;
+        _broadcastLoopTask = RunAdvertiserLoopAsync(_cts.Token);
+        return Task.CompletedTask;
+    }
 
-        lock (_advertisedAddresses)
+    private void RefreshInterfaces()
+    {
+        var lanIps = GetListeningAddresses(_options.ListenHost);
+        for (var i = _workers.Count - 1; i >= 0; --i)
         {
-            _advertisedAddresses.Clear();
+            var worker = _workers[i];
+            if (lanIps.Contains(worker.LocalIp)) continue;
+            worker.Dispose();
+            _workers.RemoveAt(i);
         }
-
         foreach (var ip in lanIps)
         {
+            if (_workers.Any(worker => worker.LocalIp.Equals(ip))) continue;
+            Socket? socket = null;
             try
             {
-                var socket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+                socket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
                 socket.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
                 socket.Bind(new IPEndPoint(IPAddress.Any, MdnsPort));
                 socket.SetSocketOption(SocketOptionLevel.IP, SocketOptionName.MulticastInterface, ip.GetAddressBytes());
@@ -96,33 +106,22 @@ public class MdnsAdvertiser : IMdnsAdvertiser, IHostedService
 
                 var worker = new InterfaceWorker(ip, socket);
                 _workers.Add(worker);
-                worker.ReceiveTask = Task.Run(() => RunReceiveLoopAsync(worker));
-
-                lock (_advertisedAddresses)
-                {
-                    _advertisedAddresses.Add(ip.ToString());
-                }
+                worker.ReceiveTask = RunReceiveLoopAsync(worker);
 
                 _logger.LogInformation("mDNS bound to interface {Ip}:{Port} joining {Group}", ip, MdnsPort, MdnsMulticastIp);
             }
             catch (Exception ex)
             {
+                socket?.Dispose();
                 _logger.LogWarning(ex, "Failed to bind mDNS UDP 5353 on {Ip}. Degrading safely without inbound query listening on this interface.", ip);
             }
         }
 
-        if (_advertisedAddresses.Count == 0 && lanIps.Count > 0)
+        lock (_advertisedAddresses)
         {
-            lock (_advertisedAddresses)
-            {
-                _advertisedAddresses.AddRange(lanIps.Select(i => i.ToString()));
-            }
+            _advertisedAddresses.Clear();
+            foreach (var worker in _workers) _advertisedAddresses.Add(worker.LocalIp.ToString());
         }
-
-        IsAdvertising = true;
-        _broadcastLoopTask = Task.Run(() => RunAdvertiserLoopAsync(_cts.Token));
-
-        return Task.CompletedTask;
     }
 
     public async Task StopAsync(CancellationToken cancellationToken)
@@ -130,41 +129,27 @@ public class MdnsAdvertiser : IMdnsAdvertiser, IHostedService
         if (!IsAdvertising) return;
         IsAdvertising = false;
 
-        try
-        {
-            SendGoodbyePackets();
-        }
-        catch (Exception ex)
-        {
-            _logger.LogDebug(ex, "Exception while sending mDNS goodbye packets.");
-        }
-
-        if (_cts != null)
-        {
-            try { _cts.Cancel(); } catch { }
-        }
-
-        if (_broadcastLoopTask != null)
-        {
-            try { await _broadcastLoopTask; } catch { }
-            _broadcastLoopTask = null;
-        }
-
-        List<InterfaceWorker> workersToDispose;
-        lock (_workers)
-        {
-            workersToDispose = new List<InterfaceWorker>(_workers);
-            _workers.Clear();
-        }
-
-        foreach (var worker in workersToDispose)
+        _cts?.Cancel();
+        if (_broadcastLoopTask != null) await _broadcastLoopTask;
+        _broadcastLoopTask = null;
+        SendGoodbyePackets();
+        foreach (var worker in _workers)
         {
             worker.Dispose();
+            if (worker.ReceiveTask != null) await worker.ReceiveTask;
         }
-
+        _workers.Clear();
+        lock (_advertisedAddresses) _advertisedAddresses.Clear();
         _cts?.Dispose();
         _cts = null;
         _logger.LogInformation("mDNS advertiser stopped.");
+    }
+
+    internal static List<IPAddress> GetListeningAddresses(string host)
+    {
+        var addresses = GetValidLanIPv4Addresses();
+        if (host != "0.0.0.0") addresses.RemoveAll(ip => ip.ToString() != host);
+        return addresses;
     }
 
     public static List<IPAddress> GetValidLanIPv4Addresses()
@@ -198,8 +183,8 @@ public class MdnsAdvertiser : IMdnsAdvertiser, IHostedService
                     if (IPAddress.IsLoopback(ip)) continue;
 
                     var bytes = ip.GetAddressBytes();
-                    // Exclude APIPA (169.254.x.x)
-                    if (bytes[0] == 169 && bytes[1] == 254) continue;
+                    if (!(bytes[0] == 10 || (bytes[0] == 172 && bytes[1] is >= 16 and <= 31)
+                        || (bytes[0] == 192 && bytes[1] == 168))) continue;
 
                     result.Add(ip);
                 }
@@ -208,33 +193,6 @@ public class MdnsAdvertiser : IMdnsAdvertiser, IHostedService
         catch
         {
             // Fallback empty if querying network interfaces throws
-        }
-
-        // Safety fallback: if all were filtered out, fallback to non-loopback up IPv4 interfaces
-        if (result.Count == 0)
-        {
-            try
-            {
-                var interfaces = NetworkInterface.GetAllNetworkInterfaces();
-                foreach (var ni in interfaces)
-                {
-                    if (ni.OperationalStatus != OperationalStatus.Up) continue;
-                    if (ni.NetworkInterfaceType == NetworkInterfaceType.Loopback) continue;
-
-                    var ipProps = ni.GetIPProperties();
-                    foreach (var unicast in ipProps.UnicastAddresses)
-                    {
-                        if (unicast.Address.AddressFamily != AddressFamily.InterNetwork) continue;
-                        var ip = unicast.Address;
-                        if (IPAddress.IsLoopback(ip)) continue;
-                        var bytes = ip.GetAddressBytes();
-                        if (bytes[0] == 169 && bytes[1] == 254) continue;
-
-                        result.Add(ip);
-                    }
-                }
-            }
-            catch { }
         }
 
         return result;
@@ -246,6 +204,7 @@ public class MdnsAdvertiser : IMdnsAdvertiser, IHostedService
         {
             try
             {
+                RefreshInterfaces();
                 BroadcastAnnouncement();
             }
             catch (Exception ex)
@@ -270,7 +229,8 @@ public class MdnsAdvertiser : IMdnsAdvertiser, IHostedService
         var buffer = new byte[4096];
         var remoteEp = (EndPoint)new IPEndPoint(IPAddress.Any, 0);
 
-        while (!worker.Cts.Token.IsCancellationRequested)
+        var ct = worker.Cts.Token;
+        while (!ct.IsCancellationRequested)
         {
             try
             {
@@ -311,7 +271,7 @@ public class MdnsAdvertiser : IMdnsAdvertiser, IHostedService
                     }
                 }
             }
-            catch (Exception) when (worker.Cts.Token.IsCancellationRequested)
+            catch (Exception) when (ct.IsCancellationRequested)
             {
                 break;
             }
@@ -343,23 +303,6 @@ public class MdnsAdvertiser : IMdnsAdvertiser, IHostedService
                 }
             }
         }
-        else
-        {
-            // Fallback broadcast using UdpClient
-            using var client = new UdpClient();
-            client.EnableBroadcast = true;
-            client.MulticastLoopback = true;
-
-            var localIps = GetValidLanIPv4Addresses();
-            var targetIp = localIps.FirstOrDefault() ?? IPAddress.Loopback;
-            var payload = BuildResponsePacket(identity, port, targetIp, ttl: 120);
-
-            try
-            {
-                client.Send(payload, payload.Length, endpoint);
-            }
-            catch { }
-        }
     }
 
     private void SendGoodbyePackets()
@@ -379,19 +322,6 @@ public class MdnsAdvertiser : IMdnsAdvertiser, IHostedService
                 }
                 catch { }
             }
-        }
-        else
-        {
-            using var client = new UdpClient();
-            client.EnableBroadcast = true;
-            var localIps = GetValidLanIPv4Addresses();
-            var targetIp = localIps.FirstOrDefault() ?? IPAddress.Loopback;
-            var payload = BuildResponsePacket(identity, port, targetIp, ttl: 0);
-            try
-            {
-                client.Send(payload, payload.Length, endpoint);
-            }
-            catch { }
         }
     }
 
@@ -433,7 +363,7 @@ public class MdnsAdvertiser : IMdnsAdvertiser, IHostedService
         return string.IsNullOrWhiteSpace(clean) ? "ezwin-host" : $"ezwin-{clean}";
     }
 
-    public static byte[] BuildResponsePacket(ServerIdentity identity, int port, IPAddress ipAddress, uint ttl = 120)
+    private static byte[] BuildResponsePacket(ServerIdentity identity, int port, IPAddress ipAddress, uint ttl)
     {
         using var ms = new MemoryStream();
         using var writer = new BinaryWriter(ms);
@@ -499,7 +429,7 @@ public class MdnsAdvertiser : IMdnsAdvertiser, IHostedService
             writer.Write(b3);
         }
 
-        // Record 4: TXT: <instance>._ezwincommand._tcp.local. -> server_id=..., server_name=..., api_version=v1, port=...
+        // TXT 协议标志与 HTTP 身份保持一致。
         WriteDnsName(writer, instanceFullName);
         WriteUInt16(writer, 16);     // TXT
         WriteUInt16(writer, 0x8001); // IN + CacheFlush
@@ -508,7 +438,7 @@ public class MdnsAdvertiser : IMdnsAdvertiser, IHostedService
         {
             $"server_id={identity.ServerId}",
             $"server_name={identity.DisplayName}",
-            "api_version=v1",
+            $"api_version={identity.ProtocolVersion}",
             $"port={port}"
         };
         using (var r4 = new MemoryStream())
@@ -576,29 +506,6 @@ public class MdnsAdvertiser : IMdnsAdvertiser, IHostedService
         return questions.Count > 0;
     }
 
-    public static bool TryParseQuery(byte[] packet, out string? qname, out ushort qtype)
-    {
-        return TryParseQuery(packet, out qname, out qtype, out _);
-    }
-
-    public static bool TryParseQuery(byte[] packet, out string? qname, out ushort qtype, out bool unicastResponse)
-    {
-        qname = null;
-        qtype = 0;
-        unicastResponse = false;
-
-        if (TryParseQueries(packet, out var questions) && questions.Count > 0)
-        {
-            var first = questions[0];
-            qname = first.QName;
-            qtype = first.QType;
-            unicastResponse = first.UnicastResponse;
-            return true;
-        }
-
-        return false;
-    }
-
     public static bool IsQueryMatch(string? qname, ushort qtype, string instanceLabel, string hostLabel)
     {
         if (string.IsNullOrWhiteSpace(qname)) return false;
@@ -620,72 +527,6 @@ public class MdnsAdvertiser : IMdnsAdvertiser, IHostedService
                normalized == targetService ||
                normalized == targetInstance ||
                normalized == targetHost;
-    }
-
-    public record ParsedDnsRecord(string Name, ushort Type, ushort Class, uint Ttl, byte[] RData, string? StringValue);
-
-    public static List<ParsedDnsRecord> ParseResponseRecords(byte[] packet)
-    {
-        var records = new List<ParsedDnsRecord>();
-        if (packet == null || packet.Length < 12) return records;
-
-        var ancount = (packet[6] << 8) | packet[7];
-        var offset = 12;
-
-        for (var i = 0; i < ancount && offset < packet.Length; i++)
-        {
-            var name = ReadDnsName(packet, ref offset);
-            if (offset + 10 > packet.Length) break;
-
-            var type = (ushort)((packet[offset] << 8) | packet[offset + 1]);
-            var cls = (ushort)((packet[offset + 2] << 8) | packet[offset + 3]);
-            var ttl = (uint)((packet[offset + 4] << 24) | (packet[offset + 5] << 16) | (packet[offset + 6] << 8) | packet[offset + 7]);
-            var rdlen = (ushort)((packet[offset + 8] << 8) | packet[offset + 9]);
-            offset += 10;
-
-            if (offset + rdlen > packet.Length) break;
-
-            var rdata = new byte[rdlen];
-            Array.Copy(packet, offset, rdata, 0, rdlen);
-
-            string? strVal = null;
-            if (type == 12) // PTR
-            {
-                var rOffset = offset;
-                strVal = ReadDnsName(packet, ref rOffset);
-            }
-            else if (type == 1 && rdlen == 4) // A
-            {
-                strVal = new IPAddress(rdata).ToString();
-            }
-            else if (type == 16) // TXT
-            {
-                var txtList = new List<string>();
-                var rPos = 0;
-                while (rPos < rdata.Length)
-                {
-                    var sLen = rdata[rPos++];
-                    if (rPos + sLen <= rdata.Length)
-                    {
-                        txtList.Add(Encoding.UTF8.GetString(rdata, rPos, sLen));
-                        rPos += sLen;
-                    }
-                }
-                strVal = string.Join(";", txtList);
-            }
-            else if (type == 33 && rdlen >= 6) // SRV
-            {
-                var srvPort = (rdata[4] << 8) | rdata[5];
-                var rOffset = offset + 6;
-                var target = ReadDnsName(packet, ref rOffset);
-                strVal = $"port={srvPort};target={target}";
-            }
-
-            offset += rdlen;
-            records.Add(new ParsedDnsRecord(name, type, cls, ttl, rdata, strVal));
-        }
-
-        return records;
     }
 
     public static bool TryReadDnsName(byte[] packet, ref int offset, out string name)
@@ -735,15 +576,6 @@ public class MdnsAdvertiser : IMdnsAdvertiser, IHostedService
         offset = jumped ? nextOffset : currentOffset;
         name = string.Join(".", parts) + ".";
         return true;
-    }
-
-    private static string ReadDnsName(byte[] packet, ref int offset)
-    {
-        if (TryReadDnsName(packet, ref offset, out var name))
-        {
-            return name;
-        }
-        return string.Empty;
     }
 
     private static void WriteUInt16(BinaryWriter writer, ushort val)

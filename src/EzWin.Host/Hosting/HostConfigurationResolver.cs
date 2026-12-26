@@ -10,6 +10,11 @@ public static class HostConfigurationResolver
     public const string DefaultHost = "0.0.0.0";
     public const int DefaultPort = 8080;
 
+    internal static bool IsSupportedHost(string host)
+        => host.Equals("localhost", StringComparison.OrdinalIgnoreCase) ||
+           (System.Net.IPAddress.TryParse(host, out var ip) &&
+            ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork && ip.ToString() == host);
+
     public static ResolvedHostEndpoint Resolve(
         string[]? args,
         IConfiguration? configuration = null,
@@ -146,7 +151,7 @@ public static class HostConfigurationResolver
         if (Uri.TryCreate(normalized, UriKind.Absolute, out var uri))
         {
             host = uri.Host;
-            if (uri.Port > 0 && !uri.IsDefaultPort)
+            if (uri.Port > 0)
             {
                 port = uri.Port;
             }

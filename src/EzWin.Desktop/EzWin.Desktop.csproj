@@ -1,6 +1,8 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
+    <ApplicationIcon>..\..\assets\ezwincommand.ico</ApplicationIcon>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
     <TargetFramework>net8.0-windows10.0.19041.0</TargetFramework>
     <TargetPlatformMinVersion>10.0.17763.0</TargetPlatformMinVersion>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
@@ -22,9 +24,40 @@
     <ProjectReference Include="..\EzWin.PluginAbstractions\EzWin.PluginAbstractions.csproj" />
     <ProjectReference Include="..\EzWin.Protocol\EzWin.Protocol.csproj" />
   </ItemGroup>
-  <ItemGroup>
-    <AssemblyAttribute Include="System.Runtime.CompilerServices.InternalsVisibleToAttribute">
-      <_Parameter1>EzWin.Desktop.Tests</_Parameter1>
-    </AssemblyAttribute>
-  </ItemGroup>
+
+  <Target Name="MergeWinUiPriOnBuild" AfterTargets="Build" Condition="Exists('$(TargetDir)Microsoft.UI.Xaml.Controls.pri')">
+    <ItemGroup>
+      <_MakePriExe Include="$(NuGetPackageRoot)microsoft.windows.sdk.buildtools\**\x64\makepri.exe" />
+      <_InputPriFiles Include="$(TargetDir)*.pri" Exclude="$(TargetDir)resources*.pri" />
+    </ItemGroup>
+    <PropertyGroup>
+      <_ResolvedMakePri>%(_MakePriExe.Identity)</_ResolvedMakePri>
+      <_PriStageDir>$([System.IO.Path]::GetFullPath('$(IntermediateOutputPath)pristage'))</_PriStageDir>
+    </PropertyGroup>
+    <RemoveDir Directories="$(_PriStageDir)" Condition="Exists('$(_PriStageDir)')" />
+    <MakeDir Directories="$(_PriStageDir)" />
+    <Copy SourceFiles="@(_InputPriFiles)" DestinationFolder="$(_PriStageDir)" />
+    <Delete Files="$(TargetDir)resources.pri" Condition="Exists('$(TargetDir)resources.pri')" />
+    <Exec Command="&quot;$(_ResolvedMakePri)&quot; new /pr &quot;$(_PriStageDir)&quot; /cf &quot;$(MSBuildThisFileDirectory)priconfig.xml&quot; /in EzWin.Desktop /of &quot;$(TargetDir)resources.pri&quot; /o"
+          Condition="'$(_ResolvedMakePri)' != '' and Exists('$(_ResolvedMakePri)')"
+          StandardOutputImportance="Low" />
+  </Target>
+
+  <Target Name="MergeWinUiPriOnPublish" AfterTargets="Publish" Condition="'$(PublishDir)' != '' and Exists('$(PublishDir)Microsoft.UI.Xaml.Controls.pri')">
+    <ItemGroup>
+      <_MakePriExePub Include="$(NuGetPackageRoot)microsoft.windows.sdk.buildtools\**\x64\makepri.exe" />
+      <_InputPriFilesPub Include="$(PublishDir)*.pri" Exclude="$(PublishDir)resources*.pri" />
+    </ItemGroup>
+    <PropertyGroup>
+      <_ResolvedMakePriPub>%(_MakePriExePub.Identity)</_ResolvedMakePriPub>
+      <_PriStageDirPub>$([System.IO.Path]::GetFullPath('$(IntermediateOutputPath)pristage_pub'))</_PriStageDirPub>
+    </PropertyGroup>
+    <RemoveDir Directories="$(_PriStageDirPub)" Condition="Exists('$(_PriStageDirPub)')" />
+    <MakeDir Directories="$(_PriStageDirPub)" />
+    <Copy SourceFiles="@(_InputPriFilesPub)" DestinationFolder="$(_PriStageDirPub)" />
+    <Delete Files="$(PublishDir)resources.pri" Condition="Exists('$(PublishDir)resources.pri')" />
+    <Exec Command="&quot;$(_ResolvedMakePriPub)&quot; new /pr &quot;$(_PriStageDirPub)&quot; /cf &quot;$(MSBuildThisFileDirectory)priconfig.xml&quot; /in EzWin.Desktop /of &quot;$(PublishDir)resources.pri&quot; /o"
+          Condition="'$(_ResolvedMakePriPub)' != '' and Exists('$(_ResolvedMakePriPub)')"
+          StandardOutputImportance="Low" />
+  </Target>
 </Project>

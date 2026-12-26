@@ -1,57 +1,45 @@
 using System.Net;
 using System.Net.Http.Headers;
-using EzWin.Host.Hosting;
+using System.Net.Http.Json;
+using System.Text.Json.Nodes;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Xunit;
 
 namespace EzWin.Host.Tests;
 
-public class TestRemoteIpStartupFilter : IStartupFilter
+internal sealed class TestHostFixture : IDisposable
 {
-    public const string HeaderName = "X-Test-Simulated-Ip";
+    private readonly Action<IServiceCollection>? _configureServices;
+    private readonly IReadOnlyDictionary<string, string?>? _settings;
+    private readonly Func<HttpContext, RequestDelegate, Task>? _transport;
+    private WebApplicationFactory<Program> _factory = null!;
+    public string TempDataRoot { get; } = Directory.CreateTempSubdirectory("EzWinHostTest_").FullName;
+    public string TempPluginsDir => Path.Combine(TempDataRoot, "plugins");
 
-    public Action<IApplicationBuilder> Configure(Action<IApplicationBuilder> next)
+    public TestHostFixture(IReadOnlyDictionary<string, string?>? settings = null,
+        Action<IServiceCollection>? configureServices = null,
+        Func<HttpContext, RequestDelegate, Task>? transport = null)
     {
-        return app =>
-        {
-            app.Use(async (context, nextMiddleware) =>
-            {
-                if (context.Request.Headers.TryGetValue(HeaderName, out var ipValues) &&
-                    IPAddress.TryParse(ipValues.ToString(), out var ip))
-                {
-                    context.Connection.RemoteIpAddress = ip;
-                    context.Request.Headers.Remove(HeaderName);
-                }
-                else if (context.Connection.RemoteIpAddress == null)
-                {
-                    context.Connection.RemoteIpAddress = IPAddress.Loopback;
-                }
-
-                await nextMiddleware();
-            });
-
-            next(app);
-        };
-    }
-}
-
-public class TestHostFixture : IDisposable
-{
-    public string TempDataRoot { get; }
-    public string TempPluginsDir { get; }
-    public WebApplicationFactory<Program> Factory { get; }
-
-    public TestHostFixture(string? customDataRoot = null)
-    {
-        TempDataRoot = customDataRoot ?? Path.Combine(Path.GetTempPath(), "EzWinHostTest_" + Guid.NewGuid().ToString("N"));
-        TempPluginsDir = Path.Combine(TempDataRoot, "plugins");
-        Directory.CreateDirectory(TempDataRoot);
+        _settings = settings;
+        _configureServices = configureServices;
+        _transport = transport;
         Directory.CreateDirectory(TempPluginsDir);
+        _factory = CreateFactory();
+    }
 
-        Factory = new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
+    public void Restart()
+    {
+        Stop();
+        _factory = CreateFactory();
+    }
+
+    private WebApplicationFactory<Program> CreateFactory() =>
+        new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
         {
             builder.UseEnvironment("Testing");
             builder.ConfigureAppConfiguration((_, config) =>
@@ -62,85 +50,161 @@ public class TestHostFixture : IDisposable
                     ["Plugins:Directory"] = TempPluginsDir,
                     ["Hosting:EnableNativeTray"] = "false",
                     ["Hosting:SingleInstance"] = "false",
+                    ["Hosting:EnableProcessRestart"] = "false",
                     ["Mdns:Enabled"] = "false"
                 });
+                if (_settings is not null) config.AddInMemoryCollection(_settings);
             });
-
             builder.ConfigureServices(services =>
             {
-                services.AddTransient<IStartupFilter, TestRemoteIpStartupFilter>();
+                services.AddSingleton<IStartupFilter>(new RequestTransport(_transport));
+                _configureServices?.Invoke(services);
             });
         });
-    }
 
-    public HttpClient CreateLoopbackClient()
+    // TestServer has no peer socket. Attach the address before entering the app;
+    // no request-controlled header acts as a transport input.
+    private static readonly AsyncLocal<IPAddress?> PeerAddress = new();
+
+    private sealed class RequestTransport(Func<HttpContext, RequestDelegate, Task>? transport) : IStartupFilter
     {
-        var client = Factory.CreateClient();
-        client.DefaultRequestHeaders.Add(TestRemoteIpStartupFilter.HeaderName, "127.0.0.1");
-        return client;
-    }
-
-    public HttpClient CreateRemoteClient(IPAddress? remoteIp = null, string? bearerToken = null)
-    {
-        var ip = remoteIp ?? IPAddress.Parse("192.168.1.50");
-        var client = Factory.CreateClient();
-        client.DefaultRequestHeaders.Add(TestRemoteIpStartupFilter.HeaderName, ip.ToString());
-
-        if (!string.IsNullOrWhiteSpace(bearerToken))
+        public Action<IApplicationBuilder> Configure(Action<IApplicationBuilder> next) => app =>
         {
-            client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", bearerToken);
-        }
-
-        return client;
-    }
-
-    public void DeployPlugin(string pluginId)
-    {
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        string? devPluginsRoot = null;
-        while (dir != null)
-        {
-            var candidate = Path.Combine(dir.FullName, "artifacts", "dev-plugins");
-            if (Directory.Exists(candidate))
+            app.Use((context, run) =>
             {
-                devPluginsRoot = candidate;
-                break;
-            }
-            dir = dir.Parent;
-        }
+                context.Connection.RemoteIpAddress = PeerAddress.Value;
+                return transport == null ? run(context) : transport(context, run);
+            });
+            next(app);
+        };
+    }
 
-        if (devPluginsRoot == null)
+    private sealed class PeerHandler(IPAddress address) : DelegatingHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
-            throw new DirectoryNotFoundException("Could not locate artifacts/dev-plugins directory.");
+            var previous = PeerAddress.Value;
+            PeerAddress.Value = address;
+            try { return base.SendAsync(request, cancellationToken); }
+            finally { PeerAddress.Value = previous; }
         }
+    }
 
-        var srcPluginDir = Path.Combine(devPluginsRoot, pluginId);
-        if (!Directory.Exists(srcPluginDir))
-        {
-            throw new DirectoryNotFoundException($"Plugin directory '{srcPluginDir}' not found.");
-        }
+    public HttpClient CreateLoopbackClient() => CreateClient(IPAddress.Loopback);
 
-        var destPluginDir = Path.Combine(TempPluginsDir, pluginId);
-        Directory.CreateDirectory(destPluginDir);
-        foreach (var file in Directory.GetFiles(srcPluginDir, "*.*", SearchOption.AllDirectories))
+    public HttpClient CreateRemoteClient(string? bearerToken = null) => CreateClient(IPAddress.Parse("192.168.1.50"), bearerToken);
+
+    private HttpClient CreateClient(IPAddress address, string? bearerToken = null)
+    {
+        _factory.Server.PreserveExecutionContext = true;
+        var client = _factory.CreateDefaultClient(new PeerHandler(address));
+        if (bearerToken is not null)
+            client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", bearerToken);
+        return client;
+    }
+
+    public string DeployPlugin(string pluginId, string? destination = null)
+    {
+        var assemblyName = pluginId switch
         {
-            var relative = Path.GetRelativePath(srcPluginDir, file);
-            var destFile = Path.Combine(destPluginDir, relative);
-            Directory.CreateDirectory(Path.GetDirectoryName(destFile)!);
-            File.Copy(file, destFile, true);
-        }
+            "sample.plugin-a" => "TestPluginA",
+            "sample.plugin-b" => "TestPluginB",
+            _ => throw new ArgumentOutOfRangeException(nameof(pluginId))
+        };
+        destination ??= Path.Combine(TempPluginsDir, pluginId);
+        Directory.CreateDirectory(destination);
+        File.Copy(Path.Combine(AppContext.BaseDirectory, assemblyName + ".dll"), Path.Combine(destination, assemblyName + ".dll"));
+        File.Copy(Path.Combine(AppContext.BaseDirectory, "packages", pluginId, "plugin.json"), Path.Combine(destination, "plugin.json"));
+        return destination;
     }
 
     public void Dispose()
     {
-        Factory.Dispose();
+        Stop();
+        Directory.Delete(TempDataRoot, recursive: true);
+    }
+
+    private void Stop()
+    {
+        _factory.Dispose();
+        // A collectible context's loader finalizer makes the mapped DLL reclaimable on Windows.
+        if (OperatingSystem.IsWindows() && Directory.EnumerateFiles(TempDataRoot, "*.dll", SearchOption.AllDirectories).Any())
+        {
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+        }
+    }
+}
+
+internal static class HostHttp
+{
+    public static async Task<JsonNode> JsonAsync(this HttpResponseMessage response,
+        HttpStatusCode status = HttpStatusCode.OK)
+    {
+        Assert.Equal(status, response.StatusCode);
+        return (await response.Content.ReadFromJsonAsync<JsonNode>())!;
+    }
+
+    public static Task<HttpResponseMessage> PluginCommandAsync(this HttpClient client, string plugin, string command,
+        string? json = null, CancellationToken cancellationToken = default) =>
+        client.PostAsync($"/api/v3/commands/{plugin}/{command}",
+            json is null ? null : new StringContent(json, System.Text.Encoding.UTF8, "application/json"), cancellationToken);
+}
+
+internal sealed class HostEvents : IDisposable
+{
+    private readonly HttpResponseMessage _response;
+    private readonly StreamReader _reader;
+    public sealed record Frame(string Type, long? Revision, JsonNode Payload);
+
+    private HostEvents(HttpResponseMessage response, Stream stream)
+    {
+        _response = response;
+        _reader = new StreamReader(stream);
+    }
+
+    public static async Task<HostEvents> OpenAsync(HttpClient client, CancellationToken cancellationToken, long? since = null)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, "/api/v3/events");
+        if (since is not null) request.Headers.Add("Last-Event-ID", since.Value.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
         try
         {
-            if (Directory.Exists(TempDataRoot))
-            {
-                Directory.Delete(TempDataRoot, true);
-            }
+            response.EnsureSuccessStatusCode();
+            Assert.Equal("text/event-stream", response.Content.Headers.ContentType?.MediaType);
+            return new HostEvents(response, await response.Content.ReadAsStreamAsync(cancellationToken));
         }
-        catch { }
+        catch { response.Dispose(); throw; }
+    }
+
+    public async Task<Frame?> ReadAsync(CancellationToken cancellationToken)
+    {
+        long? revision = null;
+        string? type = null;
+        string? data = null;
+        while (await _reader.ReadLineAsync(cancellationToken) is { } line)
+        {
+            if (line.StartsWith("id: ")) revision = long.Parse(line.AsSpan(4), System.Globalization.CultureInfo.InvariantCulture);
+            else if (line.StartsWith("event: ")) type = line[7..];
+            else if (line.StartsWith("data: ")) data = line[6..];
+            else if (line.Length == 0 && type is not null && data is not null)
+                return new Frame(type, revision, JsonNode.Parse(data)!);
+        }
+        return null;
+    }
+
+    public async Task<Frame> ReadUntilAsync(string type, CancellationToken cancellationToken)
+    {
+        while (await ReadAsync(cancellationToken) is { } frame)
+            if (frame.Type == type) return frame;
+        throw new EndOfStreamException($"SSE closed before the {type} event.");
+    }
+
+    public void Dispose()
+    {
+        _reader.Dispose();
+        _response.Dispose();
     }
 }

@@ -68,8 +68,10 @@ public class ServerIdentityStore : IServerIdentityStore
         {
             var json = File.ReadAllText(_identityFilePath, Encoding.UTF8);
             var loaded = JsonSerializer.Deserialize<ServerIdentity>(json);
-            if (loaded != null && !string.IsNullOrWhiteSpace(loaded.ServerId))
+            if (loaded is { SchemaVersion: 1 } && Guid.TryParse(loaded.ServerId, out var id) &&
+                id != Guid.Empty && !string.IsNullOrWhiteSpace(loaded.DisplayName))
             {
+                loaded.ProtocolVersion = "v3";
                 _identity = loaded;
                 _logger.LogInformation("Loaded server identity: {ServerId} ({DisplayName})", _identity.ServerId, _identity.DisplayName);
                 return true;
@@ -77,7 +79,7 @@ public class ServerIdentityStore : IServerIdentityStore
 
             _logger.LogWarning("Server identity file was invalid or incomplete. Regenerating new identity.");
         }
-        catch (Exception ex)
+        catch (JsonException ex)
         {
             _logger.LogWarning(ex, "Failed to parse server identity file at '{FilePath}'. Regenerating new identity.", _identityFilePath);
         }
@@ -90,15 +92,16 @@ public class ServerIdentityStore : IServerIdentityStore
         try
         {
             var json = JsonSerializer.Serialize(identity, new JsonSerializerOptions { WriteIndented = true });
-            AtomicFileWriter.WriteAllText(_identityFilePath, json, Encoding.UTF8);
+            AtomicFileWriter.WriteAllText(_identityFilePath, json);
         }
-        catch (Exception ex)
+        catch (IOException ex)
         {
             _logger.LogWarning(ex, "Failed to persist identity file. Attempting to reload if created by concurrent process.");
             if (TryLoadExisting())
             {
                 return;
             }
+            throw;
         }
     }
 }

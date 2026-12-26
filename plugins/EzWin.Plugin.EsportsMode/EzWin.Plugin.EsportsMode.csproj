@@ -10,11 +10,6 @@
     <ProjectReference Include="..\..\src\EzWin.PluginAbstractions\EzWin.PluginAbstractions.csproj" />
   </ItemGroup>
   <ItemGroup>
-    <InternalsVisibleTo Include="EzWin.Plugins.Tests" />
-  </ItemGroup>
-
-
-  <ItemGroup>
     <None Update="plugin.json">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>

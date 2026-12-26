@@ -34,7 +34,7 @@ public struct PROPERTYKEY
 
     public static readonly PROPERTYKEY PKEY_Device_FriendlyName = new()
     {
-        fmtid = new Guid("a45c2554-df1e-473d-a128-047a0e036f00"),
+        fmtid = new Guid("a45c254e-df1c-4efd-8020-67d146a850e0"),
         pid = 14
     };
 }
@@ -49,6 +49,14 @@ public struct PROPVARIANT
     [FieldOffset(8)] public IntPtr pwszVal;
     [FieldOffset(8)] public int lVal;
     [FieldOffset(8)] public uint ulVal;
+    [FieldOffset(8)] private CountedArray _countedArray;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct CountedArray
+    {
+        public uint Count;
+        public IntPtr Elements;
+    }
 
     public const ushort VT_LPWSTR = 31;
 }
@@ -132,7 +140,7 @@ public interface IPropertyStore
 }
 
 [ComImport]
-[Guid("5BC64874-38B7-49E4-AC88-3D13F5CBA394")]
+[Guid("5CDF2C82-841E-4546-9722-0CF74078229A")]
 [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
 public interface IAudioEndpointVolume
 {
@@ -201,15 +209,15 @@ public interface IAudioEndpointVolumeCallback
 }
 
 [ComImport]
-[Guid("7991EEC0-3630-4293-8C53-5387406B8067")]
+[Guid("7991EEC9-7E89-4D85-8390-6C703CEC60C0")]
 [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
 public interface IMMNotificationClient
 {
-    void OnDeviceStateChanged([MarshalAs(UnmanagedType.LPWStr)] string pwstrDeviceId, DeviceState dwNewState);
-    void OnDeviceAdded([MarshalAs(UnmanagedType.LPWStr)] string pwstrDeviceId);
-    void OnDeviceRemoved([MarshalAs(UnmanagedType.LPWStr)] string pwstrDeviceId);
-    void OnDefaultDeviceChanged(EDataFlow flow, ERole role, [MarshalAs(UnmanagedType.LPWStr)] string pwstrDefaultDeviceId);
-    void OnPropertyValueChanged([MarshalAs(UnmanagedType.LPWStr)] string pwstrDeviceId, PROPERTYKEY key);
+    [PreserveSig] int OnDeviceStateChanged([MarshalAs(UnmanagedType.LPWStr)] string pwstrDeviceId, DeviceState dwNewState);
+    [PreserveSig] int OnDeviceAdded([MarshalAs(UnmanagedType.LPWStr)] string pwstrDeviceId);
+    [PreserveSig] int OnDeviceRemoved([MarshalAs(UnmanagedType.LPWStr)] string pwstrDeviceId);
+    [PreserveSig] int OnDefaultDeviceChanged(EDataFlow flow, ERole role, [MarshalAs(UnmanagedType.LPWStr)] string? pwstrDefaultDeviceId);
+    [PreserveSig] int OnPropertyValueChanged([MarshalAs(UnmanagedType.LPWStr)] string pwstrDeviceId, PROPERTYKEY key);
 }
 
 internal static class Ole32

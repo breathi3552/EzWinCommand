@@ -5,6 +5,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using EzWin.Desktop.ViewModels;
+using EzWin.Protocol;
 
 namespace EzWin.Desktop.Views;
 
@@ -97,6 +98,21 @@ public class DevicePairingView : UserControl
             Margin = new Thickness(0, 0, 0, 8)
         });
 
+        var requestPicker = new ComboBox
+        {
+            Header = "选择配对请求",
+            DisplayMemberPath = nameof(AdminPairingRequestDto.DeviceName),
+            SelectedValuePath = nameof(AdminPairingRequestDto.PairingId),
+            ItemsSource = _vm.PairingRequests,
+            HorizontalAlignment = HorizontalAlignment.Stretch
+        };
+        requestPicker.SelectionChanged += (_, _) =>
+        {
+            if (requestPicker.SelectedItem is AdminPairingRequestDto request && request.PairingId != _vm.CurrentPairingId)
+                _vm.SelectRequest(request);
+        };
+        cardStack.Children.Add(requestPicker);
+
         _codeText = new TextBlock
         {
             Text = "- - - -",
@@ -156,39 +172,56 @@ public class DevicePairingView : UserControl
         _statusBlock = new TextBlock
         {
             Margin = new Thickness(0, 8, 0, 0),
-            Foreground = new SolidColorBrush(Colors.DarkSlateGray)
+            Foreground = new SolidColorBrush(Colors.DarkSlateGray),
+            TextWrapping = TextWrapping.Wrap
         };
         mainPanel.Children.Add(_statusBlock);
 
         Content = new ScrollViewer { Content = mainPanel, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
 
-        void SafeInvoke(Action action)
+        void UpdatePairingView()
         {
-            if (DispatcherQueue != null)
-            {
-                DispatcherQueue.TryEnqueue(action.Invoke);
-            }
-            else
-            {
-                action();
-            }
+            requestPicker.Visibility = _vm.PairingRequests.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
+            requestPicker.SelectedValue = _vm.CurrentPairingId;
+            btnCancelPairing.Visibility = _vm.CurrentPairingId != null ? Visibility.Visible : Visibility.Collapsed;
+            btnCancelPairing.IsEnabled = !_vm.IsLoading;
+            btnRefresh.IsEnabled = !_vm.IsLoading;
+            UpdatePairingCard();
         }
 
-        _vm.LanConnectionUrls.CollectionChanged += (_, _) => SafeInvoke(UpdateServerConnectionInfo);
-        _vm.PairedDevices.CollectionChanged += (_, _) => SafeInvoke(RefreshDevices);
-        _vm.PropertyChanged += (_, e) => SafeInvoke(() =>
+        void OnUrlsChanged(object? sender, System.Collections.Specialized.NotifyCollectionChangedEventArgs e) => UpdateServerConnectionInfo();
+        void OnDevicesChanged(object? sender, System.Collections.Specialized.NotifyCollectionChangedEventArgs e) => RefreshDevices();
+        void OnRequestsChanged(object? sender, System.Collections.Specialized.NotifyCollectionChangedEventArgs e) => UpdatePairingView();
+        void OnModelChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
         {
-            UpdateServerConnectionInfo();
-            UpdatePairingCard();
+            if (e.PropertyName is nameof(_vm.ServerDisplayName) or nameof(_vm.ServerPort))
+                UpdateServerConnectionInfo();
             if (e.PropertyName == nameof(_vm.StatusMessage))
-            {
                 _statusBlock.Text = _vm.StatusMessage ?? string.Empty;
-            }
-        });
+            else
+                UpdatePairingView();
+        }
 
-        UpdateServerConnectionInfo();
-        UpdatePairingCard();
-        RefreshDevices();
+        Loaded += (_, _) =>
+        {
+            _vm.LanConnectionUrls.CollectionChanged += OnUrlsChanged;
+            requestPicker.ItemsSource = _vm.PairingRequests;
+            _vm.PairedDevices.CollectionChanged += OnDevicesChanged;
+            _vm.PairingRequests.CollectionChanged += OnRequestsChanged;
+            _vm.PropertyChanged += OnModelChanged;
+            _statusBlock.Text = _vm.StatusMessage ?? string.Empty;
+            UpdateServerConnectionInfo();
+            UpdatePairingView();
+            RefreshDevices();
+        };
+        Unloaded += (_, _) =>
+        {
+            _vm.LanConnectionUrls.CollectionChanged -= OnUrlsChanged;
+            _vm.PairedDevices.CollectionChanged -= OnDevicesChanged;
+            _vm.PairingRequests.CollectionChanged -= OnRequestsChanged;
+            _vm.PropertyChanged -= OnModelChanged;
+            requestPicker.ItemsSource = null;
+        };
     }
 
     private void UpdateServerConnectionInfo()
@@ -202,27 +235,21 @@ public class DevicePairingView : UserControl
         }
         else
         {
-            _lanUrlsText.Text = $"局域网访问地址: http://127.0.0.1:{_vm.ServerPort}";
+            _lanUrlsText.Text = "尚未取得局域网地址。请确认后台服务和电脑的网络连接。";
         }
     }
 
     private void UpdatePairingCard()
     {
-        if (!string.IsNullOrWhiteSpace(_vm.CurrentPairingCode))
-        {
-            var code = _vm.CurrentPairingCode ?? string.Empty;
-            _codeText.Text = code.Length == 4 ? $"{code[0]}  {code[1]}  {code[2]}  {code[3]}" : code;
-            var dev = _vm.CurrentPairingDeviceName ?? "移动设备";
-            var remaining = _vm.RemainingSeconds;
-            _pairInfoText.Text = $"请求设备：{dev}  |  有效时间剩余：{remaining} 秒";
-            _activePairingCard.Visibility = Visibility.Visible;
-        }
+        var code = _vm.CurrentPairingCode;
+        _codeText.Visibility = _vm.HasActivePairing ? Visibility.Visible : Visibility.Collapsed;
+        _codeText.Text = code is { Length: 4 } ? $"{code[0]}  {code[1]}  {code[2]}  {code[3]}" : string.Empty;
+        if (_vm.LockedSeconds > 0)
+            _pairInfoText.Text = $"请求设备：{_vm.CurrentPairingDeviceName}  |  已锁定，{_vm.LockedSeconds} 秒后可重试。";
+        else if (_vm.HasActivePairing)
+            _pairInfoText.Text = $"请求设备：{_vm.CurrentPairingDeviceName}  |  有效时间剩余：{_vm.RemainingSeconds} 秒";
         else
-        {
-            _codeText.Text = "- - - -";
-            _pairInfoText.Text = "当前无待处理配对请求。请在手机端打开 EzWinCommand 并发起配对。";
-            _activePairingCard.Visibility = Visibility.Collapsed;
-        }
+            _pairInfoText.Text = "当前无可用配对码。请在手机端打开 EzWinCommand 并发起配对。";
     }
 
     private void RefreshDevices()
@@ -265,7 +292,8 @@ public class DevicePairingView : UserControl
             {
                 Text = $"设备 ID: {dev.DeviceId} | 配对时间: {dev.CreatedAt.ToLocalTime():yyyy-MM-dd HH:mm}" + (dev.LastSeenAt != default ? $" | 最后活动: {dev.LastSeenAt.ToLocalTime():yyyy-MM-dd HH:mm}" : ""),
                 Foreground = new SolidColorBrush(Colors.DarkGray),
-                FontSize = 11
+                FontSize = 11,
+                TextWrapping = TextWrapping.Wrap
             });
             Grid.SetColumn(info, 0);
             row.Children.Add(info);
@@ -322,10 +350,6 @@ public class DevicePairingView : UserControl
                     {
                         await _vm.RevokeDeviceAsync(dev.DeviceId);
                     }
-                }
-                else
-                {
-                    await _vm.RevokeDeviceAsync(dev.DeviceId);
                 }
             };
             actions.Children.Add(btnRevoke);

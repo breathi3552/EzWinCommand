@@ -15,6 +15,7 @@ public class ControlDashboardView : UserControl
     private readonly Border _errorBanner;
     private readonly TextBlock _errorText;
     private readonly StackPanel _cardsContainer;
+    private PluginControlCardViewModel[] _renderedCards = [];
 
     public ControlDashboardView(ControlDashboardViewModel vm)
     {
@@ -110,33 +111,28 @@ public class ControlDashboardView : UserControl
 
         UpdateErrorBanner();
 
-        _vm.PropertyChanged += (_, e) =>
+        void DashboardChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
         {
-            if (e.PropertyName is nameof(_vm.HasError) or nameof(_vm.LastErrorMessage))
+            if (e.PropertyName == nameof(_vm.LastErrorMessage)) UpdateErrorBanner();
+            if (e.PropertyName == nameof(_vm.IsLoading))
             {
-                if (DispatcherQueue != null)
-                {
-                    DispatcherQueue.TryEnqueue(UpdateErrorBanner);
-                }
-                else
-                {
-                    UpdateErrorBanner();
-                }
-            }
-        };
-
-        _vm.Cards.CollectionChanged += (_, _) =>
-        {
-            if (DispatcherQueue != null)
-            {
-                DispatcherQueue.TryEnqueue(RefreshCards);
-            }
-            else
-            {
+                btnRefresh.IsEnabled = !_vm.IsLoading;
                 RefreshCards();
             }
+        }
+        Loaded += (_, _) =>
+        {
+            _vm.PropertyChanged += DashboardChanged;
+            btnRefresh.IsEnabled = !_vm.IsLoading;
+            UpdateErrorBanner();
+            RefreshCards();
         };
-        RefreshCards();
+        Unloaded += (_, _) =>
+        {
+            _vm.PropertyChanged -= DashboardChanged;
+            _renderedCards = [];
+            _cardsContainer.Children.Clear();
+        };
     }
 
     private void UpdateErrorBanner()
@@ -155,13 +151,17 @@ public class ControlDashboardView : UserControl
 
     private void RefreshCards()
     {
+        if (_vm.Cards.Count > 0 && _vm.Cards.SequenceEqual(_renderedCards)) return;
+        _renderedCards = _vm.Cards.ToArray();
         _cardsContainer.Children.Clear();
 
         if (_vm.Cards.Count == 0)
         {
             _cardsContainer.Children.Add(new TextBlock
             {
-                Text = "暂无运行中的插件，请在【插件管理】页面中启用所需插件。",
+                Text = _vm.IsLoading || _vm.LastRevision < 0
+                    ? "等待后台服务返回插件和状态…"
+                    : "暂无运行中的插件，请在“插件管理”中启用。",
                 Foreground = new SolidColorBrush(Colors.Gray),
                 Margin = new Thickness(0, 16, 0, 0)
             });
@@ -181,27 +181,34 @@ public class ControlDashboardView : UserControl
             };
 
             var cardStack = new StackPanel();
-            var title = new TextBlock
+            var heading = new Grid { ColumnSpacing = 8, Margin = new Thickness(0, 0, 0, 8) };
+            heading.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            heading.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            heading.Children.Add(new TextBlock
             {
-                Text = $"{card.PluginName} (v{card.Version})",
+                Text = card.PluginName,
+                TextWrapping = TextWrapping.Wrap,
                 FontWeight = FontWeights.Bold,
-                FontSize = 14,
-                Margin = new Thickness(0, 0, 0, 8)
-            };
-            cardStack.Children.Add(title);
+                FontSize = 14
+            });
+            var info = new FontIcon { Glyph = "\uE946", FontSize = 16 };
+            var details = $"v{card.Version}\n{card.Description}".TrimEnd();
+            ToolTipService.SetToolTip(info, details);
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(info, details);
+            Grid.SetColumn(info, 1);
+            heading.Children.Add(info);
+            cardStack.Children.Add(heading);
 
-            if (card.VisualElement == null && card.UiModel != null)
+            if (card.UiModel != null)
             {
-                card.VisualElement = DeclarativeUiEngine.CreateWinUiElement(card.UiModel);
-            }
-
-            if (card.VisualElement != null)
-            {
-                if (card.VisualElement is FrameworkElement fe && fe.Parent is Panel p)
+                try
                 {
-                    p.Children.Remove(fe);
+                    cardStack.Children.Add(DeclarativeUiEngine.CreateWinUiElement(card.UiModel));
                 }
-                cardStack.Children.Add(card.VisualElement);
+                catch (Exception ex)
+                {
+                    _vm.ReportRenderError(card.PluginName, ex);
+                }
             }
 
             cardBorder.Child = cardStack;

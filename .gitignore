@@ -21,6 +21,7 @@ coverage/
 # React Native / Expo
 node_modules/
 .expo/
+/mobile/android/
 .gradle/
 .kotlin/
 web-build/

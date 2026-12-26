@@ -348,22 +348,26 @@ public class SystemSettingsView : UserControl
 
         Content = new ScrollViewer { Content = mainPanel, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
 
-        _vm.PropertyChanged += (_, e) =>
+        void UpdateView(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
         {
             _chkStartup.IsChecked = _vm.IsStartupEnabled;
             _startupPathText.Text = $"当前注册启动路径: {_vm.ExecutablePath ?? "(未注册)"}";
             _portInfoText.Text = $"当前运行端口: {_vm.Port}  |  持久化配置端口: {_vm.ConfiguredPort}";
+            if (e.PropertyName is null or nameof(_vm.ConfiguredPort)) _txtPort.Text = _vm.ConfiguredPort.ToString();
             _envInfoText.Text = $"运行模式: {(_vm.IsPortable ? "绿色便携模式 (Local Data)" : "标准安装模式 (%LocalAppData%)")}\n数据目录: {_vm.DataDirectory}";
             _firewallStatusText.Text = $"HTTP TCP 端口 ({_vm.Port}): {(_vm.TcpFirewallConfigured ? "已放行 (Private/LocalSubnet)" : "未配置/受限")}\nmDNS 服务发现 (UDP 5353): {(_vm.MdnsFirewallConfigured ? "已放行 (Private/LocalSubnet)" : "未配置/受限")}";
             _restartBanner.Visibility = _vm.RequiresRestart ? Visibility.Visible : Visibility.Collapsed;
-            if (e.PropertyName == nameof(_vm.LogsContent))
-            {
-                _logsBox.Text = _vm.LogsContent;
-            }
-            if (e.PropertyName == nameof(_vm.StatusMessage))
-            {
-                _statusBlock.Text = _vm.StatusMessage ?? string.Empty;
-            }
+            _btnUacFirewall.Visibility = _vm.RequiresElevation ? Visibility.Visible : Visibility.Collapsed;
+            btnSavePort.IsEnabled = btnRestartHost.IsEnabled = _chkStartup.IsEnabled =
+                btnConfigFw.IsEnabled = _btnUacFirewall.IsEnabled = !_vm.IsLoading;
+            if (e.PropertyName is null or nameof(_vm.LogsContent)) _logsBox.Text = _vm.LogsContent;
+            if (e.PropertyName is null or nameof(_vm.StatusMessage)) _statusBlock.Text = _vm.StatusMessage ?? string.Empty;
+        }
+        Loaded += (_, _) =>
+        {
+            _vm.PropertyChanged += UpdateView;
+            UpdateView(null, new System.ComponentModel.PropertyChangedEventArgs(null));
         };
+        Unloaded += (_, _) => _vm.PropertyChanged -= UpdateView;
     }
 }

@@ -1,16 +1,12 @@
 using System.Diagnostics;
 using System.IO;
-using System.Net.Http;
-using System.Text.Json;
+using EzWin.Protocol;
 
 namespace EzWin.Launcher;
 
 /// <summary>
 /// EzWinCommand 顶层统一启动器入口点（编译产物 EzWinCommand.exe）。
-/// 架构设计说明：
-/// 1. 检查后台 EzWin.Host 是否已在线；若未运行，后台静默拉起 EzWin.Host.exe（透传 --host / --port 等参数）。
-/// 2. 若命令行含 --background（供 Windows 登录自启动使用），在宿主启动后直接退出。
-/// 3. 若命令行不含 --background，在宿主就绪后拉起 EzWin.Desktop.exe（若已运行则信号唤醒前置还原）。
+/// 正常启动时直接显示桌面，由桌面异步探活并拉起后台。静默或带临时参数启动时由此处启动宿主。
 /// </summary>
 public static class Program
 {
@@ -30,8 +26,8 @@ public static class Program
                 continue;
             }
 
-            if (a.StartsWith("--host", StringComparison.OrdinalIgnoreCase) ||
-                a.StartsWith("--port", StringComparison.OrdinalIgnoreCase))
+            if (a.Equals("--host", StringComparison.OrdinalIgnoreCase) || a.StartsWith("--host=", StringComparison.OrdinalIgnoreCase) ||
+                a.Equals("--port", StringComparison.OrdinalIgnoreCase) || a.StartsWith("--port=", StringComparison.OrdinalIgnoreCase))
             {
                 hostArgsList.Add(a);
                 if ((string.Equals(a, "--host", StringComparison.OrdinalIgnoreCase) ||
@@ -43,14 +39,7 @@ public static class Program
             }
         }
 
-        var hostArgs = string.Join(" ", hostArgsList);
-
-        // 1. 解析目标宿主地址
-        var baseAddress = ResolveHostBaseAddress();
-
-        // 2. 检查宿主是否在线
-        bool isOnline = await IsHostOnlineAsync(baseAddress);
-        if (!isOnline)
+        if (isBackground || hostArgsList.Count != 0)
         {
             var hostExe = FindHostExecutable();
             if (hostExe != null && File.Exists(hostExe))
@@ -58,35 +47,30 @@ public static class Program
                 var psi = new ProcessStartInfo
                 {
                     FileName = hostExe,
-                    Arguments = hostArgs,
                     UseShellExecute = false,
                     CreateNoWindow = true,
                     WorkingDirectory = Path.GetDirectoryName(hostExe)
                 };
-                Process.Start(psi);
-
-                // 轮询探活直到宿主就绪（最多等待 15 秒）
-                var sw = Stopwatch.StartNew();
-                while (sw.Elapsed < TimeSpan.FromSeconds(15))
+                foreach (var arg in hostArgsList) psi.ArgumentList.Add(arg);
+                using var process = Process.Start(psi);
+                // 有临时端口时，等到本次实例公布监听地址再打开桌面，避免桌面抢先启动默认端口。
+                if (!isBackground && process != null)
                 {
-                    await Task.Delay(150);
-                    baseAddress = ResolveHostBaseAddress();
-                    if (await IsHostOnlineAsync(baseAddress))
-                    {
-                        isOnline = true;
-                        break;
-                    }
+                    var endpoint = Path.Combine(InstallationPaths.Data(null, null), "runtime", "host-endpoint.json");
+                    var sw = Stopwatch.StartNew();
+                    while (!process.HasExited && !File.Exists(endpoint) && sw.Elapsed < TimeSpan.FromSeconds(10))
+                        await Task.Delay(100);
                 }
             }
         }
 
-        // 3. 静默后台模式直接退出
+        // 登录自启动不打开管理窗口。
         if (isBackground)
         {
             return;
         }
 
-        // 4. GUI 模式：尝试唤醒已有实例或拉起 EzWin.Desktop.exe
+        // 优先唤醒当前用户会话内已打开的窗口。
         try
         {
             using var evt = EventWaitHandle.OpenExisting(BringToFrontEventName);
@@ -111,140 +95,6 @@ public static class Program
         }
     }
 
-    private static async Task<bool> IsHostOnlineAsync(string baseAddress)
-    {
-        try
-        {
-            using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(1) };
-            var url = $"{baseAddress.TrimEnd('/')}/ping";
-            var response = await client.GetAsync(url);
-            return response.IsSuccessStatusCode;
-        }
-        catch
-        {
-            return false;
-        }
-    }
-
-    private static string ResolveHostBaseAddress()
-    {
-        var envUrl = Environment.GetEnvironmentVariable("EZWIN_HOST_URL");
-        if (!string.IsNullOrWhiteSpace(envUrl))
-        {
-            return envUrl.Trim().TrimEnd('/');
-        }
-
-        var envPort = Environment.GetEnvironmentVariable("EZWIN_PORT");
-        if (!string.IsNullOrWhiteSpace(envPort) && int.TryParse(envPort, out var p) && p is >= 1 and <= 65535)
-        {
-            return $"http://127.0.0.1:{p}";
-        }
-        var endpointFile = ResolveHostEndpointFilePath();
-        if (File.Exists(endpointFile))
-        {
-            try
-            {
-                var json = File.ReadAllText(endpointFile);
-                using var doc = JsonDocument.Parse(json);
-                if (doc.RootElement.TryGetProperty("Port", out var portProp) ||
-                    doc.RootElement.TryGetProperty("port", out portProp))
-                {
-                    if (portProp.TryGetInt32(out var filePort) && filePort is >= 1 and <= 65535)
-                    {
-                        return $"http://127.0.0.1:{filePort}";
-                    }
-                }
-            }
-            catch { }
-        }
-        var hostConfigFile = ResolveHostConfigFilePath();
-        if (File.Exists(hostConfigFile))
-        {
-            try
-            {
-                var json = File.ReadAllText(hostConfigFile);
-                using var doc = JsonDocument.Parse(json);
-                if (doc.RootElement.TryGetProperty("port", out var portProp) ||
-                    doc.RootElement.TryGetProperty("Port", out portProp))
-                {
-                    if (portProp.TryGetInt32(out var cfgPort) && cfgPort is >= 1 and <= 65535)
-                    {
-                        return $"http://127.0.0.1:{cfgPort}";
-                    }
-                }
-            }
-            catch { }
-        }
-
-        return "http://127.0.0.1:8080";
-    }
-
-    public static string ResolveDataDirectory(string? overrideDataDir = null, string? overrideBaseDir = null)
-    {
-        var envData = overrideDataDir ?? Environment.GetEnvironmentVariable("EZWIN_DATA_DIR");
-        if (!string.IsNullOrWhiteSpace(envData))
-        {
-            return envData;
-        }
-
-        var baseDir = overrideBaseDir ?? AppContext.BaseDirectory;
-        if (IsPortableMode(baseDir))
-        {
-            return Path.Combine(baseDir, "data");
-        }
-
-        var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-        return Path.Combine(localAppData, "EzWinCommand", "data");
-    }
-
-    public static string ResolveHostEndpointFilePath(string? overrideDataDir = null, string? overrideBaseDir = null)
-    {
-        return Path.Combine(ResolveDataDirectory(overrideDataDir, overrideBaseDir), "runtime", "host-endpoint.json");
-    }
-
-    public static string ResolveHostConfigFilePath(string? overrideDataDir = null, string? overrideBaseDir = null)
-    {
-        return Path.Combine(ResolveDataDirectory(overrideDataDir, overrideBaseDir), "config", "host.json");
-    }
-
-    public static string ResolvePluginsDirectory(string? overrideDataDir = null, string? overrideBaseDir = null)
-    {
-        var envData = overrideDataDir ?? Environment.GetEnvironmentVariable("EZWIN_DATA_DIR");
-        if (!string.IsNullOrWhiteSpace(envData))
-        {
-            return Path.Combine(envData, "plugins");
-        }
-
-        var baseDir = overrideBaseDir ?? AppContext.BaseDirectory;
-        if (IsPortableMode(baseDir))
-        {
-            return Path.Combine(baseDir, "data", "plugins");
-        }
-
-        var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-        return Path.Combine(localAppData, "EzWinCommand", "plugins");
-    }
-
-    public static bool IsPortableMode(string? overrideBaseDir = null)
-    {
-        var envData = Environment.GetEnvironmentVariable("EZWIN_DATA_DIR");
-        if (!string.IsNullOrWhiteSpace(envData))
-        {
-            return false;
-        }
-
-        var baseDir = overrideBaseDir ?? AppContext.BaseDirectory;
-        if (File.Exists(Path.Combine(baseDir, "portable.marker")))
-        {
-            return true;
-        }
-
-        var localData = Path.Combine(baseDir, "data");
-        var normalized = baseDir.Replace('\\', '/');
-        var isBin = normalized.Contains("/bin/", StringComparison.OrdinalIgnoreCase) || normalized.EndsWith("/bin", StringComparison.OrdinalIgnoreCase);
-        return Directory.Exists(localData) && !isBin;
-    }
-
     private static string? FindHostExecutable()
     {
         var baseDir = AppContext.BaseDirectory;
@@ -262,21 +112,27 @@ public static class Program
             if (File.Exists(full)) return full;
         }
 
+        var devMatches = new List<string>();
         var dir = new DirectoryInfo(baseDir);
         while (dir != null)
         {
-            var dev1 = Path.Combine(dir.FullName, "src", "EzWin.Host", "bin", "Debug", "net8.0", "EzWin.Host.exe");
-            if (File.Exists(dev1)) return dev1;
-
-            var pub1 = Path.Combine(dir.FullName, "artifacts", "publish", "host", "EzWin.Host.exe");
-            if (File.Exists(pub1)) return pub1;
-            var pub2 = Path.Combine(dir.FullName, "artifacts", "publish", "EzWin.Host.exe");
-            if (File.Exists(pub2)) return pub2;
-
+            var devPaths = new[]
+            {
+                Path.Combine(dir.FullName, "artifacts", "publish", "host", "EzWin.Host.exe"),
+                Path.Combine(dir.FullName, "artifacts", "publish", "EzWin.Host.exe"),
+                Path.Combine(dir.FullName, "src", "EzWin.Host", "bin", "Release", "net8.0", "EzWin.Host.exe"),
+                Path.Combine(dir.FullName, "src", "EzWin.Host", "bin", "Debug", "net8.0", "EzWin.Host.exe")
+            };
+            foreach (var p in devPaths)
+            {
+                if (File.Exists(p)) devMatches.Add(p);
+            }
             dir = dir.Parent;
         }
 
-        return null;
+        return devMatches
+            .OrderByDescending(File.GetLastWriteTimeUtc)
+            .FirstOrDefault();
     }
 
     private static string? FindDesktopExecutable()
@@ -296,23 +152,28 @@ public static class Program
             if (File.Exists(full)) return full;
         }
 
+        var devMatches = new List<string>();
         var dir = new DirectoryInfo(baseDir);
         while (dir != null)
         {
-            var devWinUi = Path.Combine(dir.FullName, "src", "EzWin.Desktop", "bin", "Debug", "net8.0-windows10.0.19041.0", "win-x64", "EzWin.Desktop.exe");
-            if (File.Exists(devWinUi)) return devWinUi;
-
-            var devWinUi2 = Path.Combine(dir.FullName, "src", "EzWin.Desktop", "bin", "Debug", "net8.0-windows10.0.19041.0", "EzWin.Desktop.exe");
-            if (File.Exists(devWinUi2)) return devWinUi2;
-
-            var pub1 = Path.Combine(dir.FullName, "artifacts", "publish", "desktop", "EzWin.Desktop.exe");
-            if (File.Exists(pub1)) return pub1;
-
-            var pub2 = Path.Combine(dir.FullName, "artifacts", "publish", "EzWin.Desktop.exe");
-            if (File.Exists(pub2)) return pub2;
+            var devPaths = new[]
+            {
+                Path.Combine(dir.FullName, "artifacts", "publish", "desktop", "EzWin.Desktop.exe"),
+                Path.Combine(dir.FullName, "artifacts", "publish", "EzWin.Desktop.exe"),
+                Path.Combine(dir.FullName, "src", "EzWin.Desktop", "bin", "Release", "net8.0-windows10.0.19041.0", "win-x64", "EzWin.Desktop.exe"),
+                Path.Combine(dir.FullName, "src", "EzWin.Desktop", "bin", "Release", "net8.0-windows10.0.19041.0", "EzWin.Desktop.exe"),
+                Path.Combine(dir.FullName, "src", "EzWin.Desktop", "bin", "Debug", "net8.0-windows10.0.19041.0", "win-x64", "EzWin.Desktop.exe"),
+                Path.Combine(dir.FullName, "src", "EzWin.Desktop", "bin", "Debug", "net8.0-windows10.0.19041.0", "EzWin.Desktop.exe")
+            };
+            foreach (var p in devPaths)
+            {
+                if (File.Exists(p)) devMatches.Add(p);
+            }
             dir = dir.Parent;
         }
 
-        return null;
+        return devMatches
+            .OrderByDescending(File.GetLastWriteTimeUtc)
+            .FirstOrDefault();
     }
 }

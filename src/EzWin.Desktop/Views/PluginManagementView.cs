@@ -13,6 +13,7 @@ namespace EzWin.Desktop.Views;
 public class PluginManagementView : UserControl
 {
     private readonly PluginManagementViewModel _vm;
+    private readonly nint _windowHandle;
     private readonly StackPanel _listPanel;
     private readonly TextBox _configBox;
     private readonly ScrollViewer _formScrollViewer;
@@ -21,9 +22,10 @@ public class PluginManagementView : UserControl
     private readonly TextBlock _configTitle;
     private bool _isJsonMode;
 
-    public PluginManagementView(PluginManagementViewModel vm)
+    public PluginManagementView(PluginManagementViewModel vm, nint windowHandle)
     {
         _vm = vm;
+        _windowHandle = windowHandle;
 
         var mainGrid = new Grid { Margin = new Thickness(16) };
         mainGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -50,7 +52,7 @@ public class PluginManagementView : UserControl
             Margin = new Thickness(0, 0, 8, 0),
             Padding = new Thickness(12, 4, 12, 4)
         };
-        btnOpenDir.Click += (_, _) => _vm.OpenPluginsDirectory();
+        btnOpenDir.Click += async (_, _) => await _vm.OpenPluginsDirectoryAsync();
         topBar.Children.Add(btnOpenDir);
 
         var btnImport = new Button
@@ -61,11 +63,16 @@ public class PluginManagementView : UserControl
         };
         btnImport.Click += async (_, _) =>
         {
-            var selectedFile = NativeFileDialog.ShowOpenFileDialog("选择插件包", "*.ezplugin;*.zip");
-            if (!string.IsNullOrWhiteSpace(selectedFile) && File.Exists(selectedFile))
+            try
             {
+                var selectedFile = NativeFileDialog.ShowOpenFileDialog(_windowHandle, "选择插件包", "EzWin 插件包", "*.ezplugin;*.zip");
+                if (selectedFile == null) return;
                 using var stream = File.OpenRead(selectedFile);
                 await _vm.ImportPluginAsync(stream, Path.GetFileName(selectedFile));
+            }
+            catch (Exception ex)
+            {
+                _vm.StatusMessage = $"读取插件包失败：{ex.Message}";
             }
         };
         topBar.Children.Add(btnImport);
@@ -118,6 +125,7 @@ public class PluginManagementView : UserControl
         {
             if (_isJsonMode)
             {
+                if (_vm.CurrentConfigJson == _configBox.Text) return;
                 _vm.CurrentConfigJson = _configBox.Text;
             }
         };
@@ -152,15 +160,16 @@ public class PluginManagementView : UserControl
 
         btnFormMode.Click += (_, _) =>
         {
+            if (!_isJsonMode || !_vm.SyncJsonToForm()) return;
             _isJsonMode = false;
             _configBox.Visibility = Visibility.Collapsed;
             _formScrollViewer.Visibility = Visibility.Visible;
-            _vm.SyncJsonToForm();
             RenderConfigForm();
         };
 
         btnJsonMode.Click += (_, _) =>
         {
+            if (_isJsonMode) return;
             _isJsonMode = true;
             _vm.SyncFormToJson();
             _configBox.Text = _vm.CurrentConfigJson;
@@ -236,31 +245,52 @@ public class PluginManagementView : UserControl
 
         Content = mainGrid;
 
-        _vm.Plugins.CollectionChanged += (_, _) => RefreshList();
-        _vm.PropertyChanged += (_, e) =>
+        void UpdateActions()
         {
-            if (e.PropertyName == nameof(_vm.CurrentConfigJson))
-            {
-                if (_isJsonMode)
-                {
-                    _configBox.Text = _vm.CurrentConfigJson;
-                }
-                else
-                {
-                    RenderConfigForm();
-                }
-            }
-            if (e.PropertyName == nameof(_vm.SelectedPlugin))
-            {
-                _configTitle.Text = _vm.SelectedPlugin != null ? $"插件配置：{_vm.SelectedPlugin.Name}" : "插件配置";
-            }
-            if (e.PropertyName == nameof(_vm.StatusMessage))
-            {
-                _statusBlock.Text = _vm.StatusMessage ?? string.Empty;
-            }
-        };
+            var editable = !_vm.IsLoading && _vm.ConfigIsReady;
+            btnFormMode.IsEnabled = btnJsonMode.IsEnabled = btnSaveConfig.IsEnabled = editable;
+            btnLoadDefault.IsEnabled = editable && !string.IsNullOrWhiteSpace(_vm.SelectedPlugin?.ConfigSchema);
+            _configBox.IsReadOnly = !editable;
+            _formScrollViewer.IsEnabled = editable;
+            btnImport.IsEnabled = !_vm.IsLoading;
+            btnRefresh.IsEnabled = !_vm.IsLoading;
+        }
 
-        RefreshList();
+        void UpdateView(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+        {
+            if (e.PropertyName == nameof(_vm.CurrentConfigJson) && _isJsonMode && _configBox.Text != _vm.CurrentConfigJson)
+                _configBox.Text = _vm.CurrentConfigJson;
+            else if (e.PropertyName is nameof(_vm.ConfigFields) or nameof(_vm.ConfigIsReady))
+                RenderConfigForm();
+            else if (e.PropertyName == nameof(_vm.SelectedPlugin))
+            {
+                _configTitle.Text = _vm.SelectedPlugin is { } plugin ? $"插件配置：{plugin.Name}" : "插件配置";
+                RenderConfigForm();
+            }
+            else if (e.PropertyName == nameof(_vm.StatusMessage))
+                _statusBlock.Text = _vm.StatusMessage ?? string.Empty;
+            else if (e.PropertyName == nameof(_vm.IsLoading))
+                RefreshList();
+            UpdateActions();
+        }
+
+        void UpdateList(object? sender, System.Collections.Specialized.NotifyCollectionChangedEventArgs e) => RefreshList();
+        Loaded += (_, _) =>
+        {
+            _vm.Plugins.CollectionChanged += UpdateList;
+            _vm.PropertyChanged += UpdateView;
+            _statusBlock.Text = _vm.StatusMessage ?? string.Empty;
+            _configTitle.Text = _vm.SelectedPlugin is { } plugin ? $"插件配置：{plugin.Name}" : "插件配置";
+            if (_isJsonMode) _configBox.Text = _vm.CurrentConfigJson;
+            RenderConfigForm();
+            RefreshList();
+            UpdateActions();
+        };
+        Unloaded += (_, _) =>
+        {
+            _vm.Plugins.CollectionChanged -= UpdateList;
+            _vm.PropertyChanged -= UpdateView;
+        };
     }
 
     private void RefreshList()
@@ -316,12 +346,14 @@ public class PluginManagementView : UserControl
             var statusDesc = $"版本: {p.Version} | 状态: {(p.IsEnabled ? "已启用" : "已禁用")}";
             if (p.HasStagingUpdate) statusDesc += " [已暂存更新，等待服务重启生效]";
             if (p.IsPendingDelete) statusDesc += " [已标记删除，等待服务重启清理]";
+            if (p.Status == "Faulted") statusDesc = $"版本: {p.Version} | 加载失败：{p.FaultReason ?? p.Status}";
 
             info.Children.Add(new TextBlock
             {
                 Text = statusDesc,
                 Foreground = new SolidColorBrush(Colors.DarkGray),
                 FontSize = 11,
+                TextWrapping = TextWrapping.Wrap,
                 Margin = new Thickness(0, 4, 0, 0)
             });
             Grid.SetColumn(info, 0);
@@ -333,6 +365,7 @@ public class PluginManagementView : UserControl
             {
                 Content = "启用",
                 IsChecked = p.IsEnabled,
+                IsEnabled = !_vm.IsLoading && !p.IsPendingDelete,
                 VerticalAlignment = VerticalAlignment.Center,
                 Margin = new Thickness(0, 0, 8, 0)
             };
@@ -343,14 +376,13 @@ public class PluginManagementView : UserControl
             {
                 Content = "配置",
                 Margin = new Thickness(0, 0, 8, 0),
+                IsEnabled = !_vm.IsLoading && !p.IsPendingDelete,
                 Padding = new Thickness(8, 2, 8, 2)
             };
             btnConfig.Click += async (_, _) =>
             {
                 _vm.SelectedPlugin = p;
-                _configTitle.Text = $"插件配置：{p.Name}";
                 await _vm.LoadPluginConfigAsync(p.Id);
-                RenderConfigForm();
             };
             actions.Children.Add(btnConfig);
 
@@ -358,7 +390,7 @@ public class PluginManagementView : UserControl
             {
                 Content = "卸载",
                 Padding = new Thickness(8, 2, 8, 2),
-                IsEnabled = !p.IsBundled
+                IsEnabled = !p.IsBundled && !_vm.IsLoading && !p.IsPendingDelete
             };
 
             if (p.IsBundled)
@@ -384,10 +416,6 @@ public class PluginManagementView : UserControl
                         {
                             await _vm.UninstallPluginAsync(p.Id);
                         }
-                    }
-                    else
-                    {
-                        await _vm.UninstallPluginAsync(p.Id);
                     }
                 };
             }
@@ -415,6 +443,12 @@ public class PluginManagementView : UserControl
             });
             return;
         }
+        if (!_vm.ConfigIsReady)
+        {
+            _formPanel.Children.Add(new TextBlock { Text = "配置尚未加载，请点击对应插件的【配置】重试。" });
+            return;
+        }
+
 
         if (_vm.ConfigFields.Count == 0)
         {
@@ -449,11 +483,7 @@ public class PluginManagementView : UserControl
                     IsOn = bField.Value,
                     Margin = new Thickness(0, 0, 0, 8)
                 };
-                ts.Toggled += (_, _) =>
-                {
-                    bField.Value = ts.IsOn;
-                    _vm.SyncFormToJson();
-                };
+                ts.Toggled += (_, _) => bField.Value = ts.IsOn;
                 return ts;
             }
             case ConfigEnumFieldViewModel eField:
@@ -471,7 +501,6 @@ public class PluginManagementView : UserControl
                     if (cb.SelectedItem != null)
                     {
                         eField.Value = cb.SelectedItem.ToString() ?? string.Empty;
-                        _vm.SyncFormToJson();
                     }
                 };
                 stack.Children.Add(cb);
@@ -481,16 +510,12 @@ public class PluginManagementView : UserControl
             {
                 var stack = new StackPanel { Margin = new Thickness(0, 0, 0, 8) };
                 stack.Children.Add(new TextBlock { Text = nField.Label, FontWeight = FontWeights.Medium, Margin = new Thickness(0, 0, 0, 2) });
-                var tb = new TextBox { Text = nField.Value.ToString() };
-                tb.TextChanged += (_, _) =>
+                var input = new NumberBox { Value = nField.Value, SmallChange = nField.IsInteger ? 1 : 0.1 };
+                input.ValueChanged += (_, e) =>
                 {
-                    if (double.TryParse(tb.Text, out var parsed))
-                    {
-                        nField.Value = parsed;
-                        _vm.SyncFormToJson();
-                    }
+                    if (double.IsFinite(e.NewValue)) nField.Value = e.NewValue;
                 };
-                stack.Children.Add(tb);
+                stack.Children.Add(input);
                 return stack;
             }
             case ConfigStringFieldViewModel sField:
@@ -498,13 +523,32 @@ public class PluginManagementView : UserControl
                 var stack = new StackPanel { Margin = new Thickness(0, 0, 0, 8) };
                 stack.Children.Add(new TextBlock { Text = sField.Label, FontWeight = FontWeights.Medium, Margin = new Thickness(0, 0, 0, 2) });
                 var tb = new TextBox { Text = sField.Value };
-                tb.TextChanged += (_, _) =>
+                tb.TextChanged += (_, _) => sField.Value = tb.Text;
+                if (sField.Key is "executablePath" or "yyPath" or "steamPath")
                 {
-                    sField.Value = tb.Text;
-                    _vm.SyncFormToJson();
-                };
+                    stack.Children.Add(tb);
+                    var browse = new Button { Content = "浏览可执行文件…" };
+                    browse.Click += (_, _) =>
+                    {
+                        var path = NativeFileDialog.ShowOpenFileDialog(_windowHandle, "选择可执行文件", "Windows 应用程序", "*.exe");
+                        if (path != null) tb.Text = path;
+                    };
+                    stack.Children.Add(browse);
+                    return stack;
+                }
                 stack.Children.Add(tb);
                 return stack;
+            }
+            case ConfigStringArrayFieldViewModel array:
+            {
+                var editor = new TextBox { Header = array.Label, Text = string.Join(Environment.NewLine, array.Items), AcceptsReturn = true, MinHeight = 66 };
+                editor.TextChanged += (_, _) =>
+                {
+                    array.Items.Clear();
+                    foreach (var item in editor.Text.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries))
+                        array.Items.Add(item);
+                };
+                return editor;
             }
             case ConfigObjectArrayFieldViewModel objArrField:
             {
@@ -533,7 +577,6 @@ public class PluginManagementView : UserControl
                 {
                     var newRow = objArrField.CreateRow();
                     objArrField.AddRow(newRow);
-                    _vm.SyncFormToJson();
                     RenderConfigForm();
                 };
                 Grid.SetColumn(btnAdd, 1);
@@ -577,7 +620,6 @@ public class PluginManagementView : UserControl
                     btnDel.Click += (_, _) =>
                     {
                         objArrField.RemoveRow(row);
-                        _vm.SyncFormToJson();
                         RenderConfigForm();
                     };
                     Grid.SetColumn(btnDel, 1);
@@ -585,84 +627,10 @@ public class PluginManagementView : UserControl
 
                     rowStack.Children.Add(rowTop);
 
-                    foreach (var rf in row.Fields)
+                    foreach (var rowField in row.Fields)
                     {
-                        var rowFieldStack = new StackPanel { Margin = new Thickness(0, 0, 0, 4) };
-                        rowFieldStack.Children.Add(new TextBlock
-                        {
-                            Text = rf.Label,
-                            FontSize = 11,
-                            FontWeight = FontWeights.Medium,
-                            Margin = new Thickness(0, 0, 0, 1)
-                        });
-
-                        if (rf.Key.Equals("executablePath", StringComparison.OrdinalIgnoreCase))
-                        {
-                            var pathGrid = new Grid();
-                            pathGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-                            pathGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-
-                            var tbPath = new TextBox { Text = rf.GetValue()?.ToString() ?? string.Empty, FontSize = 12 };
-                            tbPath.TextChanged += (_, _) =>
-                            {
-                                rf.SetValue(tbPath.Text);
-                                _vm.SyncFormToJson();
-                            };
-                            Grid.SetColumn(tbPath, 0);
-                            pathGrid.Children.Add(tbPath);
-
-                            var btnBrowse = new Button
-                            {
-                                Content = "浏览...",
-                                Margin = new Thickness(4, 0, 0, 0),
-                                Padding = new Thickness(8, 2, 8, 2),
-                                FontSize = 11
-                            };
-                            btnBrowse.Click += (_, _) =>
-                            {
-                                var exeFile = NativeFileDialog.ShowOpenFileDialog("选择可执行文件", "*.exe;*.*");
-                                if (!string.IsNullOrWhiteSpace(exeFile))
-                                {
-                                    tbPath.Text = exeFile;
-                                    rf.SetValue(exeFile);
-                                    var appName = System.IO.Path.GetFileNameWithoutExtension(exeFile);
-                                    var nameField = row.Fields.FirstOrDefault(x => x.Key.Equals("name", StringComparison.OrdinalIgnoreCase));
-                                    if (nameField != null && (string.IsNullOrWhiteSpace(nameField.GetValue()?.ToString()) || nameField.GetValue()?.ToString() == "新应用程序"))
-                                    {
-                                        nameField.SetValue(appName);
-                                    }
-                                    var procField = row.Fields.FirstOrDefault(x => x.Key.Equals("processName", StringComparison.OrdinalIgnoreCase));
-                                    if (procField != null && string.IsNullOrWhiteSpace(procField.GetValue()?.ToString()))
-                                    {
-                                        procField.SetValue(appName);
-                                    }
-                                    var idField = row.Fields.FirstOrDefault(x => x.Key.Equals("id", StringComparison.OrdinalIgnoreCase));
-                                    if (idField != null && (string.IsNullOrWhiteSpace(idField.GetValue()?.ToString()) || idField.GetValue()?.ToString()?.StartsWith("app-") == true))
-                                    {
-                                        var sanitizedId = System.Text.RegularExpressions.Regex.Replace(appName.ToLowerInvariant(), @"[^a-z0-9_-]", "-");
-                                        idField.SetValue(string.IsNullOrWhiteSpace(sanitizedId) ? "app-" + Guid.NewGuid().ToString("N")[..6] : sanitizedId);
-                                    }
-                                    _vm.SyncFormToJson();
-                                    RenderConfigForm();
-                                }
-                            };
-                            Grid.SetColumn(btnBrowse, 1);
-                            pathGrid.Children.Add(btnBrowse);
-
-                            rowFieldStack.Children.Add(pathGrid);
-                        }
-                        else
-                        {
-                            var tb = new TextBox { Text = rf.GetValue()?.ToString() ?? string.Empty, FontSize = 12 };
-                            tb.TextChanged += (_, _) =>
-                            {
-                                rf.SetValue(tb.Text);
-                                _vm.SyncFormToJson();
-                            };
-                            rowFieldStack.Children.Add(tb);
-                        }
-
-                        rowStack.Children.Add(rowFieldStack);
+                        var editor = CreateFieldControl(rowField);
+                        if (editor != null) rowStack.Children.Add(editor);
                     }
 
                     rowBorder.Child = rowStack;

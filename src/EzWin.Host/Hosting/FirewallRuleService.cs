@@ -45,8 +45,6 @@ public interface IFirewallRuleService
 {
     Task<FirewallStatusDto> GetStatusAsync(int? port = null, CancellationToken ct = default);
     Task<FirewallConfigureResponse> ConfigureRulesAsync(FirewallConfigureRequest request, CancellationToken ct = default);
-    string BuildAddTcpRuleCommand(int port);
-    string BuildAddMdnsRuleCommand();
 }
 
 public class FirewallRuleService : IFirewallRuleService
@@ -63,13 +61,13 @@ public class FirewallRuleService : IFirewallRuleService
         _logger = logger ?? NullLogger<FirewallRuleService>.Instance;
     }
 
-    public string BuildAddTcpRuleCommand(int port)
+    private static string BuildAddTcpRuleCommand(int port)
     {
         var ruleName = $"{DefaultTcpRulePrefix} {port})";
         return $"advfirewall firewall add rule name=\"{ruleName}\" dir=in action=allow protocol=TCP localport={port} profile=private remoteip=localsubnet";
     }
 
-    public string BuildAddMdnsRuleCommand()
+    private static string BuildAddMdnsRuleCommand()
     {
         return $"advfirewall firewall add rule name=\"{MdnsRuleName}\" dir=in action=allow protocol=UDP localport=5353 profile=private remoteip=localsubnet";
     }
@@ -81,12 +79,7 @@ public class FirewallRuleService : IFirewallRuleService
 
         var tcpExists = await CheckRuleExistsAsync(tcpRuleName, ct);
         if (!tcpExists)
-        {
-            // Also check alternate / legacy names
-            tcpExists = await CheckRuleExistsAsync($"EzWinCommand-HTTP-TCP-{targetPort}", ct) ||
-                        await CheckRuleExistsAsync("EzWinCommand Web Port", ct) ||
-                        await CheckRuleExistsAsync("EzWinCommand HTTP", ct);
-        }
+            tcpExists = await CheckRuleExistsAsync($"EzWinCommand-HTTP-TCP-{targetPort}", ct);
         var mdnsExists = await CheckRuleExistsAsync(MdnsRuleName, ct);
         if (!mdnsExists)
         {
@@ -141,8 +134,7 @@ public class FirewallRuleService : IFirewallRuleService
             var result = await _runner.RunAsync("netsh", $"advfirewall firewall show rule name=\"{ruleName}\"", ct);
             if (result.ExitCode == 0 && !string.IsNullOrWhiteSpace(result.StandardOutput))
             {
-                return result.StandardOutput.Contains(ruleName, StringComparison.OrdinalIgnoreCase) ||
-                       result.StandardOutput.Contains("Rule Name", StringComparison.OrdinalIgnoreCase);
+                return result.StandardOutput.Contains(ruleName, StringComparison.OrdinalIgnoreCase);
             }
             return false;
         }
@@ -166,7 +158,8 @@ public class FirewallRuleService : IFirewallRuleService
         }
 
         var combinedOutput = $"{runResult.StandardOutput} {runResult.StandardError}".Trim();
-        var requiresElevation = combinedOutput.Contains("elevation", StringComparison.OrdinalIgnoreCase) ||
+        var requiresElevation = runResult.ExitCode is 5 or 740 ||
+                                combinedOutput.Contains("elevation", StringComparison.OrdinalIgnoreCase) ||
                                 combinedOutput.Contains("administrator", StringComparison.OrdinalIgnoreCase) ||
                                 combinedOutput.Contains("提升", StringComparison.OrdinalIgnoreCase) ||
                                 combinedOutput.Contains("管理员", StringComparison.OrdinalIgnoreCase);

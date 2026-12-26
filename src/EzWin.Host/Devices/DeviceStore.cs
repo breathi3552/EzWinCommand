@@ -7,6 +7,9 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
 namespace EzWin.Host.Devices;
+internal sealed class DevicePersistenceException(Exception cause)
+    : IOException("无法保存配对设备，请检查电脑的数据目录。", cause);
+
 
 public class DeviceStore : IDeviceStore
 {
@@ -62,10 +65,18 @@ public class DeviceStore : IDeviceStore
         ArgumentNullException.ThrowIfNull(device);
         lock (ProcessLock)
         {
-            _devices.RemoveAll(d => string.Equals(d.DeviceId, device.DeviceId, StringComparison.OrdinalIgnoreCase));
-            _devices.Add(Clone(device));
+            var index = _devices.FindIndex(d => string.Equals(d.DeviceId, device.DeviceId, StringComparison.OrdinalIgnoreCase));
+            var previous = index < 0 ? null : _devices[index];
+            if (previous == null) _devices.Add(Clone(device));
+            else _devices[index] = Clone(device);
+            try { SaveAtomic(); }
+            catch (DevicePersistenceException)
+            {
+                if (previous == null) _devices.RemoveAt(_devices.Count - 1);
+                else _devices[index] = previous;
+                throw;
+            }
             _lastDiskPersistTime[device.DeviceId] = DateTimeOffset.UtcNow;
-            SaveAtomic();
         }
     }
 
@@ -77,8 +88,14 @@ public class DeviceStore : IDeviceStore
             var dev = _devices.FirstOrDefault(d => string.Equals(d.DeviceId, deviceId, StringComparison.OrdinalIgnoreCase));
             if (dev == null) return false;
 
-            dev.DeviceName = newName ?? string.Empty;
-            SaveAtomic();
+            var previous = dev.DeviceName;
+            dev.DeviceName = newName;
+            try { SaveAtomic(); }
+            catch (DevicePersistenceException)
+            {
+                dev.DeviceName = previous;
+                throw;
+            }
             return true;
         }
     }
@@ -88,13 +105,18 @@ public class DeviceStore : IDeviceStore
         if (string.IsNullOrWhiteSpace(deviceId)) return false;
         lock (ProcessLock)
         {
-            var removed = _devices.RemoveAll(d => string.Equals(d.DeviceId, deviceId, StringComparison.OrdinalIgnoreCase)) > 0;
-            if (removed)
+            var index = _devices.FindIndex(d => string.Equals(d.DeviceId, deviceId, StringComparison.OrdinalIgnoreCase));
+            if (index < 0) return false;
+            var previous = _devices[index];
+            _devices.RemoveAt(index);
+            try { SaveAtomic(); }
+            catch (DevicePersistenceException)
             {
-                _lastDiskPersistTime.Remove(deviceId);
-                SaveAtomic();
+                _devices.Insert(index, previous);
+                throw;
             }
-            return removed;
+            _lastDiskPersistTime.Remove(previous.DeviceId);
+            return true;
         }
     }
 
@@ -115,7 +137,9 @@ public class DeviceStore : IDeviceStore
             if (shouldPersist)
             {
                 _lastDiskPersistTime[deviceId] = seenAt;
-                SaveAtomic();
+                // 最近活动时间只用于展示，写入故障已记录，不中断现有设备的控制。
+                try { SaveAtomic(); }
+                catch (DevicePersistenceException) { return; }
             }
         }
     }
@@ -130,7 +154,8 @@ public class DeviceStore : IDeviceStore
                 {
                     var json = File.ReadAllText(_filePath, Encoding.UTF8);
                     var loaded = JsonSerializer.Deserialize<List<PairedDeviceRecord>>(json);
-                    if (loaded != null)
+                    if (loaded != null && loaded.All(d => d != null && Guid.TryParse(d.DeviceId, out _) &&
+                        !string.IsNullOrWhiteSpace(d.KeyHash) && !string.IsNullOrWhiteSpace(d.DeviceName)))
                     {
                         _devices.Clear();
                         _devices.AddRange(loaded);
@@ -138,11 +163,13 @@ public class DeviceStore : IDeviceStore
                         return;
                     }
 
-                    _logger.LogWarning("Paired devices file was empty or null. Initialized empty store.");
+                    throw new JsonException("配对设备记录不完整。");
                 }
-                catch (Exception ex)
+                catch (JsonException ex)
                 {
-                    _logger.LogWarning(ex, "Failed to parse paired devices file at '{FilePath}'. Resetting store.", _filePath);
+                    var backup = $"{_filePath}.{Guid.NewGuid():N}.invalid";
+                    File.Move(_filePath, backup);
+                    _logger.LogWarning(ex, "配对文件损坏，原文件已保留在 {Path}，需要重新配对。", backup);
                 }
             }
 
@@ -156,11 +183,12 @@ public class DeviceStore : IDeviceStore
         try
         {
             var json = JsonSerializer.Serialize(_devices, new JsonSerializerOptions { WriteIndented = true });
-            AtomicFileWriter.WriteAllText(_filePath, json, Encoding.UTF8);
+            AtomicFileWriter.WriteAllText(_filePath, json);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             _logger.LogWarning(ex, "Failed to persist devices to '{FilePath}'.", _filePath);
+            throw new DevicePersistenceException(ex);
         }
     }
 

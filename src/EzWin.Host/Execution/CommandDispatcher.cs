@@ -38,7 +38,7 @@ public class CommandDispatcher : ICommandDispatcher
 
         if (!plugin.IsEnabled)
         {
-            return CommandResult.Fail($"插件“{pluginId}”当前已被禁用。", "PLUGIN_DISABLED");
+            return Disabled(pluginId);
         }
 
         var command = plugin.Descriptor.Commands.FirstOrDefault(c => string.Equals(c.Id, commandId, StringComparison.OrdinalIgnoreCase));
@@ -57,6 +57,8 @@ public class CommandDispatcher : ICommandDispatcher
             }
         }
 
+        var allowConcurrent = command.AllowConcurrent;
+
         // Independent server timeout protection
         var timeoutSeconds = command.TimeoutSeconds > 0 ? command.TimeoutSeconds : 30;
         using var timeoutCts = new CancellationTokenSource(TimeSpan.FromSeconds(timeoutSeconds));
@@ -64,10 +66,43 @@ public class CommandDispatcher : ICommandDispatcher
             ? CancellationTokenSource.CreateLinkedTokenSource(timeoutCts.Token, _lifetime.ApplicationStopping, callerCancellationToken)
             : CancellationTokenSource.CreateLinkedTokenSource(timeoutCts.Token, _lifetime.ApplicationStopping);
 
+        if (!plugin.TryBeginCommand(allowConcurrent, out var enabled))
+        {
+            return enabled
+                ? CommandResult.Fail($"插件“{pluginId}”正在执行其他命令。", "PLUGIN_BUSY")
+                : Disabled(pluginId);
+        }
+
+        // Timeout bounds the caller's wait even when plugin code starts synchronously
+        // or does not cooperate with cancellation. Keep its slot until it really exits.
+        var token = linkedCts.Token;
+        var execution = Task.Run(async () =>
+        {
+            try
+            {
+                token.ThrowIfCancellationRequested();
+                _logger.LogInformation("Executing command '{PluginId}/{CommandId}'", pluginId, command.Id);
+                return await plugin.Plugin.ExecuteAsync(command.Id, argsJson, token);
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Unexpected error executing command '{PluginId}/{CommandId}'", pluginId, command.Id);
+                return CommandResult.Fail("插件执行命令时发生错误。", "EXECUTION_ERROR");
+            }
+            finally
+            {
+                plugin.EndCommand(allowConcurrent);
+            }
+        });
+
         try
         {
-            _logger.LogInformation("Executing command '{PluginId}/{CommandId}'", pluginId, commandId);
-            var result = await plugin.Plugin.ExecuteAsync(commandId, argsJson, linkedCts.Token);
+            var result = await execution.WaitAsync(token);
+            token.ThrowIfCancellationRequested();
             return result;
         }
         catch (OperationCanceledException) when (timeoutCts.IsCancellationRequested)
@@ -80,12 +115,14 @@ public class CommandDispatcher : ICommandDispatcher
             _logger.LogWarning("Command '{PluginId}/{CommandId}' cancelled due to host shutdown", pluginId, commandId);
             return CommandResult.Fail("Command execution cancelled due to host shutdown", "HOST_SHUTDOWN");
         }
-        catch (Exception ex)
+        catch (OperationCanceledException) when (callerCancellationToken.IsCancellationRequested)
         {
-            _logger.LogError(ex, "Unexpected error executing command '{PluginId}/{CommandId}'", pluginId, commandId);
-            return CommandResult.Fail($"Command execution failed: {ex.Message}", "EXECUTION_ERROR");
+            return CommandResult.Fail("Command execution cancelled by the calling plugin", "COMMAND_CANCELLED");
         }
     }
+
+    private static CommandResult Disabled(string pluginId) =>
+        CommandResult.Fail($"插件“{pluginId}”当前已被禁用。", "PLUGIN_DISABLED");
 
     private static string? ValidateArguments(string schemaJson, string? argsJson)
     {

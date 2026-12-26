@@ -48,6 +48,7 @@ export interface RowNode extends BaseUiNode {
   justify?: "start" | "center" | "end" | "space-between" | "space-around" | "space-evenly" | string;
   align?: "start" | "center" | "end" | "stretch" | string;
   gap?: string;
+  spacing?: "sm" | "md" | "lg";
   children?: UiNode[];
 }
 
@@ -56,6 +57,7 @@ export interface ColumnNode extends BaseUiNode {
   justify?: "start" | "center" | "end" | "space-between" | "space-around" | "space-evenly" | string;
   align?: "start" | "center" | "end" | "stretch" | string;
   gap?: string;
+  spacing?: "sm" | "md" | "lg";
   children?: UiNode[];
 }
 
@@ -127,7 +129,7 @@ export interface SelectNode extends BaseUiNode {
   field?: string;
   label?: string;
   value?: string | any;
-  options?: SelectOption[];
+  options?: SelectOption[] | string;
   optionsBinding?: string;
   command?: string;
   enabledWhen?: string;

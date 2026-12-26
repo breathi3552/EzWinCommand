@@ -3,7 +3,6 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Runtime.CompilerServices;
-using System.Text.Encodings.Web;
 using System.Text.Json;
 using EzWin.Desktop.Renderer;
 using EzWin.Desktop.Clients;
@@ -52,6 +51,15 @@ public class PluginManagementViewModel : INotifyPropertyChanged
     private AdminPluginItemDto? _selectedPlugin;
     private string _currentConfigJson = "{}";
     private string? _statusMessage;
+    private int _listVersion;
+    private int _configLoadVersion;
+    private bool _configIsReady;
+
+    public bool ConfigIsReady
+    {
+        get => _configIsReady;
+        private set { _configIsReady = value; OnPropertyChanged(); }
+    }
 
     public ObservableCollection<AdminPluginItemDto> Plugins { get; } = new();
 
@@ -64,7 +72,17 @@ public class PluginManagementViewModel : INotifyPropertyChanged
     public AdminPluginItemDto? SelectedPlugin
     {
         get => _selectedPlugin;
-        set { _selectedPlugin = value; OnPropertyChanged(); }
+        set
+        {
+            if (ReferenceEquals(_selectedPlugin, value)) return;
+            if (_selectedPlugin?.Id != value?.Id)
+            {
+                _configLoadVersion++;
+                ConfigIsReady = false;
+            }
+            _selectedPlugin = value;
+            OnPropertyChanged();
+        }
     }
 
     public string CurrentConfigJson
@@ -79,26 +97,22 @@ public class PluginManagementViewModel : INotifyPropertyChanged
     {
         ConfigFields.Clear();
         var fields = ConfigSchemaFormBuilder.BuildForm(SelectedPlugin?.ConfigSchema);
-        foreach (var f in fields)
-        {
-            f.PropertyChanged += (_, _) =>
-            {
-                _currentConfigJson = ConfigSchemaFormBuilder.FormToJson(ConfigFields);
-                OnPropertyChanged(nameof(CurrentConfigJson));
-            };
-            ConfigFields.Add(f);
-        }
-        ConfigSchemaFormBuilder.PopulateFormFromJson(ConfigFields, CurrentConfigJson);
+        ConfigSchemaFormBuilder.PopulateFormFromJson(fields, CurrentConfigJson);
+        foreach (var field in fields)
+            ConfigFields.Add(field);
+        OnPropertyChanged(nameof(ConfigFields));
     }
 
-    public void SyncJsonToForm()
+    public bool SyncJsonToForm()
     {
-        ConfigSchemaFormBuilder.PopulateFormFromJson(ConfigFields, CurrentConfigJson);
+        if (!ValidateConfigJson(CurrentConfigJson)) return false;
+        RebuildConfigForm();
+        return true;
     }
 
     public void SyncFormToJson()
     {
-        CurrentConfigJson = ConfigSchemaFormBuilder.FormToJson(ConfigFields);
+        CurrentConfigJson = ConfigSchemaFormBuilder.FormToJson(ConfigFields, CurrentConfigJson);
     }
 
     public string? StatusMessage
@@ -123,7 +137,9 @@ public class PluginManagementViewModel : INotifyPropertyChanged
         {
             _waitForHostRestartAsync = async ct =>
             {
+                await WaitForRestartAsync(ct);
                 await supervisor.EnsureHostRunningAsync(ct: ct);
+                _client.UpdateBaseAddress(HostEndpointResolver.ResolveBaseAddress());
                 return true;
             };
         }
@@ -133,38 +149,50 @@ public class PluginManagementViewModel : INotifyPropertyChanged
 
     public async Task InitializeAsync()
     {
-        IsLoading = true;
-        try
+        try { await ReadPluginListAsync(); }
+        catch (Exception ex) { StatusMessage = $"加载插件列表失败：{ex.Message}"; }
+    }
+
+    private async Task ReadPluginListAsync()
+    {
+        var version = ++_listVersion;
+        var res = await _client.GetAdminPluginsAsync();
+        if (version != _listVersion) return;
+        if (SelectedPlugin is { } selected)
+            SelectedPlugin = res.Plugins.FirstOrDefault(p => p.Id == selected.Id);
+        Plugins.Clear();
+        foreach (var plugin in res.Plugins)
+            Plugins.Add(plugin);
+    }
+
+    private async Task WaitForRestartAsync(CancellationToken ct)
+    {
+        while (true)
         {
-            var res = await _client.GetAdminPluginsAsync();
-            Plugins.Clear();
-            foreach (var p in res.Plugins)
+            try
             {
-                Plugins.Add(p);
+                if (!(await _client.GetRestartStatusAsync(ct)).IsRestartScheduled) return;
             }
-        }
-        finally
-        {
-            IsLoading = false;
+            catch (HttpRequestException ex) when (ex.StatusCode == null) { return; }
+            await Task.Delay(100, ct);
         }
     }
 
     public async Task TogglePluginEnableAsync(string pluginId, bool enable)
     {
+        if (IsLoading) return;
         IsLoading = true;
         try
         {
-            if (enable)
-            {
-                await _client.EnablePluginAsync(pluginId);
-                StatusMessage = $"插件【{pluginId}】已启用。";
-            }
-            else
-            {
-                await _client.DisablePluginAsync(pluginId);
-                StatusMessage = $"插件【{pluginId}】已禁用。";
-            }
-            await InitializeAsync();
+            var result = enable ? await _client.EnablePluginAsync(pluginId) : await _client.DisablePluginAsync(pluginId);
+            StatusMessage = result.IsEnabled == enable && result.Status == (enable ? "Ready" : "Disabled")
+                ? $"插件【{pluginId}】已{(enable ? "启用" : "禁用")}。"
+                : $"无法{(enable ? "启用" : "禁用")}插件【{pluginId}】：{result.Message ?? result.Status}";
+            await ReadPluginListAsync();
+        }
+        catch (Exception ex)
+        {
+            StatusMessage = $"设置插件状态失败：{ex.Message}";
         }
         finally
         {
@@ -174,6 +202,7 @@ public class PluginManagementViewModel : INotifyPropertyChanged
 
     public async Task UninstallPluginAsync(string pluginId)
     {
+        if (IsLoading) return;
         var target = Plugins.FirstOrDefault(p => string.Equals(p.Id, pluginId, StringComparison.OrdinalIgnoreCase));
         if (target != null && target.IsBundled)
         {
@@ -184,6 +213,11 @@ public class PluginManagementViewModel : INotifyPropertyChanged
         try
         {
             var res = await _client.UninstallPluginAsync(pluginId);
+            if (!res.Success)
+            {
+                StatusMessage = $"卸载插件失败：{res.Message}";
+                return;
+            }
             StatusMessage = res.RestartRequired
                 ? $"插件【{pluginId}】已标记删除，重启服务后将彻底清理。"
                 : $"插件【{pluginId}】已成功卸载。";
@@ -193,8 +227,9 @@ public class PluginManagementViewModel : INotifyPropertyChanged
                 StatusMessage = $"插件【{pluginId}】已标记删除，正在等待后台服务重启...";
                 try
                 {
-                    await _waitForHostRestartAsync(CancellationToken.None);
-                    StatusMessage = $"插件【{pluginId}】已卸载，后台服务重启完成。";
+                    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+                    if (await _waitForHostRestartAsync(timeout.Token))
+                        StatusMessage = $"插件【{pluginId}】已卸载，后台服务重启完成。";
                 }
                 catch (Exception ex)
                 {
@@ -202,7 +237,11 @@ public class PluginManagementViewModel : INotifyPropertyChanged
                 }
             }
 
-            await RefreshAsync();
+            await ReadPluginListAsync();
+        }
+        catch (Exception ex)
+        {
+            StatusMessage = $"卸载插件失败：{ex.Message}";
         }
         finally
         {
@@ -212,6 +251,7 @@ public class PluginManagementViewModel : INotifyPropertyChanged
 
     public async Task<bool> ImportPluginAsync(Stream stream, string fileName)
     {
+        if (IsLoading) return false;
         IsLoading = true;
         try
         {
@@ -227,8 +267,9 @@ public class PluginManagementViewModel : INotifyPropertyChanged
                 StatusMessage = $"插件【{res.PluginId}】已暂存更新，正在等待后台服务重启...";
                 try
                 {
-                    await _waitForHostRestartAsync(CancellationToken.None);
-                    StatusMessage = $"插件【{res.PluginId}】更新完成，后台服务重启就绪。";
+                    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+                    if (await _waitForHostRestartAsync(timeout.Token))
+                        StatusMessage = $"插件【{res.PluginId}】更新完成，后台服务重启就绪。";
                 }
                 catch (Exception ex)
                 {
@@ -236,8 +277,13 @@ public class PluginManagementViewModel : INotifyPropertyChanged
                 }
             }
 
-            await RefreshAsync();
+            await ReadPluginListAsync();
             return res.Success;
+        }
+        catch (Exception ex)
+        {
+            StatusMessage = $"导入插件失败：{ex.Message}";
+            return false;
         }
         finally
         {
@@ -247,22 +293,22 @@ public class PluginManagementViewModel : INotifyPropertyChanged
 
     public async Task LoadPluginConfigAsync(string pluginId)
     {
+        var version = ++_configLoadVersion;
+        ConfigIsReady = false;
         try
         {
-            CurrentConfigJson = await _client.GetPluginConfigJsonAsync(pluginId);
-            RebuildConfigForm();
+            var config = await _client.GetPluginConfigJsonAsync(pluginId);
+            if (version != _configLoadVersion) return;
+            CurrentConfigJson = config;
+            if (!SyncJsonToForm()) return;
+            ConfigIsReady = true;
         }
         catch (Exception ex)
         {
-            StatusMessage = $"加载插件配置失败：{ex.Message}";
+            if (version == _configLoadVersion) StatusMessage = $"加载插件配置失败：{ex.Message}";
         }
     }
 
-    private static readonly JsonSerializerOptions IndentedJsonOptions = new()
-    {
-        WriteIndented = true,
-        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
-    };
 
     public void ApplyDefaultConfigTemplate()
     {
@@ -271,24 +317,33 @@ public class PluginManagementViewModel : INotifyPropertyChanged
         StatusMessage = "已基于插件配置规范生成默认配置，点击【保存配置】生效。";
     }
 
-    public async Task<bool> SavePluginConfigAsync(string pluginId, string configJson)
+    private bool ValidateConfigJson(string configJson)
     {
         try
         {
             using var doc = JsonDocument.Parse(configJson);
+            if (doc.RootElement.ValueKind == JsonValueKind.Object) return true;
+            StatusMessage = "插件配置必须是一个 JSON 对象。";
+            return false;
         }
         catch (JsonException ex)
         {
             StatusMessage = $"JSON 格式校验失败：{ex.Message}";
             return false;
         }
+    }
+
+    public async Task<bool> SavePluginConfigAsync(string pluginId, string configJson)
+    {
+        if (IsLoading || !ValidateConfigJson(configJson)) return false;
+        var version = _configLoadVersion;
 
         IsLoading = true;
         try
         {
             var success = await _client.UpdatePluginConfigAsync(pluginId, configJson);
             StatusMessage = success ? "配置已成功保存并生效。" : "保存配置失败。";
-            if (success)
+            if (success && version == _configLoadVersion)
             {
                 CurrentConfigJson = configJson;
                 SyncJsonToForm();
@@ -306,37 +361,20 @@ public class PluginManagementViewModel : INotifyPropertyChanged
         }
     }
 
-    public void OpenPluginsDirectory()
+    public async Task OpenPluginsDirectoryAsync()
     {
-        string? targetDir = null;
         try
         {
-            var settings = _client.GetSystemSettingsAsync().GetAwaiter().GetResult();
-            if (!string.IsNullOrWhiteSpace(settings?.PluginsDirectory))
-            {
-                targetDir = settings.PluginsDirectory;
-            }
+            var settings = await _client.GetSystemSettingsAsync();
+            var directory = string.IsNullOrWhiteSpace(settings.PluginsDirectory)
+                ? ResolvePluginsDirectory() : settings.PluginsDirectory;
+            if (!_fsLauncher.OpenDirectory(directory))
+                StatusMessage = "无法打开插件目录。";
         }
-        catch
+        catch (Exception ex)
         {
-            // Fallback to local discovery
+            StatusMessage = $"无法打开插件目录：{ex.Message}";
         }
-
-        if (string.IsNullOrWhiteSpace(targetDir))
-        {
-            targetDir = ResolveDefaultPluginsDirectory();
-        }
-
-        if (!Directory.Exists(targetDir))
-        {
-            try
-            {
-                Directory.CreateDirectory(targetDir);
-            }
-            catch { }
-        }
-
-        _fsLauncher.OpenDirectory(targetDir);
     }
 
     public static string ResolvePluginsDirectory(string? overrideBaseDir = null)
@@ -344,10 +382,6 @@ public class PluginManagementViewModel : INotifyPropertyChanged
         return HostEndpointResolver.ResolvePluginsDirectory(null, overrideBaseDir);
     }
 
-    private static string ResolveDefaultPluginsDirectory()
-    {
-        return ResolvePluginsDirectory();
-    }
 
     public event PropertyChangedEventHandler? PropertyChanged;
     protected void OnPropertyChanged([CallerMemberName] string? name = null)

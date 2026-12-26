@@ -191,6 +191,6 @@ public class PingResponse
     public int Port { get; set; }
 
     [JsonPropertyName("apiVersion")]
-    public string ApiVersion { get; set; } = "v1";
+    public string ApiVersion { get; set; } = "v3";
 }
 

@@ -379,29 +379,9 @@ export class StatePathResolver {
     source: string | null | undefined,
     baseUrl: string
   ): string | null {
-    if (!source || typeof source !== "string") {
-      return null;
-    }
-
-    const trimmed = source.trim();
-    if (!trimmed) {
-      return null;
-    }
-
-    const cleanBase = baseUrl.replace(/\/+$/, "");
-    if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
-      return trimmed;
-    }
-
-    if (trimmed.startsWith("/api/v3/resources/")) {
-      return `${cleanBase}${trimmed}`;
-    }
-
-    if (trimmed.startsWith("api/v3/resources/")) {
-      return `${cleanBase}/${trimmed}`;
-    }
-
-    // Direct hash
-    return `${cleanBase}/api/v3/resources/${trimmed}`;
+    const key = source?.trim().replace(/^\/?api\/v3\/resources\//, "");
+    // Only a single content key on the connected Host may receive its credentials.
+    if (!baseUrl || !key || !/^[a-zA-Z0-9_-]+$/.test(key)) return null;
+    return `${baseUrl.replace(/\/+$/, "")}/api/v3/resources/${key}`;
   }
 }

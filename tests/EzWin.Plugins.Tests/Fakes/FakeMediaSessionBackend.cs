@@ -2,74 +2,39 @@ using EzWin.Plugin.MediaPlayback.Internal;
 
 namespace EzWin.Plugins.Tests.Fakes;
 
-public class FakeMediaSessionBackend : IMediaSessionBackend
+internal sealed class FakeMediaSessionBackend : IMediaSessionBackend
 {
     public event EventHandler? SessionsChanged;
-
-    public bool IsStarted { get; private set; }
-    public bool IsStopped { get; private set; }
-    public bool IsDisposed { get; private set; }
-
-    public List<MediaSessionInfo> Sessions { get; set; } = new();
+    public List<MediaSessionInfo> Sessions { get; } = [];
     public string? CurrentSessionId { get; set; }
-    public Dictionary<string, MediaArtworkData?> Artworks { get; } = new();
+    public List<(string Operation, string Session)> Requests { get; } = [];
+    public bool AcceptTransport { get; set; } = true;
+    public bool IsListening { get; private set; }
+    public Func<string, CancellationToken, Task<MediaArtworkData?>>? ReadArtwork { get; set; }
 
-    public List<string> PlayPauseCalls { get; } = new();
-    public List<string> SkipPreviousCalls { get; } = new();
-    public List<string> SkipNextCalls { get; } = new();
+    public void Start() => IsListening = true;
 
-    public bool PlayPauseResult { get; set; } = true;
-    public bool SkipPreviousResult { get; set; } = true;
-    public bool SkipNextResult { get; set; } = true;
-
-    public void Start()
+    public Task StopAsync()
     {
-        IsStarted = true;
+        IsListening = false;
+        return Task.CompletedTask;
     }
 
-    public void Stop()
-    {
-        IsStopped = true;
-    }
+    public Task<bool> RefreshAsync(CancellationToken cancellationToken) => Task.FromResult(true);
+    public MediaSessionSnapshot GetSnapshot() => new(Sessions, CurrentSessionId);
 
-    public IReadOnlyList<MediaSessionInfo> GetSessions()
-    {
-        return Sessions.ToList();
-    }
+    public Task<MediaArtworkData?> ReadArtworkAsync(string sessionId, CancellationToken cancellationToken) =>
+        ReadArtwork?.Invoke(sessionId, cancellationToken) ?? Task.FromResult<MediaArtworkData?>(null);
 
-    public string? GetCurrentSessionId() => CurrentSessionId;
+    public Task<bool> TryPlayPauseAsync(string sessionId, CancellationToken cancellationToken) => Transport("toggle", sessionId);
+    public Task<bool> TrySkipPreviousAsync(string sessionId, CancellationToken cancellationToken) => Transport("previous", sessionId);
+    public Task<bool> TrySkipNextAsync(string sessionId, CancellationToken cancellationToken) => Transport("next", sessionId);
 
-    public Task<MediaArtworkData?> ReadArtworkAsync(string sessionId, CancellationToken cancellationToken = default)
-    {
-        Artworks.TryGetValue(sessionId, out var artwork);
-        return Task.FromResult(artwork);
-    }
+    public void NotifyChange() => SessionsChanged?.Invoke(this, EventArgs.Empty);
 
-    public Task<bool> TryPlayPauseAsync(string sessionId, CancellationToken cancellationToken = default)
+    private Task<bool> Transport(string operation, string sessionId)
     {
-        PlayPauseCalls.Add(sessionId);
-        return Task.FromResult(PlayPauseResult);
-    }
-
-    public Task<bool> TrySkipPreviousAsync(string sessionId, CancellationToken cancellationToken = default)
-    {
-        SkipPreviousCalls.Add(sessionId);
-        return Task.FromResult(SkipPreviousResult);
-    }
-
-    public Task<bool> TrySkipNextAsync(string sessionId, CancellationToken cancellationToken = default)
-    {
-        SkipNextCalls.Add(sessionId);
-        return Task.FromResult(SkipNextResult);
-    }
-
-    public void TriggerSessionsChanged()
-    {
-        SessionsChanged?.Invoke(this, EventArgs.Empty);
-    }
-
-    public void Dispose()
-    {
-        IsDisposed = true;
+        Requests.Add((operation, sessionId));
+        return Task.FromResult(AcceptTransport);
     }
 }

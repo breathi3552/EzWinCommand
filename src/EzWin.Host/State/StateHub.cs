@@ -1,4 +1,4 @@
-using System.Collections.Concurrent;
+using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using System.Threading.Channels;
@@ -11,38 +11,26 @@ namespace EzWin.Host.State;
 
 public class StateHub : IStateHub
 {
-    private readonly StateHubOptions _options;
     private readonly ILogger<StateHub> _logger;
     private readonly TimeSpan _heartbeatInterval;
 
     private readonly object _stateLock = new();
     private long _revision;
     private readonly Dictionary<string, object> _states = new(StringComparer.OrdinalIgnoreCase);
-    private readonly LinkedList<StateChangedEvent> _replayBuffer = new();
+    private readonly Queue<(long Revision, SseMessage Message)> _replayBuffer = new();
     private const int MaxReplaySize = 128;
+    private const int SubscriberCapacity = MaxReplaySize + 16;
+    private static readonly JsonSerializerOptions StateJsonOptions = new(JsonSerializerDefaults.Web);
 
     public record SubscriberRegistration(Channel<SseMessage> Channel, string? DeviceId, bool IsLoopbackManagement);
-    private readonly ConcurrentDictionary<SubscriberRegistration, byte> _subscribers = new();
-    private readonly ConcurrentDictionary<string, ConcurrentDictionary<CancellationTokenSource, byte>> _deviceCtsMap = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<SubscriberRegistration, CancellationTokenSource> _subscribers = new();
 
     public record SseMessage(string Event, object? Data, string? Id = null);
 
     public StateHub(IOptions<StateHubOptions> options, ILogger<StateHub> logger)
     {
-        _options = options.Value;
+        _heartbeatInterval = options.Value.HeartbeatInterval;
         _logger = logger;
-        _heartbeatInterval = _options.HeartbeatInterval;
-    }
-
-    public long CurrentRevision
-    {
-        get
-        {
-            lock (_stateLock)
-            {
-                return _revision;
-            }
-        }
     }
 
     public void PublishState(string pluginId, object state)
@@ -50,49 +38,61 @@ public class StateHub : IStateHub
         ArgumentException.ThrowIfNullOrWhiteSpace(pluginId);
         ArgumentNullException.ThrowIfNull(state);
 
-        StateChangedEvent stateEvent;
+        object frozenState = state is JsonElement element ? element.Clone() : JsonSerializer.SerializeToElement(state, StateJsonOptions);
+        long revision;
 
         lock (_stateLock)
         {
-            _revision++;
-            _states[pluginId] = state;
+            revision = ++_revision;
+            _states[pluginId] = frozenState;
 
-            stateEvent = new StateChangedEvent
+            var stateEvent = new StateChangedEvent
             {
-                Revision = _revision,
+                Revision = revision,
                 PluginId = pluginId,
-                State = state
+                State = frozenState
             };
 
-            _replayBuffer.AddLast(stateEvent);
-            if (_replayBuffer.Count > MaxReplaySize)
+            var message = new SseMessage("state_changed", stateEvent, FormatRevision(revision));
+            if (_replayBuffer.Count == MaxReplaySize)
             {
-                _replayBuffer.RemoveFirst();
+                _replayBuffer.Dequeue();
             }
+            _replayBuffer.Enqueue((revision, message));
+            BroadcastLocked(message);
         }
 
-        _logger.LogDebug("Plugin '{PluginId}' state updated at revision {Revision}", pluginId, stateEvent.Revision);
-        Broadcast(new SseMessage("state_changed", stateEvent, stateEvent.Revision.ToString()));
+        _logger.LogDebug("Plugin '{PluginId}' state updated at revision {Revision}", pluginId, revision);
     }
 
     public StateSnapshotResponse GetSnapshot()
     {
         lock (_stateLock)
         {
-            return new StateSnapshotResponse
-            {
-                Revision = _revision,
-                States = new Dictionary<string, object>(_states, StringComparer.OrdinalIgnoreCase)
-            };
+            return GetSnapshotLocked();
         }
     }
+
+    private StateSnapshotResponse GetSnapshotLocked() => new()
+    {
+        Revision = _revision,
+        States = new Dictionary<string, object>(_states, StringComparer.OrdinalIgnoreCase)
+    };
+
+    private SseMessage CreateSnapshotMessageLocked() =>
+        new("state.snapshot", GetSnapshotLocked(), FormatRevision(_revision));
+
+    private static string FormatRevision(long revision) => revision.ToString(CultureInfo.InvariantCulture);
 
     public void NotifyCatalogChanged(string? pluginId = null)
     {
         _logger.LogDebug("Broadcasting catalog_changed notification (plugin: {PluginId})", pluginId);
         var evt = new CatalogChangedEvent { PluginId = pluginId };
-        Broadcast(new SseMessage("catalog_changed", evt));
-        Broadcast(new SseMessage("plugin.catalog_changed", evt));
+        lock (_stateLock)
+        {
+            BroadcastLocked(new SseMessage("catalog_changed", evt));
+            BroadcastLocked(new SseMessage("plugin.catalog_changed", evt));
+        }
     }
 
     public object? GetPluginState(string pluginId)
@@ -109,34 +109,31 @@ public class StateHub : IStateHub
         ArgumentException.ThrowIfNullOrWhiteSpace(pluginId);
         lock (_stateLock)
         {
-            _states.Remove(pluginId);
+            if (_states.Remove(pluginId))
+            {
+                _revision++;
+                // A client cannot apply older deltas across a state deletion.
+                _replayBuffer.Clear();
+                if (_subscribers.Count > 0)
+                {
+                    BroadcastLocked(CreateSnapshotMessageLocked());
+                }
+            }
         }
-    }
-
-    public Task SubscribeAsync(HttpResponse response, long? since, CancellationToken cancellationToken)
-    {
-        return SubscribeAsync(response, since, null, false, cancellationToken);
-    }
-
-    public Task SubscribeAsync(HttpResponse response, long? since, string? deviceId, CancellationToken cancellationToken)
-    {
-        return SubscribeAsync(response, since, deviceId, false, cancellationToken);
     }
 
     public void DisconnectDevice(string deviceId)
     {
         if (string.IsNullOrWhiteSpace(deviceId)) return;
 
-        if (_deviceCtsMap.TryRemove(deviceId, out var ctsMap))
+        lock (_stateLock)
         {
-            _logger.LogInformation("Disconnecting all active SSE streams for device '{DeviceId}'", deviceId);
-            foreach (var cts in ctsMap.Keys)
+            foreach (var (subscriber, disconnectCts) in _subscribers)
             {
-                try
+                if (string.Equals(subscriber.DeviceId, deviceId, StringComparison.OrdinalIgnoreCase))
                 {
-                    cts.Cancel();
+                    _ = disconnectCts.CancelAsync();
                 }
-                catch (ObjectDisposedException) { }
             }
         }
     }
@@ -147,34 +144,36 @@ public class StateHub : IStateHub
         using var effectiveCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, disconnectCts.Token);
         var effectiveToken = effectiveCts.Token;
 
-        if (!string.IsNullOrWhiteSpace(deviceId))
-        {
-            var ctsMap = _deviceCtsMap.GetOrAdd(deviceId, _ => new ConcurrentDictionary<CancellationTokenSource, byte>());
-            ctsMap.TryAdd(disconnectCts, 0);
-        }
-
-        var channel = Channel.CreateUnbounded<SseMessage>(new UnboundedChannelOptions
+        var channel = Channel.CreateBounded<SseMessage>(new BoundedChannelOptions(SubscriberCapacity)
         {
             SingleReader = true,
             SingleWriter = false
         });
 
-        if (since.HasValue)
+        var subReg = new SubscriberRegistration(channel, deviceId, isLoopbackManagement);
+        lock (_stateLock)
         {
-            lock (_stateLock)
+            // Register and replay under the same lock used to publish so no revision can slip
+            // in between or overtake the queued history.
+            if (since is { } cursor && cursor != _revision)
             {
-                foreach (var ev in _replayBuffer)
+                if (cursor < _revision - _replayBuffer.Count || cursor > _revision)
                 {
-                    if (ev.Revision > since.Value)
+                    channel.Writer.TryWrite(CreateSnapshotMessageLocked());
+                }
+                else
+                {
+                    foreach (var (revision, message) in _replayBuffer)
                     {
-                        channel.Writer.TryWrite(new SseMessage("state_changed", ev, ev.Revision.ToString()));
+                        if (revision > cursor)
+                        {
+                            channel.Writer.TryWrite(message);
+                        }
                     }
                 }
             }
+            _subscribers.Add(subReg, disconnectCts);
         }
-
-        var subReg = new SubscriberRegistration(channel, deviceId, isLoopbackManagement);
-        _subscribers.TryAdd(subReg, 0);
 
         try
         {
@@ -192,6 +191,8 @@ public class StateHub : IStateHub
 
                     while (channel.Reader.TryRead(out var msg))
                     {
+                        disconnectCts.Token.ThrowIfCancellationRequested();
+                        effectiveToken.ThrowIfCancellationRequested();
                         await WriteSseMessageAsync(response, msg, effectiveToken);
                     }
                 }
@@ -208,34 +209,40 @@ public class StateHub : IStateHub
         }
         finally
         {
-            _subscribers.TryRemove(subReg, out _);
-            channel.Writer.TryComplete();
-
-            if (!string.IsNullOrWhiteSpace(deviceId) && _deviceCtsMap.TryGetValue(deviceId, out var ctsMap))
+            lock (_stateLock)
             {
-                ctsMap.TryRemove(disconnectCts, out _);
-                if (ctsMap.IsEmpty)
-                {
-                    _deviceCtsMap.TryRemove(deviceId, out _);
-                }
+                _subscribers.Remove(subReg);
+                channel.Writer.TryComplete();
             }
         }
     }
 
     public void BroadcastEvent(string eventType, object? data, bool loopbackOnly = false)
     {
-        Broadcast(new SseMessage(eventType, data), loopbackOnly);
+        // Pairing events are private regardless of the caller's flag and never get a
+        // state revision or enter public replay.
+        loopbackOnly |= eventType.StartsWith("pairing.", StringComparison.OrdinalIgnoreCase) ||
+                        eventType.StartsWith("pairing_", StringComparison.OrdinalIgnoreCase);
+        lock (_stateLock)
+        {
+            BroadcastLocked(new SseMessage(eventType, data), loopbackOnly);
+        }
     }
 
-    private void Broadcast(SseMessage message, bool loopbackOnly = false)
+    private void BroadcastLocked(SseMessage message, bool loopbackOnly = false)
     {
-        foreach (var sub in _subscribers.Keys)
+        foreach (var (sub, disconnectCts) in _subscribers)
         {
-            if (loopbackOnly && !sub.IsLoopbackManagement)
+            if ((loopbackOnly && !sub.IsLoopbackManagement) || disconnectCts.IsCancellationRequested)
             {
                 continue;
             }
-            sub.Channel.Writer.TryWrite(message);
+            if (!sub.Channel.Writer.TryWrite(message))
+            {
+                // Do not silently drop deltas or grow memory indefinitely. Reconnect
+                // will either replay the missed deltas or provide a full snapshot.
+                _ = disconnectCts.CancelAsync();
+            }
         }
     }
 

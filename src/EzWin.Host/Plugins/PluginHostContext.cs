@@ -12,6 +12,10 @@ public class PluginHostContext : IPluginHostContext
     private readonly IStateHub _stateHub;
     private readonly IResourceStore _resourceStore;
     private readonly ILogger _logger;
+    private readonly object _stateLock = new();
+    private enum Phase { Starting, Active, Stopped }
+    private volatile Phase _phase = Phase.Active;
+    private object? _initialState;
 
     public PluginHostContext(
         string pluginId,
@@ -27,12 +31,54 @@ public class PluginHostContext : IPluginHostContext
         _logger = loggerFactory.CreateLogger($"Plugin.{pluginId}");
     }
 
+    internal PluginHostContext(
+        string pluginId,
+        PluginManager pluginManager,
+        IStateHub stateHub,
+        IResourceStore resourceStore,
+        ILoggerFactory loggerFactory,
+        bool initializing)
+        : this(pluginId, pluginManager, stateHub, resourceStore, loggerFactory)
+    {
+        if (initializing) _phase = Phase.Starting;
+    }
+
+    internal void Activate()
+    {
+        object? initialState;
+        lock (_stateLock)
+        {
+            initialState = _initialState;
+            _initialState = null;
+            if (initialState != null)
+            {
+                _stateHub.PublishState(_pluginId, initialState);
+            }
+            _phase = Phase.Active;
+        }
+        if (initialState != null)
+        {
+            _pluginManager.BroadcastPeerStateChanged(_pluginId, initialState);
+        }
+    }
+
+    internal void Deactivate()
+    {
+        lock (_stateLock)
+        {
+            _phase = Phase.Stopped;
+            _initialState = null;
+            PeerStateChanged = null;
+        }
+    }
+
     public ILogger Logger => _logger;
 
     public event Action<string, System.Text.Json.JsonElement>? PeerStateChanged;
 
     internal void NotifyPeerStateChanged(string sourcePluginId, System.Text.Json.JsonElement state)
     {
+        if (_phase != Phase.Active) return;
         try
         {
             PeerStateChanged?.Invoke(sourcePluginId, state);
@@ -45,7 +91,17 @@ public class PluginHostContext : IPluginHostContext
 
     public void PublishState(object state)
     {
-        _stateHub.PublishState(_pluginId, state);
+        ArgumentNullException.ThrowIfNull(state);
+        lock (_stateLock)
+        {
+            if (_phase == Phase.Stopped) return;
+            if (_phase == Phase.Starting)
+            {
+                _initialState = state;
+                return;
+            }
+            _stateHub.PublishState(_pluginId, state);
+        }
         _pluginManager.BroadcastPeerStateChanged(_pluginId, state);
     }
 
@@ -66,7 +122,10 @@ public class PluginHostContext : IPluginHostContext
 
     public void NotifyCatalogChanged()
     {
-        _pluginManager.NotifyPluginCatalogChanged(_pluginId);
+        if (_phase == Phase.Active)
+        {
+            _pluginManager.NotifyPluginCatalogChanged(_pluginId);
+        }
     }
 
     public void ReportFault(string message, Exception? exception = null)

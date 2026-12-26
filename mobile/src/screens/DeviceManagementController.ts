@@ -5,78 +5,74 @@ export type DeviceManagementListener = () => void;
 
 export class DeviceManagementController {
   public devices: DeviceDto[] = [];
-  public isLoading: boolean = false;
+  public isLoading = false;
   public errorMessage: string | null = null;
-
-  private listeners: Set<DeviceManagementListener> = new Set();
+  private request = 0;
+  private listeners = new Set<DeviceManagementListener>();
 
   constructor(private readonly connectionRepo: ConnectionRepository) {}
 
   public subscribe(listener: DeviceManagementListener): () => void {
     this.listeners.add(listener);
-    return () => {
-      this.listeners.delete(listener);
-    };
+    return () => { this.listeners.delete(listener); };
   }
 
   private notify(): void {
-    for (const listener of this.listeners) {
-      listener();
-    }
+    for (const listener of this.listeners) listener();
   }
 
-  public async loadDevices(): Promise<void> {
+  public leave(): void {
+    this.request++;
+    this.devices = [];
+    this.isLoading = false;
+    this.errorMessage = null;
+  }
+
+  private async run(action: () => Promise<DeviceDto[] | undefined>, problem: string): Promise<boolean> {
+    if (this.isLoading) return false;
+    const request = ++this.request;
+    const session = this.connectionRepo.getState().session;
     this.isLoading = true;
     this.errorMessage = null;
     this.notify();
-
     try {
-      this.devices = await this.connectionRepo.getDevices();
-    } catch (err: unknown) {
-      this.errorMessage =
-        err instanceof Error ? err.message : "加载已配对设备失败";
-      this.isLoading = false;
-      this.notify();
+      const devices = await action();
+      if (this.request !== request) return false;
+      if (this.connectionRepo.getState().session?.serverId !== session?.serverId) return false;
+      if (devices) this.devices = devices;
+      return true;
+    } catch (error) {
+      if (this.request === request) this.errorMessage = error instanceof Error ? error.message : problem;
+      return false;
+    } finally {
+      if (this.request === request) {
+        this.isLoading = false;
+        this.notify();
+      }
     }
   }
 
-  public async renameDevice(deviceId: string, newName: string): Promise<void> {
+  public loadDevices(): Promise<boolean> {
+    return this.run(() => this.connectionRepo.getDevices(), "加载已配对设备失败");
+  }
+
+  public renameDevice(deviceId: string, newName: string): Promise<boolean> {
     const trimmed = newName.trim();
     if (!trimmed) {
       this.errorMessage = "设备名称不能为空";
       this.notify();
-      return;
+      return Promise.resolve(false);
     }
-
-    this.isLoading = true;
-    this.errorMessage = null;
-    this.notify();
-
-    try {
-      await this.connectionRepo.renameDevice(deviceId, trimmed);
-      await this.loadDevices();
-    } catch (err: unknown) {
-      this.errorMessage =
-        err instanceof Error ? err.message : "重命名设备失败";
-      this.notify();
-    }
+    return this.run(async () => {
+      const device = await this.connectionRepo.renameDevice(deviceId, trimmed);
+      return this.devices.map((original) => original.deviceId === deviceId ? device : original);
+    }, "重命名设备失败");
   }
 
-  public async revokeDevice(deviceId: string): Promise<void> {
-    this.isLoading = true;
-    this.errorMessage = null;
-    this.notify();
-
-    try {
+  public revokeDevice(deviceId: string): Promise<boolean> {
+    return this.run(async () => {
       await this.connectionRepo.revokeDevice(deviceId);
-      // If we revoked another device, refresh list. If self-revoked, connection state will be idle.
-      if (this.connectionRepo.getState().status === "connected") {
-        await this.loadDevices();
-      }
-    } catch (err: unknown) {
-      this.errorMessage =
-        err instanceof Error ? err.message : "移除设备授权失败";
-      this.notify();
-    }
+      return this.devices.filter((device) => device.deviceId !== deviceId);
+    }, "移除设备授权失败");
   }
 }

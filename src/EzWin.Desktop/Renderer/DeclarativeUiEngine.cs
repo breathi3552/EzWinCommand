@@ -34,9 +34,6 @@ public class DeclarativeUiEngine
     public static UIElement CreateWpfElement(UiElementModel model)
         => DesktopUiControlFactory.CreateWinUiElement(model);
 
-    public static DesktopUiControlDescriptor DescribeControl(UiElementModel model)
-        => DesktopUiControlFactory.Describe(model);
-
     public static object? UnpackValue(object? raw)
     {
         if (raw is JsonElement je)
@@ -166,7 +163,11 @@ public class DeclarativeUiEngine
                     OptionsBinding = sel.OptionsBinding, Options = sel.Options != null ? new List<SelectOption>(sel.Options) : new(),
                     EnabledWhenExpression = sel.EnabledWhen, IsDisabled = sel.Disabled, Executor = executor
                 };
-                if (val is string s) m.RawValueBinding = s;
+                if (val is string s)
+                {
+                    if (s.StartsWith("$state", StringComparison.Ordinal)) m.RawValueBinding = s;
+                    else m.SelectedValue = s;
+                }
                 return m;
             }
             case SliderNode sl:

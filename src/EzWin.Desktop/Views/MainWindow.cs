@@ -17,6 +17,9 @@ public class MainWindow : Window
     private static extern bool SetForegroundWindow(IntPtr hWnd);
 
     [DllImport("user32.dll")]
+    private static extern uint GetDpiForWindow(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
     private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
 
     private const int SW_RESTORE = 9;
@@ -25,6 +28,7 @@ public class MainWindow : Window
     private readonly ContentControl _contentPresenter;
     private readonly Border _pairingBanner;
     private readonly TextBlock _pairingBannerText;
+    private readonly Dictionary<DesktopNavigationPage, UIElement> _views = new();
     private bool _isInitialized;
 
     public MainWindow(MainWindowViewModel vm)
@@ -33,41 +37,23 @@ public class MainWindow : Window
 
         Title = "EzWinCommand 桌面管理中心";
 
-        // Set window size via AppWindow
-        try
-        {
-            var hWnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
-            var windowId = Win32Interop.GetWindowIdFromWindow(hWnd);
-            var appWindow = AppWindow.GetFromWindowId(windowId);
-            appWindow?.Resize(new SizeInt32(960, 680));
-        }
-        catch
-        {
-            // AppWindow resize fallback
-        }
+        var hWnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
+        var windowId = Win32Interop.GetWindowIdFromWindow(hWnd);
+        var appWindow = AppWindow.GetFromWindowId(windowId);
+        var scale = GetDpiForWindow(hWnd) / 96.0;
+        var area = DisplayArea.GetFromWindowId(windowId, DisplayAreaFallback.Primary).WorkArea;
+        appWindow.Resize(new SizeInt32(
+            Math.Min((int)(960 * scale), area.Width),
+            Math.Min((int)(680 * scale), area.Height)));
 
-        Closed += (_, _) =>
+        void CloseFromHost() => DispatcherQueue.TryEnqueue(Close);
+        _vm.RequestClose += CloseFromHost;
+
+        var rootGrid = new Grid
         {
-            Environment.Exit(0);
+            RequestedTheme = ElementTheme.Light,
+            Background = new SolidColorBrush(Colors.White)
         };
-
-        _vm.RequestClose += () =>
-        {
-            if (DispatcherQueue != null)
-            {
-                DispatcherQueue.TryEnqueue(() =>
-                {
-                    Close();
-                    Environment.Exit(0);
-                });
-            }
-            else
-            {
-                Environment.Exit(0);
-            }
-        };
-
-        var rootGrid = new Grid();
         rootGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(200) });
         rootGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
 
@@ -107,11 +93,7 @@ public class MainWindow : Window
                 BorderThickness = new Thickness(0),
                 FontSize = 14
             };
-            btn.Click += async (_, _) =>
-            {
-                await _vm.NavigateToAsync(page);
-                UpdateActiveView(page);
-            };
+            btn.Click += async (_, _) => await _vm.NavigateToAsync(page);
             return btn;
         }
 
@@ -241,6 +223,7 @@ public class MainWindow : Window
         {
             Text = _vm.PairingBannerText,
             FontWeight = FontWeights.Medium,
+            TextWrapping = TextWrapping.Wrap,
             Foreground = new SolidColorBrush(Color.FromArgb(255, 30, 64, 175)),
             VerticalAlignment = VerticalAlignment.Center
         };
@@ -256,11 +239,7 @@ public class MainWindow : Window
             Margin = new Thickness(0, 0, 6, 0),
             FontSize = 12
         };
-        btnViewPairing.Click += async (_, _) =>
-        {
-            await _vm.NavigateToAsync(DesktopNavigationPage.Pairing);
-            UpdateActiveView(DesktopNavigationPage.Pairing);
-        };
+        btnViewPairing.Click += async (_, _) => await _vm.NavigateToAsync(DesktopNavigationPage.Pairing);
         bannerActions.Children.Add(btnViewPairing);
 
         var btnCloseBanner = new Button
@@ -289,7 +268,11 @@ public class MainWindow : Window
         Grid.SetRow(_pairingBanner, 0);
         rightAreaGrid.Children.Add(_pairingBanner);
 
-        _contentPresenter = new ContentControl();
+        _contentPresenter = new ContentControl
+        {
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            VerticalContentAlignment = VerticalAlignment.Stretch
+        };
         Grid.SetRow(_contentPresenter, 1);
         rightAreaGrid.Children.Add(_contentPresenter);
 
@@ -298,37 +281,30 @@ public class MainWindow : Window
 
         Content = rootGrid;
 
-        _vm.PropertyChanged += (_, e) =>
+        void UpdateWindow(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
         {
             if (e.PropertyName is nameof(_vm.ConnectionStatusText) or nameof(_vm.IsConnected) or nameof(_vm.IsConnecting))
+                UpdateConnectionStatusUi();
+            else if (e.PropertyName is nameof(_vm.IsPairingBannerVisible) or nameof(_vm.PairingBannerText))
             {
-                if (DispatcherQueue != null)
-                {
-                    DispatcherQueue.TryEnqueue(UpdateConnectionStatusUi);
-                }
-                else
-                {
-                    UpdateConnectionStatusUi();
-                }
+                _pairingBanner.Visibility = _vm.IsPairingBannerVisible ? Visibility.Visible : Visibility.Collapsed;
+                _pairingBannerText.Text = _vm.PairingBannerText;
             }
-            if (e.PropertyName is nameof(_vm.IsPairingBannerVisible) or nameof(_vm.PairingBannerText))
-            {
-                void UpdateBanner()
-                {
-                    _pairingBanner.Visibility = _vm.IsPairingBannerVisible ? Visibility.Visible : Visibility.Collapsed;
-                    _pairingBannerText.Text = _vm.PairingBannerText;
-                }
-
-                if (DispatcherQueue != null)
-                {
-                    DispatcherQueue.TryEnqueue(UpdateBanner);
-                }
-                else
-                {
-                    UpdateBanner();
-                }
-            }
+            else if (e.PropertyName == nameof(_vm.CurrentPage))
+                UpdateActiveView(_vm.CurrentPage);
+        }
+        _vm.PropertyChanged += UpdateWindow;
+        Closed += (_, _) =>
+        {
+            _vm.RequestClose -= CloseFromHost;
+            _vm.PropertyChanged -= UpdateWindow;
+            _contentPresenter.Content = null;
+            _views.Clear();
+            _vm.Dispose();
+            (_vm.Client as IDisposable)?.Dispose();
+            Application.Current.Exit();
         };
+        UpdateActiveView(_vm.CurrentPage);
 
         Activated += async (_, _) =>
         {
@@ -336,7 +312,6 @@ public class MainWindow : Window
             {
                 _isInitialized = true;
                 await _vm.InitializeAsync();
-                UpdateActiveView(DesktopNavigationPage.Dashboard);
             }
         };
     }
@@ -357,13 +332,18 @@ public class MainWindow : Window
 
     private void UpdateActiveView(DesktopNavigationPage page)
     {
-        _contentPresenter.Content = page switch
+        if (!_views.TryGetValue(page, out var view))
         {
-            DesktopNavigationPage.Dashboard => new ControlDashboardView(_vm.Dashboard),
-            DesktopNavigationPage.Plugins => new PluginManagementView(_vm.Plugins),
-            DesktopNavigationPage.Pairing => new DevicePairingView(_vm.Pairing),
-            DesktopNavigationPage.Settings => new SystemSettingsView(_vm.Settings),
-            _ => null
-        };
+            view = page switch
+            {
+                DesktopNavigationPage.Dashboard => new ControlDashboardView(_vm.Dashboard),
+                DesktopNavigationPage.Plugins => new PluginManagementView(_vm.Plugins, WinRT.Interop.WindowNative.GetWindowHandle(this)),
+                DesktopNavigationPage.Pairing => new DevicePairingView(_vm.Pairing),
+                DesktopNavigationPage.Settings => new SystemSettingsView(_vm.Settings),
+                _ => throw new ArgumentOutOfRangeException(nameof(page))
+            };
+            _views.Add(page, view);
+        }
+        _contentPresenter.Content = view;
     }
 }

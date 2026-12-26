@@ -97,8 +97,6 @@ public abstract class UiElementModel : INotifyPropertyChanged
 
     public abstract void RefreshFromState(JsonElement stateRoot, string hostBaseUrl = "");
 
-    public abstract DesktopUiControlDescriptor DescribeControl();
-
     public virtual void UpdateState(JsonElement state, string hostBaseUrl = "")
     {
         RefreshFromState(state, hostBaseUrl);
@@ -145,35 +143,34 @@ public abstract class UiContainerElementModel : UiElementModel
 
     public override void UpdateState(JsonElement state, string hostBaseUrl = "")
     {
-        foreach (var child in Children)
-        {
-            child.UpdateState(state, hostBaseUrl);
-        }
+        RefreshFromState(state, hostBaseUrl);
     }
 
 
-    public void CollectFields(Dictionary<string, object?> target)
+    public bool CollectFields(Dictionary<string, object?> target)
     {
         foreach (var child in Children)
         {
             switch (child)
             {
-                case InputElementModel input when !string.IsNullOrWhiteSpace(input.Field):
-                    target[input.Field] = input.CurrentText;
+                case InputElementModel input when !string.IsNullOrWhiteSpace(input.Field) && string.IsNullOrWhiteSpace(input.Command):
+                    if (!input.TryGetArgument(out var value)) return false;
+                    target[input.Field] = value;
                     break;
-                case SelectElementModel select when !string.IsNullOrWhiteSpace(select.Field):
+                case SelectElementModel select when !string.IsNullOrWhiteSpace(select.Field) && string.IsNullOrWhiteSpace(select.Command):
                     target[select.Field] = select.SelectedValue;
                     break;
-                case SwitchElementModel sw when !string.IsNullOrWhiteSpace(sw.Field):
+                case SwitchElementModel sw when !string.IsNullOrWhiteSpace(sw.Field) && string.IsNullOrWhiteSpace(sw.Command):
                     target[sw.Field] = sw.IsChecked;
                     break;
-                case SliderElementModel sl when !string.IsNullOrWhiteSpace(sl.Field):
-                    target[sl.Field] = sl.CurrentValue;
+                case SliderElementModel sl when !string.IsNullOrWhiteSpace(sl.Field) && string.IsNullOrWhiteSpace(sl.Command):
+                    target[sl.Field] = sl.IsIntegerStep ? (object)(int)Math.Round(sl.CurrentValue) : sl.CurrentValue;
                     break;
                 case UiContainerElementModel container:
-                    container.CollectFields(target);
+                    if (!container.CollectFields(target)) return false;
                     break;
             }
         }
+        return true;
     }
 }

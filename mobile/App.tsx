@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { AppState, SafeAreaView, StatusBar, StyleSheet } from "react-native";
+import { AppState, BackHandler, SafeAreaView, StatusBar, StyleSheet } from "react-native";
 import { MdnsDiscoveryClient } from "./src/discovery/mdnsDiscoveryClient";
 import { createNativeMdnsScannerAdapter } from "./src/discovery/nativeMdnsAdapter";
 import { ConnectionController } from "./src/screens/ConnectionController";
@@ -37,8 +37,8 @@ export const App: React.FC<AppProps> = ({
   );
 
   const connectionRepo = useMemo(
-    () => propConnectionRepo ?? new ConnectionRepository({ sessionStore }),
-    [propConnectionRepo, sessionStore]
+    () => propConnectionRepo ?? new ConnectionRepository({ sessionStore, discoveryClient }),
+    [propConnectionRepo, sessionStore, discoveryClient]
   );
 
   const [currentView, setCurrentView] = useState<"connection" | "dashboard" | "devices">(
@@ -67,60 +67,69 @@ export const App: React.FC<AppProps> = ({
   );
 
   useEffect(() => {
-    // App foreground / background lifecycle handling (APP-15)
-    // Only transition to backgrounded when AppState is explicitly "background",
-    // avoiding spurious disconnects on transient "inactive" events (e.g. system volume HUD, notification tray, permission dialogs).
+    void connController.init();
     const appStateSub = AppState.addEventListener("change", (nextState) => {
-      const isBg = nextState === "background";
-      connectionRepo.setBackgrounded(isBg);
+      if (nextState === "active" || nextState === "background") {
+        void connectionRepo.setBackgrounded(nextState === "background");
+      }
     });
+    void connectionRepo.setBackgrounded(AppState.currentState === "background");
 
-    // Attempt restoring active session on launch
-    connectionRepo.restoreActiveSession();
-
+    let autoScan = false;
     const unsub = connectionRepo.subscribe((state) => {
-      if (state.status === "connected" || state.status === "reconnecting") {
-        setCurrentView((prev) => (prev === "devices" ? "devices" : "dashboard"));
-      } else if (state.status === "terminated") {
-        // Retain on dashboard view to render terminated explanation view (DEV-14)
-        setCurrentView("dashboard");
-      } else if (state.status === "idle") {
+      const shouldScan = !state.isBackgrounded && (state.status === "idle" || state.status === "reconnecting");
+      if (shouldScan !== autoScan) {
+        autoScan = shouldScan;
+        if (shouldScan) connController.startDiscovery();
+        else connController.stopDiscovery();
+      }
+
+      if (state.status === "terminated") setCurrentView("dashboard");
+      else if (state.status === "connected" || (state.status === "reconnecting" && state.catalog !== null)) {
+        setCurrentView((prev) => (prev === "devices" ? prev : "dashboard"));
+      } else if (state.status === "idle" || state.status === "pairing" || state.catalog === null) {
         setCurrentView("connection");
       }
     });
+    void connectionRepo.restoreActiveSession();
 
     return () => {
       appStateSub.remove();
       unsub();
       connController.destroy();
       dashController.destroy();
+      connectionRepo.destroy();
     };
   }, [connectionRepo, connController, dashController]);
+
+  useEffect(() => {
+    const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
+      if (currentView === "devices") {
+        setCurrentView("dashboard");
+      } else if (currentView === "dashboard") {
+        connectionRepo.disconnect();
+      } else if (connectionRepo.getState().status === "connecting") {
+        connectionRepo.disconnect();
+      } else {
+        return false;
+      }
+      return true;
+    });
+    return () => subscription.remove();
+  }, [connectionRepo, currentView]);
 
   return (
     <SafeAreaView style={styles.container}>
       <StatusBar barStyle="dark-content" backgroundColor="#f8fafc" />
 
       {currentView === "connection" && (
-        <ConnectionScreen
-          controller={connController}
-          onConnected={() => setCurrentView("dashboard")}
-        />
+        <ConnectionScreen controller={connController} />
       )}
 
       {currentView === "dashboard" && (
         <ControlDashboardScreen
           controller={dashController}
           onOpenDevices={() => setCurrentView("devices")}
-          onDisconnect={async () => {
-            const currentSession = connectionRepo.getState().session;
-            if (connectionRepo.getState().status === "terminated" && currentSession) {
-              await sessionStore.removeSession(currentSession.serverId);
-            }
-            await sessionStore.setActiveServerId(null);
-            connectionRepo.disconnect();
-            setCurrentView("connection");
-          }}
         />
       )}
 

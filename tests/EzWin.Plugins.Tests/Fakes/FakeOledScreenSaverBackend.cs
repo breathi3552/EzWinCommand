@@ -2,112 +2,86 @@ using EzWin.Plugin.OledScreenSaver.Internal;
 
 namespace EzWin.Plugins.Tests.Fakes;
 
-public class FakeOledTicker : IOledTicker
+internal sealed class FakeOledClock
 {
-    private Action? _onTick;
+    public Action? PendingTick { get; private set; }
+    private TimeSpan _interval;
+    private TimeSpan _untilTick;
 
-    public bool IsRunning { get; private set; }
-    public TimeSpan Interval { get; private set; }
-    public bool IsDisposed { get; private set; }
+    public IOledTicker CreateTicker() => new Ticker(this);
 
-    public void Start(TimeSpan interval, Action onTick)
+    public void AdvanceSeconds(int seconds)
     {
-        Interval = interval;
-        _onTick = onTick;
-        IsRunning = true;
-    }
-
-    public void Stop()
-    {
-        IsRunning = false;
-    }
-
-    public void Tick()
-    {
-        if (IsRunning)
+        var elapsed = TimeSpan.FromSeconds(seconds);
+        while (PendingTick is { } tick && elapsed >= _untilTick)
         {
-            _onTick?.Invoke();
+            elapsed -= _untilTick;
+            _untilTick = _interval;
+            tick();
         }
+        if (PendingTick is not null) _untilTick -= elapsed;
     }
 
-    public void Dispose()
+    private sealed class Ticker(FakeOledClock clock) : IOledTicker
     {
-        IsDisposed = true;
-        Stop();
+        public void Start(TimeSpan interval, Action onTick)
+        {
+            clock._untilTick = clock._interval = interval;
+            clock.PendingTick = onTick;
+        }
+
+        public void Stop() => clock.PendingTick = null;
+        public void Dispose() => Stop();
     }
 }
 
-public class FakeOledScreenSaverBackend : IOledScreenSaverBackend
+internal sealed class FakeOledScreenSaverBackend : IOledScreenSaverBackend
 {
-    public bool IsMonitoring { get; private set; }
-    public Action? OnKeyDown { get; private set; }
-    public Action? OnDisplayPowerOn { get; private set; }
-
-    public bool IsCountdownWindowVisible { get; private set; }
-    public int CountdownWindowSeconds { get; private set; }
-    public int LastUpdatedCountdownSeconds { get; private set; }
-    public Action? OnCancelCountdown { get; private set; }
-
-    public List<DateTime> TurnOffDisplayCalls { get; } = new();
-    public bool StartMonitoringReturnValue { get; set; } = true;
-    public bool ShowCountdownWindowReturnValue { get; set; } = true;
-    public bool TurnOffDisplayReturnValue { get; set; } = true;
-    public bool IsDisposed { get; private set; }
+    public Action? KeyDown { get; private set; }
+    public Action? PoweredOn { get; private set; }
+    public Action? CancelWindow { get; private set; }
+    public int? CountdownWindow { get; private set; }
+    public int PowerOffRequests { get; private set; }
+    public bool CanShowWindow { get; set; } = true;
+    public bool CanPowerOff { get; set; } = true;
 
     public bool StartMonitoring(Action onKeyDown, Action onDisplayPowerOn)
     {
-        if (!StartMonitoringReturnValue)
-        {
-            return false;
-        }
-
-        IsMonitoring = true;
-        OnKeyDown = onKeyDown;
-        OnDisplayPowerOn = onDisplayPowerOn;
+        KeyDown = onKeyDown;
+        PoweredOn = onDisplayPowerOn;
         return true;
     }
 
     public void StopMonitoring()
     {
-        IsMonitoring = false;
-        OnKeyDown = null;
-        OnDisplayPowerOn = null;
+        KeyDown = null;
+        PoweredOn = null;
     }
 
     public bool ShowCountdownWindow(int seconds, Action onCancel)
     {
-        if (!ShowCountdownWindowReturnValue)
-        {
-            return false;
-        }
-
-        IsCountdownWindowVisible = true;
-        CountdownWindowSeconds = seconds;
-        LastUpdatedCountdownSeconds = seconds;
-        OnCancelCountdown = onCancel;
+        if (!CanShowWindow) return false;
+        CountdownWindow = seconds;
+        CancelWindow = onCancel;
         return true;
     }
 
-    public void UpdateCountdownWindow(int remainingSeconds)
-    {
-        LastUpdatedCountdownSeconds = remainingSeconds;
-    }
+    public void UpdateCountdownWindow(int remainingSeconds) => CountdownWindow = remainingSeconds;
 
     public void HideCountdownWindow()
     {
-        IsCountdownWindowVisible = false;
-        OnCancelCountdown = null;
+        CountdownWindow = null;
+        CancelWindow = null;
     }
 
     public bool TurnOffDisplay()
     {
-        TurnOffDisplayCalls.Add(DateTime.UtcNow);
-        return TurnOffDisplayReturnValue;
+        PowerOffRequests++;
+        return CanPowerOff;
     }
 
     public void Dispose()
     {
-        IsDisposed = true;
         StopMonitoring();
         HideCountdownWindow();
     }

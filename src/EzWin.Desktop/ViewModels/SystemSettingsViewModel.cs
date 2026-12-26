@@ -19,6 +19,7 @@ public class SystemSettingsViewModel : INotifyPropertyChanged
     private bool _mdnsFirewallConfigured;
     private int _port = 8080;
     private int _configuredPort = 8080;
+    private string? _configuredHost;
     private string _dataDirectory = string.Empty;
     private string _pluginsDirectory = string.Empty;
     private string _logFilePath = string.Empty;
@@ -132,31 +133,27 @@ public class SystemSettingsViewModel : INotifyPropertyChanged
         try
         {
             var startupTask = _client.GetStartupStatusAsync();
-            var firewallTask = _client.GetFirewallStatusAsync(Port);
             var settingsTask = _client.GetSystemSettingsAsync();
             var logsTask = _client.GetSystemLogsAsync(200);
 
-            await Task.WhenAll(startupTask, firewallTask, settingsTask, logsTask);
+            await Task.WhenAll(startupTask, settingsTask, logsTask);
+            var settings = await settingsTask;
+            var firewall = await _client.GetFirewallStatusAsync(settings.Port);
 
             var startup = startupTask.Result;
             IsStartupEnabled = startup.IsEnabled;
             ExecutablePath = startup.ExecutablePath;
 
-            var firewall = firewallTask.Result;
             TcpFirewallConfigured = firewall.TcpRuleConfigured;
             MdnsFirewallConfigured = firewall.MdnsRuleConfigured;
-            Port = firewall.Port;
-
-            var settings = settingsTask.Result;
-            if (settings != null)
-            {
-                ConfiguredPort = settings.ConfiguredPort;
-                DataDirectory = settings.DataDirectory;
-                PluginsDirectory = settings.PluginsDirectory;
-                LogFilePath = settings.LogFilePath;
-                IsPortable = settings.IsPortable;
-                RequiresRestart = settings.RequiresRestart;
-            }
+            Port = settings.Port;
+            _configuredHost = string.IsNullOrWhiteSpace(settings.ConfiguredHost) ? settings.Host : settings.ConfiguredHost;
+            ConfiguredPort = settings.ConfiguredPort;
+            DataDirectory = settings.DataDirectory;
+            PluginsDirectory = settings.PluginsDirectory;
+            LogFilePath = settings.LogFilePath;
+            IsPortable = settings.IsPortable;
+            RequiresRestart = settings.RequiresRestart;
 
             var logs = logsTask.Result;
             if (logs?.Lines != null)
@@ -182,6 +179,11 @@ public class SystemSettingsViewModel : INotifyPropertyChanged
             var res = await _client.SetStartupStatusAsync(enable);
             IsStartupEnabled = res.IsEnabled;
             ExecutablePath = res.ExecutablePath;
+            if (res.IsEnabled != enable)
+            {
+                StatusMessage = "Windows 未确认开机自启设置已更改。";
+                return;
+            }
             StatusMessage = enable ? "开机自启已成功注册 (HKCU Run)。" : "开机自启注册项已移除。";
         }
         catch (Exception ex)
@@ -242,30 +244,32 @@ public class SystemSettingsViewModel : INotifyPropertyChanged
             var targetPort = Port;
             var tcpRuleName = $"EzWinCommand Host (TCP {targetPort})";
             var mdnsRuleName = "EzWinCommand mDNS (UDP 5353)";
+            var netsh = $"\"{Path.Combine(Environment.SystemDirectory, "netsh.exe")}\"";
 
-            // 严格使用系统原生 cmd.exe 调度 netsh，禁止依赖 powershell.exe
-            var script = $"netsh advfirewall firewall add rule name=\"{tcpRuleName}\" dir=in action=allow protocol=TCP localport={targetPort} profile=private,domain remoteip=localsubnet & " +
-                         $"netsh advfirewall firewall add rule name=\"{mdnsRuleName}\" dir=in action=allow protocol=UDP localport=5353 profile=private,domain remoteip=localsubnet";
+            var tcp = $"{netsh} advfirewall firewall add rule name=\"{tcpRuleName}\" dir=in action=allow protocol=TCP localport={targetPort} profile=private remoteip=localsubnet";
+            var mdns = $"{netsh} advfirewall firewall add rule name=\"{mdnsRuleName}\" dir=in action=allow protocol=UDP localport=5353 profile=private remoteip=localsubnet";
+            var script = $"({netsh} advfirewall firewall delete rule name=\"{tcpRuleName}\" & {tcp}) && " +
+                         $"({netsh} advfirewall firewall delete rule name=\"{mdnsRuleName}\" & {mdns})";
 
             var psi = new ProcessStartInfo
             {
-                FileName = "cmd.exe",
-                Arguments = $"/c {script}",
+                FileName = Path.Combine(Environment.SystemDirectory, "cmd.exe"),
+                Arguments = $"/d /c {script}",
                 Verb = "runas",
                 UseShellExecute = true,
                 CreateNoWindow = true,
                 WindowStyle = ProcessWindowStyle.Hidden
             };
 
-            var proc = Process.Start(psi);
-            if (proc != null)
-            {
-                await proc.WaitForExitAsync();
-            }
+            using var proc = Process.Start(psi) ?? throw new InvalidOperationException("无法启动管理员进程。");
+            await proc.WaitForExitAsync();
 
-            RequiresElevation = false;
-            StatusMessage = "已通过管理员权限配置防火墙规则，正在刷新状态...";
-            await InitializeAsync();
+            var status = await _client.GetFirewallStatusAsync(targetPort);
+            TcpFirewallConfigured = status.TcpRuleConfigured;
+            MdnsFirewallConfigured = status.MdnsRuleConfigured;
+            var configured = proc.ExitCode == 0 && TcpFirewallConfigured && MdnsFirewallConfigured;
+            RequiresElevation = !configured;
+            StatusMessage = configured ? "防火墙规则配置成功。" : $"未能确认防火墙规则安装完成（退出码 {proc.ExitCode}）。";
         }
         catch (Win32Exception winEx) when (winEx.NativeErrorCode == 1223)
         {
@@ -294,8 +298,12 @@ public class SystemSettingsViewModel : INotifyPropertyChanged
         {
             var res = await _client.UpdateSystemSettingsAsync(new UpdateSystemSettingsRequest
             {
+                Host = _configuredHost,
                 Port = newPort
             });
+            if (!res.Success)
+                throw new InvalidOperationException("后台服务未接受端口更改。");
+            _configuredHost = res.ConfiguredHost;
 
             ConfiguredPort = res.ConfiguredPort;
             RequiresRestart = res.RequiresRestart;
@@ -321,8 +329,23 @@ public class SystemSettingsViewModel : INotifyPropertyChanged
         StatusMessage = "正在请求后台服务重启...";
         try
         {
-            await _client.RestartHostAsync("用户在桌面端设置中请求重启服务");
-            await Task.Delay(1500);
+            var restart = await _client.RestartHostAsync("用户在桌面端设置中请求重启服务");
+            if (!restart.Scheduled)
+                throw new InvalidOperationException("后台服务未安排重启。");
+
+            using var wait = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            while (true)
+            {
+                try
+                {
+                    if (!(await _client.GetRestartStatusAsync(wait.Token)).IsRestartScheduled) break;
+                }
+                catch (HttpRequestException ex) when (ex.StatusCode == null)
+                {
+                    break; // The old listener is gone; reconnect resolves the new endpoint.
+                }
+                await Task.Delay(100, wait.Token);
+            }
 
             if (OnHostRestartedAsync != null)
             {
@@ -366,10 +389,8 @@ public class SystemSettingsViewModel : INotifyPropertyChanged
             dir = !string.IsNullOrWhiteSpace(DataDirectory) ? Path.Combine(DataDirectory, "logs") : null;
         }
 
-        if (!string.IsNullOrWhiteSpace(dir))
-        {
-            _fsLauncher.OpenDirectory(dir);
-        }
+        if (string.IsNullOrWhiteSpace(dir) || !_fsLauncher.OpenDirectory(dir))
+            StatusMessage = "无法打开后台服务日志目录。";
     }
 
     public event PropertyChangedEventHandler? PropertyChanged;

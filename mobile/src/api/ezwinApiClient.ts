@@ -40,67 +40,33 @@ export class ApiError extends Error {
 
 export { ApiError as EzWinApiError };
 
-/**
- * Normalizes host address into full URL form http://ip:port without trailing slashes.
- * Default port is 8080 if not specified.
- */
+// RN's built-in URL does not implement hostname, protocol or port. Parse only
+// the LAN authority syntax this app accepts, never a path or userinfo.
 export function normalizeHostUrl(input: string): string {
-  let cleaned = input.trim().replace(/\/+$/, "");
-  if (!/^https?:\/\//i.test(cleaned)) {
-    cleaned = `http://${cleaned}`;
-  }
+  const match = /^(?:(https?):\/\/)?(localhost|\d{1,3}(?:\.\d{1,3}){3})(?::(\d{1,5}))?\/?$/i
+    .exec(input.trim());
+  if (!match) throw new Error("请输入局域网 IPv4 地址和可选端口，例如 192.168.1.100:8080。");
 
-  const url = new URL(cleaned);
-  let port = url.port;
-  if (!port) {
-    port = url.protocol === "https:" ? "443" : "8080";
+  const protocol = match[1]?.toLowerCase() ?? "http";
+  let host = match[2].toLowerCase();
+  const port = match[3] === undefined ? (protocol === "https" ? 443 : 8080) : Number(match[3]);
+  if (host !== "localhost") {
+    const octets = host.split(".").map(Number);
+    const [a, b] = octets;
+    if (octets.some((n) => n > 255) ||
+        !(a === 127 || a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168))) {
+      throw new Error("只能连接局域网地址。");
+    }
+    host = octets.join(".");
   }
-
-  return `${url.protocol}//${url.hostname}:${port}`;
+  if (port < 1 || port > 65535) throw new Error("端口必须在 1 至 65535 之间。");
+  return `${protocol}://${host}:${port}`;
 }
 
-/**
- * RFC1918 and Localhost check (NET-10).
- * App restricts HTTP target to localhost and RFC1918 private IPv4 ranges.
- */
 export function validateLanAddress(urlStr: string): boolean {
   try {
-    const url = new URL(urlStr);
-    const host = url.hostname.toLowerCase();
-
-    if (host === "localhost" || host === "127.0.0.1") {
-      return true;
-    }
-
-    const ipv4Regex = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
-    const match = host.match(ipv4Regex);
-    if (!match) {
-      return false;
-    }
-
-    const [_, aStr, bStr, cStr, dStr] = match;
-    const a = parseInt(aStr, 10);
-    const b = parseInt(bStr, 10);
-    const c = parseInt(cStr, 10);
-    const d = parseInt(dStr, 10);
-
-    if ([a, b, c, d].some((octet) => octet < 0 || octet > 255)) {
-      return false;
-    }
-
-    // 127.0.0.0/8 (Loopback)
-    if (a === 127) return true;
-
-    // 10.0.0.0/8 (RFC1918)
-    if (a === 10) return true;
-
-    // 172.16.0.0/12 (RFC1918: 172.16.0.0 – 172.31.255.255)
-    if (a === 172 && b >= 16 && b <= 31) return true;
-
-    // 192.168.0.0/16 (RFC1918)
-    if (a === 192 && b === 168) return true;
-
-    return false;
+    normalizeHostUrl(urlStr);
+    return true;
   } catch {
     return false;
   }
@@ -110,64 +76,53 @@ export interface EzWinApiClientOptions {
   baseUrl: string;
   deviceKey?: string;
   fetchFn?: typeof fetch;
+  signal?: AbortSignal;
 }
 
 export class EzWinApiClient {
   public baseUrl: string;
   public deviceKey?: string;
   private readonly fetchFn: typeof fetch;
+  private readonly signal?: AbortSignal;
 
   constructor(options: EzWinApiClientOptions) {
     this.baseUrl = normalizeHostUrl(options.baseUrl);
     this.deviceKey = options.deviceKey;
     this.fetchFn = options.fetchFn ?? globalThis.fetch;
+    this.signal = options.signal;
   }
 
-  private async request<T>(path: string, options: RequestInit = {}): Promise<T> {
-    const url = `${this.baseUrl}${path.startsWith("/") ? path : `/${path}`}`;
+  private async request<T>(path: string, options: RequestInit = {}, timeoutMs = 10000): Promise<T> {
     const headers: Record<string, string> = {};
-    if (options.headers) {
-      if (typeof Headers !== "undefined" && options.headers instanceof Headers) {
-        options.headers.forEach((val: string, key: string) => {
-          headers[key] = val;
-        });
-      } else if (Array.isArray(options.headers)) {
-        (options.headers as [string, string][]).forEach(([key, val]) => {
-          headers[key] = val;
-        });
-      } else {
-        Object.assign(headers, options.headers);
+    if (this.deviceKey) headers.Authorization = `Bearer ${this.deviceKey}`;
+    if (options.body) headers["Content-Type"] = "application/json";
+
+    const controller = new AbortController();
+    const abort = () => controller.abort();
+    if (this.signal?.aborted) throw new Error("连接已取消。");
+    this.signal?.addEventListener("abort", abort);
+    const timer = setTimeout(abort, timeoutMs);
+    try {
+      const response = await this.fetchFn(`${this.baseUrl}${path}`, {
+        ...options,
+        headers,
+        redirect: "error",
+        signal: controller.signal,
+      });
+      if (!response.ok) {
+        const errorBody = await response.json().catch(() => null);
+        throw new ApiError(response.status, response.statusText, errorBody);
       }
-    }
-
-    if (this.deviceKey && !headers["Authorization"] && !headers["authorization"]) {
-      headers["Authorization"] = `Bearer ${this.deviceKey}`;
-    }
-
-    if (options.body && !headers["Content-Type"] && !headers["content-type"]) {
-      headers["Content-Type"] = "application/json";
-    }
-
-    const response = await this.fetchFn(url, {
-      ...options,
-      headers,
-    });
-
-    if (!response.ok) {
-      let errorBody: any = null;
-      try {
-        errorBody = await response.json();
-      } catch {
-        // ignore non-json response
+      return response.status === 204 ? undefined as T : await response.json() as T;
+    } catch (error) {
+      if (controller.signal.aborted) {
+        throw new Error(this.signal?.aborted ? "连接已取消。" : "请求超时，请检查电脑是否可达。");
       }
-      throw new ApiError(response.status, response.statusText, errorBody);
+      throw error;
+    } finally {
+      clearTimeout(timer);
+      this.signal?.removeEventListener("abort", abort);
     }
-
-    if (response.status === 204) {
-      return undefined as unknown as T;
-    }
-
-    return (await response.json()) as T;
   }
 
   /**
@@ -178,10 +133,13 @@ export class EzWinApiClient {
       method: "GET",
     });
 
-    if (identity.protocolVersion !== "v3") {
-      throw new Error(
-        `Incompatible server protocol version: '${identity.protocolVersion}'. Client requires 'v3'.`
-      );
+    if (identity?.protocolVersion !== "v3") {
+      throw new ApiError(426, "Upgrade Required", undefined,
+        `电脑协议版本不兼容（${identity?.protocolVersion ?? "未知"}），请更新电脑端或手机端。`);
+    }
+    if (typeof identity.serverId !== "string" || !identity.serverId.trim() ||
+        typeof identity.displayName !== "string") {
+      throw new Error("电脑返回的身份信息无效。");
     }
 
     return identity;
@@ -205,10 +163,10 @@ export class EzWinApiClient {
   /**
    * Cancels active pairing request synchronously on host (PAIR-10).
    */
-  public async cancelPairing(requestId: string): Promise<void> {
-    await this.request<void>("/api/pair/cancel", {
+  public async cancelPairing(pairingId: string): Promise<void> {
+    await this.request<void>("/api/v3/pairing/cancel", {
       method: "POST",
-      body: JSON.stringify({ requestId }),
+      body: JSON.stringify({ pairingId }),
     });
   }
 
@@ -224,15 +182,18 @@ export class EzWinApiClient {
   }
 
   public async getCatalog(): Promise<CatalogResponse> {
-    return this.request<CatalogResponse>("/api/v3/catalog", {
-      method: "GET",
-    });
+    const catalog = await this.request<CatalogResponse>("/api/v3/catalog");
+    if (!Array.isArray(catalog?.plugins)) throw new Error("电脑返回了无效的插件目录。");
+    return catalog;
   }
 
   public async getState(): Promise<StateSnapshotResponse> {
-    return this.request<StateSnapshotResponse>("/api/v3/state", {
-      method: "GET",
-    });
+    const snapshot = await this.request<StateSnapshotResponse>("/api/v3/state");
+    if (!Number.isSafeInteger(snapshot?.revision) || snapshot.revision < 0 ||
+        !snapshot.states || typeof snapshot.states !== "object" || Array.isArray(snapshot.states)) {
+      throw new Error("电脑返回了无效的状态快照。");
+    }
+    return snapshot;
   }
 
   public async getDevices(): Promise<DeviceListResponse> {
@@ -261,12 +222,12 @@ export class EzWinApiClient {
   public async executeCommand(
     pluginId: string,
     commandId: string,
-    params?: any
+    params?: unknown
   ): Promise<CommandExecutionResponse> {
     const path = `/api/v3/commands/${encodeURIComponent(pluginId)}/${encodeURIComponent(commandId)}`;
     return this.request<CommandExecutionResponse>(path, {
       method: "POST",
       body: params !== undefined ? JSON.stringify(params) : undefined,
-    });
+    }, 120000);
   }
 }

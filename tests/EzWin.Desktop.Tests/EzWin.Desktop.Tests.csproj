@@ -17,7 +17,6 @@
 
   <ItemGroup>
     <PackageReference Include="Microsoft.WindowsAppSDK" />
-    <PackageReference Include="Microsoft.AspNetCore.Mvc.Testing" />
     <PackageReference Include="Microsoft.NET.Test.Sdk" />
     <PackageReference Include="xunit" />
     <PackageReference Include="xunit.runner.visualstudio">
@@ -32,16 +31,8 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\EzWin.Desktop\EzWin.Desktop.csproj" />
-    <ProjectReference Include="..\..\src\EzWin.Host\EzWin.Host.csproj" />
     <ProjectReference Include="..\..\src\EzWin.PluginAbstractions\EzWin.PluginAbstractions.csproj" />
     <ProjectReference Include="..\..\src\EzWin.Protocol\EzWin.Protocol.csproj" />
-    <ProjectReference Include="..\..\src\EzWin.Launcher\EzWin.Launcher.csproj" />
-    <ProjectReference Include="..\..\plugins\EzWin.Plugin.OledScreenSaver\EzWin.Plugin.OledScreenSaver.csproj" />
-    <ProjectReference Include="..\..\plugins\EzWin.Plugin.MediaPlayback\EzWin.Plugin.MediaPlayback.csproj" />
-    <ProjectReference Include="..\..\plugins\EzWin.Plugin.AudioDevice\EzWin.Plugin.AudioDevice.csproj" />
-    <ProjectReference Include="..\..\plugins\EzWin.Plugin.ApplicationLauncher\EzWin.Plugin.ApplicationLauncher.csproj" />
-    <ProjectReference Include="..\..\plugins\EzWin.Plugin.EsportsMode\EzWin.Plugin.EsportsMode.csproj" />
-    <ProjectReference Include="..\TestPlugins\TestPluginA\TestPluginA.csproj" />
   </ItemGroup>
 
 </Project>

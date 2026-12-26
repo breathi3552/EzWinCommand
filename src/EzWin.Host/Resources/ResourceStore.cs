@@ -4,31 +4,19 @@ namespace EzWin.Host.Resources;
 
 public class ResourceStore : IResourceStore
 {
-    private class CacheEntry
+    private sealed record CacheEntry(string Hash, ResourceItem Item)
     {
-        public string Hash { get; set; } = string.Empty;
-        public ResourceItem Item { get; set; } = null!;
         public long ByteSize => Item.Content.LongLength;
     }
 
-    private readonly int _maxEntries;
-    private readonly long _maxTotalBytes;
+    private const int MaxEntries = 32;
+    private const long MaxTotalBytes = 16 * 1024 * 1024;
+    private const int MaxItemBytes = 5 * 1024 * 1024;
     private readonly object _lock = new();
 
     private readonly Dictionary<string, LinkedListNode<CacheEntry>> _lookup = new(StringComparer.OrdinalIgnoreCase);
     private readonly LinkedList<CacheEntry> _lruList = new();
     private long _currentTotalBytes;
-
-    public int MaxEntries => _maxEntries;
-    public long MaxTotalBytes => _maxTotalBytes;
-    public int Count { get { lock (_lock) return _lookup.Count; } }
-    public long TotalBytes { get { lock (_lock) return _currentTotalBytes; } }
-
-    public ResourceStore(int maxEntries = 32, long maxTotalBytes = 16 * 1024 * 1024)
-    {
-        _maxEntries = Math.Max(1, maxEntries);
-        _maxTotalBytes = Math.Max(1, maxTotalBytes);
-    }
 
     public string Register(byte[] content, string contentType)
     {
@@ -39,44 +27,31 @@ public class ResourceStore : IResourceStore
         }
 
         var hash = Convert.ToHexString(SHA256.HashData(content)).ToLowerInvariant();
-        var item = new ResourceItem(content, contentType);
-        var entry = new CacheEntry { Hash = hash, Item = item };
+        if (content.LongLength > MaxItemBytes)
+        {
+            return hash;
+        }
 
         lock (_lock)
         {
-            if (entry.ByteSize > _maxTotalBytes)
+            if (_lookup.TryGetValue(hash, out var existingNode))
             {
-                // Defect fix: single item exceeds maximum capacity; reject caching to protect memory limits and avoid evicting entire cache
+                _lruList.Remove(existingNode);
+                _lruList.AddFirst(existingNode);
                 return hash;
             }
 
-            if (_lookup.TryGetValue(hash, out var existingNode))
+            var entry = new CacheEntry(hash, new ResourceItem((byte[])content.Clone(), contentType));
+            while (_lruList.Last is { } oldest &&
+                   (_lookup.Count >= MaxEntries || _currentTotalBytes + entry.ByteSize > MaxTotalBytes))
             {
-                _currentTotalBytes -= existingNode.Value.ByteSize;
-                existingNode.Value = entry;
-                _currentTotalBytes += entry.ByteSize;
-                _currentTotalBytes = Math.Max(0, _currentTotalBytes);
-
-                _lruList.Remove(existingNode);
-                _lruList.AddFirst(existingNode);
+                _lruList.RemoveLast();
+                _lookup.Remove(oldest.Value.Hash);
+                _currentTotalBytes -= oldest.Value.ByteSize;
             }
-            else
-            {
-                while (_lruList.Last != null &&
-                       (_lookup.Count >= _maxEntries || _currentTotalBytes + entry.ByteSize > _maxTotalBytes))
-                {
-                    var oldest = _lruList.Last;
-                    _lruList.RemoveLast();
-                    _lookup.Remove(oldest.Value.Hash);
-                    _currentTotalBytes -= oldest.Value.ByteSize;
-                }
 
-                _currentTotalBytes = Math.Max(0, _currentTotalBytes);
-
-                var newNode = _lruList.AddFirst(entry);
-                _lookup[hash] = newNode;
-                _currentTotalBytes += entry.ByteSize;
-            }
+            _lookup.Add(hash, _lruList.AddFirst(entry));
+            _currentTotalBytes += entry.ByteSize;
         }
 
         return hash;

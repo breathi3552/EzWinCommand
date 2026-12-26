@@ -1,451 +1,161 @@
-import { describe, it, expect, vi } from "vitest";
-import {
-  extractHostAddress,
-  formatIPv6ForUrl,
-  isLanIPv4,
-  NativeMdnsScannerAdapter,
-  sanitizeServiceTypeParams,
-  type IMulticastLockBridge,
-  type NativeZeroconfLike,
-} from "../src/discovery/nativeMdnsAdapter";
-import {
-  MdnsDiscoveryClient,
-  type DiscoveredServiceRaw,
-  type IMdnsScannerAdapter,
-} from "../src/discovery/mdnsDiscoveryClient";
-import { ConnectionRepository } from "../src/state/connectionRepository";
-import { InMemorySecureKeyValueStore, SessionStore, type PairedSession } from "../src/storage/sessionStore";
-import { EzWinApiClient } from "../src/api/ezwinApiClient";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { connectionHarness, identity, issued, pc, type ConnectionHarness } from "./connectionHarness";
 
-describe("discoveryAndIdentity (MOB-01, MOB-02, NET-*)", () => {
-  describe("NativeMdnsAdapter: Protocol sanitization and address parsing", () => {
-    it("sanitizes service types by stripping leading/trailing underscores and dots", () => {
-      const cases = [
-        {
-          rawType: "_ezwincommand",
-          rawProtocol: "_tcp",
-          rawDomain: "local.",
-          expected: { serviceType: "ezwincommand", protocol: "tcp", domain: "local." },
-        },
-        {
-          rawType: "__ezwincommand._tcp.local.",
-          expected: { serviceType: "ezwincommand", protocol: "tcp", domain: "local." },
-        },
-        {
-          rawType: "ezwincommand._tcp",
-          expected: { serviceType: "ezwincommand", protocol: "tcp", domain: "local." },
-        },
-        {
-          rawType: undefined,
-          rawProtocol: undefined,
-          rawDomain: undefined,
-          expected: { serviceType: "ezwincommand", protocol: "tcp", domain: "local." },
-        },
-      ];
+let h: ConnectionHarness;
+const relocated = "http://192.168.1.66:8080";
 
-      for (const c of cases) {
-        const result = sanitizeServiceTypeParams(c.rawType, c.rawProtocol, c.rawDomain);
-        expect(result).toEqual(c.expected);
-      }
-    });
+const saved = {
+  serverId: issued.serverId, deviceId: issued.deviceId, deviceKey: issued.deviceKey,
+  serverDisplayName: "Office PC", hostUrl: pc, pairedAt: "", lastConnectedAt: "",
+};
+beforeEach(async () => {
+  vi.useFakeTimers();
+  h = await connectionHarness();
+});
 
-    it("evaluates LAN IPv4 addresses and excludes loopback, APIPA, and invalid octets", () => {
-      expect(isLanIPv4("192.168.1.100")).toBe(true);
-      expect(isLanIPv4("10.0.0.1")).toBe(true);
-      expect(isLanIPv4("172.20.10.5")).toBe(true);
+afterEach(() => {
+  h.dispose();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
 
-      // Exclusions
-      expect(isLanIPv4("127.0.0.1")).toBe(false);
-      expect(isLanIPv4("169.254.1.2")).toBe(false);
-      expect(isLanIPv4("0.0.0.0")).toBe(false);
-      expect(isLanIPv4("256.0.0.1")).toBe(false);
-      expect(isLanIPv4("not-an-ip")).toBe(false);
-    });
-
-    it("formats IPv6 addresses safely for URL use by stripping scope/zone and wrapping in brackets", () => {
-      expect(formatIPv6ForUrl("fe80::1%wlan0")).toBe("[fe80::1]");
-      expect(formatIPv6ForUrl("2001:db8::1")).toBe("[2001:db8::1]");
-      expect(formatIPv6ForUrl("[2001:db8::2]")).toBe("[2001:db8::2]");
-    });
-
-    it("extracts LAN IPv4 with higher priority over IPv6 when multiple addresses are present", () => {
-      const multiAddressService = {
-        name: "EzWin-Host",
-        host: "EzWin-Host.local.",
-        port: 8080,
-        addresses: ["fe80::dead:beef%wlan0", "192.168.31.88", "169.254.20.10"],
-      };
-
-      const extracted = extractHostAddress(multiAddressService);
-      expect(extracted).toBe("192.168.31.88");
-    });
-
-    it("pairs multicast lock acquisition and release during scan lifecycle", () => {
-      let acquired = 0;
-      let released = 0;
-
-      const mockLock: IMulticastLockBridge = {
-        acquire: () => {
-          acquired++;
-        },
-        release: () => {
-          released++;
-        },
-      };
-
-      const mockZeroconf: NativeZeroconfLike = {
-        scan: vi.fn(),
-        stop: vi.fn(),
-        on: vi.fn(),
-        removeListener: vi.fn(),
-      };
-
-      const adapter = new NativeMdnsScannerAdapter({
-        zeroconfFactory: () => mockZeroconf,
-        multicastLockFactory: () => mockLock,
-      });
-
-      expect(acquired).toBe(0);
-      expect(released).toBe(0);
-
-      const stopScan = adapter.startScan(() => {});
-      expect(acquired).toBe(1);
-      expect(released).toBe(0);
-
-      stopScan();
-      expect(acquired).toBe(1);
-      expect(released).toBe(1);
-    });
+it("NET-09/10: manual LAN authority works without React Native URL accessors; unsafe inputs stay offline", async () => {
+  vi.stubGlobal("URL", class {
+    get hostname(): never { throw new Error("URL.hostname is not implemented"); }
+    get port(): never { throw new Error("URL.port is not implemented"); }
   });
+  h.pairable();
+  for (const untrusted of ["8.8.8.8", "http://192.168.1.50@example.com"]) {
+    h.controller.setManualHost(untrusted);
+    await h.controller.startPairing();
+    expect(h.controller.errorMessage).toBeTruthy();
+    expect(h.requests).toEqual([]);
+  }
 
-  describe("MdnsDiscoveryClient: Real-time service removal and scan invalidation", () => {
-    it("removes service in real-time when onServiceRemoved event fires", async () => {
-      let onFoundCallback: ((service: DiscoveredServiceRaw) => void) | null = null;
-      let onRemovedCallback: ((nameOrId: string) => void) | null = null;
+  h.controller.setManualHost(" 192.168.1.50 ");
+  await h.controller.startPairing();
+  expect(h.requests.map(({ host, path }) => [host, path])).toEqual([[pc, "identity"], [pc, "pairing/request"]]);
+  expect(h.controller.isPairingDialogVisible).toBe(true);
+});
 
-      const fakeAdapter: IMdnsScannerAdapter = {
-        startScan(onFound, onRemoved) {
-          onFoundCallback = onFound;
-          onRemovedCallback = onRemoved ?? null;
-          return () => {};
-        },
-      };
-
-      const fakeFetch: typeof fetch = async (url) => {
-        if (String(url).includes("/api/v3/identity")) {
-          return new Response(
-            JSON.stringify({
-              serverId: "server-uuid-1",
-              displayName: "Host-PC",
-              protocolVersion: "v3",
-              port: 8080,
-            }),
-            { status: 200, headers: { "Content-Type": "application/json" } }
-          );
-        }
-        return new Response(null, { status: 404 });
-      };
-
-      const client = new MdnsDiscoveryClient({
-        scannerAdapter: fakeAdapter,
-        fetchFn: fakeFetch,
-      });
-
-      client.startDiscovery();
-
-      // Service found
-      await onFoundCallback!({
-        name: "EzWin-Desktop",
-        host: "192.168.1.100",
-        port: 8080,
-      });
-
-      expect(client.getDiscoveredServers()).toHaveLength(1);
-      expect(client.getDiscoveredServers()[0].serverId).toBe("server-uuid-1");
-
-      // Service removed
-      onRemovedCallback!("server-uuid-1");
-      expect(client.getDiscoveredServers()).toHaveLength(0);
-    });
-
-    it("discards late probe responses if discovery was stopped or restarted (NET-15)", async () => {
-      let onFoundCallback: ((service: DiscoveredServiceRaw) => void) | null = null;
-
-      const fakeAdapter: IMdnsScannerAdapter = {
-        startScan(onFound) {
-          onFoundCallback = onFound;
-          return () => {};
-        },
-      };
-
-      let resolveFetch: ((res: Response) => void) | null = null;
-      const fakeFetch: typeof fetch = async () => {
-        const { promise, resolve } = Promise.withResolvers<Response>();
-        resolveFetch = resolve;
-        return promise;
-      };
-
-      const client = new MdnsDiscoveryClient({
-        scannerAdapter: fakeAdapter,
-        fetchFn: fakeFetch,
-      });
-
-      client.startDiscovery();
-
-      const probePromise = onFoundCallback!({
-        name: "EzWin-Desktop",
-        host: "192.168.1.100",
-        port: 8080,
-      });
-
-      // User stops discovery before HTTP probe resolves
-      client.stopDiscovery();
-      resolveFetch!(
-        new Response(
-          JSON.stringify({
-            serverId: "server-uuid-late",
-            displayName: "Late-PC",
-            protocolVersion: "v3",
-          }),
-          { status: 200, headers: { "Content-Type": "application/json" } }
-        )
-      );
-
-      await probePromise;
-
-      // Discarded because scanId is obsolete
-      expect(client.getDiscoveredServers()).toHaveLength(0);
-    });
+it("NET-04/08/11: only HTTP-verified, compatible PCs appear, using the authoritative identity", async () => {
+  h.respond(pc, "identity", () => identity());
+  h.respond("http://192.168.1.51:8080", "identity", () => identity("legacy-pc", "v2"));
+  h.controller.startDiscovery();
+  h.scan().announce("Untrusted broadcast name", "pc.local.", {
+    addresses: ["127.0.0.1", "169.254.0.5", "fe80::1%wlan0", "192.168.1.50"],
+    txt: { server_id: "untrusted-broadcast-id" },
   });
+  h.scan().announce("Legacy PC", "192.168.1.51");
+  h.scan().announce("No identity here", "192.168.1.52");
+  await vi.advanceTimersByTimeAsync(0);
 
-  describe("MOB-01: Identity probe verification and deduplication", () => {
-    it("probes /api/v3/identity before accepting a candidate and rejects untrusted/failing hosts", async () => {
-      let onFoundCallback: ((service: DiscoveredServiceRaw) => void) | null = null;
+  expect(h.controller.discoveredServers).toMatchObject([
+    { serverId: "office-pc", displayName: "Office PC", hostUrl: pc },
+  ]);
+  expect(h.controller.discoveryMessage).toEqual(expect.stringMatching(/协议版本不兼容.*更新/));
+});
 
-      const fakeAdapter: IMdnsScannerAdapter = {
-        startScan(onFound) {
-          onFoundCallback = onFound;
-          return () => {};
-        },
-      };
+it("NET-08/12: multiple interfaces for one verified PC produce one row until the last interface is removed", async () => {
+  h.respond(pc, "identity", () => identity());
+  h.respond(relocated, "identity", () => identity());
+  h.controller.startDiscovery();
+  h.scan().announce("Ethernet instance", "192.168.1.50");
+  h.scan().announce("Wi-Fi instance", "192.168.1.66");
+  await vi.advanceTimersByTimeAsync(0);
+  expect(h.controller.discoveredServers.map(({ serverId }) => serverId)).toEqual(["office-pc"]);
 
-      const fakeFetch: typeof fetch = async (url) => {
-        const urlStr = String(url);
-        if (urlStr.includes("192.168.1.101")) {
-          // Healthy EzWinCommand host
-          return new Response(
-            JSON.stringify({
-              serverId: "srv-verified-101",
-              displayName: "LivingRoom-PC",
-              protocolVersion: "v3",
-              port: 8080,
-            }),
-            { status: 200, headers: { "Content-Type": "application/json" } }
-          );
-        }
-        if (urlStr.includes("192.168.1.102")) {
-          // Incompatible legacy v2 protocol host
-          return new Response(
-            JSON.stringify({
-              serverId: "srv-legacy-102",
-              displayName: "Old-PC",
-              protocolVersion: "v2",
-              port: 8080,
-            }),
-            { status: 200, headers: { "Content-Type": "application/json" } }
-          );
-        }
-        // Other candidate (e.g. random rogue port or network offline)
-        return new Response("Not Found", { status: 404 });
-      };
+  h.scan().callback("remove")("Wi-Fi instance");
+  expect(h.controller.discoveredServers.map(({ hostUrl }) => hostUrl)).toEqual([pc]);
+  h.scan().callback("remove")("Ethernet instance");
+  expect(h.controller.discoveredServers).toEqual([]);
+});
 
-      const client = new MdnsDiscoveryClient({
-        scannerAdapter: fakeAdapter,
-        fetchFn: fakeFetch,
-      });
+it.each(["stop", "refresh", "service lost"])("NET-15: %s ignores a superseded result already in flight", async (action) => {
+  const stale = Promise.withResolvers<Response>();
+  h.respond(pc, "identity", () => stale.promise);
+  h.respond(relocated, "identity", () => identity("new-pc"));
+  h.controller.startDiscovery();
+  const oldScan = h.scan();
+  const lateCallback = oldScan.callback("resolved");
+  oldScan.announce("Old instance", "192.168.1.50");
+  const probe = h.requests.find(({ host }) => host === pc);
+  expect(probe).toBeDefined();
 
-      client.startDiscovery();
+  if (action === "stop") h.controller.stopDiscovery();
+  else if (action === "refresh") h.controller.startDiscovery();
+  else oldScan.callback("remove")("Old instance");
+  expect(probe?.signal?.aborted).toBe(true);
+  if (action !== "stop") h.scan().announce("New instance", "192.168.1.66");
+  if (action !== "service lost") lateCallback({ name: "Already dispatched", host: "192.168.1.50", port: 8080 });
+  stale.resolve(identity());
+  await vi.advanceTimersByTimeAsync(0);
 
-      // 1. Valid host
-      await onFoundCallback!({
-        name: "EzWin-LivingRoom",
-        host: "192.168.1.101",
-        port: 8080,
-      });
+  expect(h.requests.filter(({ host }) => host === pc)).toHaveLength(1);
+  expect(h.controller.discoveredServers.map(({ serverId }) => serverId)).toEqual(action === "stop" ? [] : ["new-pc"]);
+});
 
-      // 2. Legacy v2 host
-      await onFoundCallback!({
-        name: "EzWin-Old",
-        host: "192.168.1.102",
-        port: 8080,
-      });
+it.each(["deadline", "native failure"])("NET-06/07: %s releases the native scan and leaves manual pairing usable", async (ending) => {
+  h.pairable();
+  h.controller.startDiscovery();
+  const scanning = h.scan();
+  expect(h.controller.isScanning).toBe(true);
+  expect(scanning.scan).toHaveBeenCalledWith("ezwincommand", "tcp", "local.");
 
-      // 3. Rogue service
-      await onFoundCallback!({
-        name: "EzWin-Rogue",
-        host: "192.168.1.103",
-        port: 8080,
-      });
+  if (ending === "deadline") await vi.advanceTimersByTimeAsync(9000);
+  else {
+    scanning.callback("error")(new Error("Wi-Fi lost"));
+    expect(h.controller.discoveryMessage).toEqual(expect.stringMatching(/手动输入/));
+  }
+  expect(h.controller.isScanning).toBe(false);
+  expect(scanning.stop).toHaveBeenCalledTimes(1);
+  await h.controller.startPairing(pc);
+  expect(h.controller.isPairingDialogVisible).toBe(true);
+});
 
-      const discovered = client.getDiscoveredServers();
-      expect(discovered).toHaveLength(1);
-      expect(discovered[0].serverId).toBe("srv-verified-101");
-      expect(discovered[0].displayName).toBe("LivingRoom-PC");
-      expect(discovered[0].hostUrl).toBe("http://192.168.1.101:8080");
-    });
+it("NET-08/12/15: selecting a discovered address only uses saved credentials after verifying identity again", async () => {
+  h.pairable();
+  h.control();
+  await h.store.saveSession(saved);
+  h.controller.startDiscovery();
+  h.scan().announce("Office instance", "192.168.1.50");
+  await vi.advanceTimersByTimeAsync(0);
+  const [selected] = h.controller.discoveredServers;
+  expect(selected?.serverId).toBe("office-pc");
 
-    it("deduplicates multiple broadcasts or interfaces resolving to the same serverId", async () => {
-      let onFoundCallback: ((service: DiscoveredServiceRaw) => void) | null = null;
+  h.respond(pc, "identity", () => identity("replacement-pc"));
+  await h.controller.handleSelectDiscoveredServer(selected);
+  expect(h.controller.errorMessage).toEqual(expect.stringMatching(/身份已变化/));
+  expect(h.controller.isPairingDialogVisible).toBe(false);
+  expect(h.requests.map(({ path }) => path)).toEqual(["identity", "identity"]);
 
-      const fakeAdapter: IMdnsScannerAdapter = {
-        startScan(onFound) {
-          onFoundCallback = onFound;
-          return () => {};
-        },
-      };
+  h.respond(pc, "identity", () => identity());
+  await h.controller.handleSelectDiscoveredServer(selected);
+  expect(h.repo.getState().status).toBe("connected");
+  expect(h.controller.isPairingDialogVisible).toBe(false);
+  expect(h.requests.some(({ path }) => path.startsWith("pairing/"))).toBe(false);
+});
 
-      const fakeFetch: typeof fetch = async () => {
-        return new Response(
-          JSON.stringify({
-            serverId: "same-server-uuid",
-            displayName: "Desktop-Rig",
-            protocolVersion: "v3",
-            port: 8080,
-          }),
-          { status: 200, headers: { "Content-Type": "application/json" } }
-        );
-      };
+it("NET-12/13/14: a verified address change recovers the saved session without re-pairing", async () => {
+  await h.store.saveSession(saved);
+  h.respond(pc, "identity", () => { throw new Error("Address no longer reachable"); });
+  await h.repo.restoreActiveSession();
+  expect(h.repo.getState().status).toBe("reconnecting");
+  expect((await h.store.getActiveSession())?.hostUrl).toBe(pc);
+  expect(h.requests.filter(({ authorization }) => authorization !== null)).toEqual([]);
 
-      const client = new MdnsDiscoveryClient({
-        scannerAdapter: fakeAdapter,
-        fetchFn: fakeFetch,
-      });
+  h.respond(relocated, "identity", () => identity());
+  h.control(relocated);
+  h.controller.startDiscovery();
+  h.scan().announce("Same PC at its new address", "192.168.1.66");
+  await vi.advanceTimersByTimeAsync(0);
 
-      client.startDiscovery();
-
-      // First announcement via Ethernet
-      await onFoundCallback!({
-        name: "Desktop-Rig (Ethernet)",
-        host: "192.168.1.120",
-        port: 8080,
-      });
-
-      // Second announcement via Wi-Fi for the same PC
-      await onFoundCallback!({
-        name: "Desktop-Rig (Wi-Fi)",
-        host: "192.168.1.121",
-        port: 8080,
-      });
-
-      const list = client.getDiscoveredServers();
-      expect(list).toHaveLength(1);
-      expect(list[0].serverId).toBe("same-server-uuid");
-      expect(list[0].displayName).toBe("Desktop-Rig");
-    });
-  });
-
-  describe("MOB-02: Seamless address update on IP dynamic drift", () => {
-    it("updates saved session address in storage and reconnects seamlessly when same serverId appears at new IP", async () => {
-      const memoryStore = new InMemorySecureKeyValueStore();
-      const sessionStore = new SessionStore(memoryStore);
-
-      const initialSession: PairedSession = {
-        serverId: "srv-drift-target",
-        serverDisplayName: "Gaming-PC",
-        hostUrl: "http://192.168.1.50:8080",
-        deviceId: "dev-mobile-1",
-        deviceKey: "sec-key-12345",
-        pairedAt: new Date().toISOString(),
-        lastConnectedAt: new Date().toISOString(),
-      };
-
-      await sessionStore.saveSession(initialSession);
-
-      let onFoundCallback: ((service: DiscoveredServiceRaw) => void) | null = null;
-      const fakeAdapter: IMdnsScannerAdapter = {
-        startScan(onFound) {
-          onFoundCallback = onFound;
-          return () => {};
-        },
-      };
-
-      // Mock fetch verifying same serverId at new IP 192.168.1.66:8080
-      const fakeFetch: typeof fetch = async (url) => {
-        const urlStr = String(url);
-        if (urlStr.includes("192.168.1.66:8080/api/v3/identity")) {
-          return new Response(
-            JSON.stringify({
-              serverId: "srv-drift-target",
-              displayName: "Gaming-PC",
-              protocolVersion: "v3",
-              port: 8080,
-            }),
-            { status: 200, headers: { "Content-Type": "application/json" } }
-          );
-        }
-        if (urlStr.includes("192.168.1.66:8080/api/v3/catalog")) {
-          return new Response(JSON.stringify({ plugins: [] }), { status: 200 });
-        }
-        if (urlStr.includes("192.168.1.66:8080/api/v3/state")) {
-          return new Response(JSON.stringify({ revision: 5, states: {} }), { status: 200 });
-        }
-        return new Response("Not found", { status: 404 });
-      };
-
-      const discoveryClient = new MdnsDiscoveryClient({
-        scannerAdapter: fakeAdapter,
-        fetchFn: fakeFetch,
-      });
-
-      const repo = new ConnectionRepository({
-        sessionStore,
-        fetchFn: fakeFetch,
-        discoveryClient,
-        sseClient: {
-          connect: () => ({ close: () => {} }),
-        },
-      });
-
-      // Put repo in reconnecting state with old session
-      await repo.connectWithSession(initialSession);
-      expect(repo.getState().status).toBe("reconnecting");
-      expect(repo.getState().session?.hostUrl).toBe("http://192.168.1.50:8080");
-
-      discoveryClient.startDiscovery();
-
-      const { promise: reconnectedPromise, resolve: resolveReconnected } =
-        Promise.withResolvers<void>();
-
-      const unsub = repo.subscribe((state) => {
-        if (
-          state.status === "connected" &&
-          state.session?.hostUrl === "http://192.168.1.66:8080"
-        ) {
-          resolveReconnected();
-        }
-      });
-
-      // mDNS discovers candidate at new DHCP IP 192.168.1.66:8080
-      await onFoundCallback!({
-        name: "Gaming-PC",
-        host: "192.168.1.66",
-        port: 8080,
-      });
-
-      await reconnectedPromise;
-      unsub();
-
-      // 1. Storage address updated
-      const updatedInStore = await sessionStore.getSession("srv-drift-target");
-      expect(updatedInStore?.hostUrl).toBe("http://192.168.1.66:8080");
-
-      // 2. Repo state seamlessly reconnects to new IP
-      expect(repo.getState().status).toBe("connected");
-      expect(repo.getState().session?.hostUrl).toBe("http://192.168.1.66:8080");
-      expect(repo.getState().revision).toBe(5);
-
-      repo.destroy();
-      discoveryClient.stopDiscovery();
-    });
-  });
+  expect(h.repo.getState()).toMatchObject({ status: "connected", session: { hostUrl: relocated }, revision: 7 });
+  expect(h.controller.isPairingDialogVisible).toBe(false);
+  expect(await h.store.getActiveSession()).toMatchObject({ serverId: "office-pc", hostUrl: relocated, deviceKey: "test-credential" });
+  expect(h.requests.filter(({ authorization }) => authorization !== null)).toMatchObject([
+    { host: relocated, path: "catalog", authorization: "Bearer test-credential" },
+    { host: relocated, path: "state", authorization: "Bearer test-credential" },
+  ]);
+  expect(h.requests.some(({ path }) => path.startsWith("pairing/"))).toBe(false);
 });

@@ -1,6 +1,7 @@
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
 using EzWin.Plugin.ApplicationLauncher.Internal;
 using EzWin.PluginAbstractions;
 using EzWin.PluginAbstractions.Ui;
@@ -9,6 +10,9 @@ namespace EzWin.Plugin.ApplicationLauncher;
 
 public class AppLauncherConfig
 {
+    internal const string SteamUri = "steam://open/main";
+    internal const string YyRoomUriTemplate = "yy://join:room_id={roomId}&sub_room_id={roomId}/";
+
     [JsonPropertyName("entries")]
     public List<AppEntryConfig> Entries { get; set; } = CreateDefaultEntries();
 
@@ -32,9 +36,21 @@ public class AppLauncherConfig
         {
             Id = "steam",
             Name = "Steam 客户端",
-            ExecutablePath = @"C:\Program Files (x86)\Steam\steam.exe",
-            Uri = "steam://open/main",
+            Uri = SteamUri,
             ProcessName = "steam"
+        },
+        new()
+        {
+            Id = "yy",
+            Name = "YY 语音",
+            Uri = YyRoomUriTemplate,
+            ProcessName = "YY"
+        },
+        new()
+        {
+            Id = "cs2",
+            Name = "Counter-Strike 2",
+            ProcessName = "cs2"
         }
     };
 }
@@ -98,6 +114,11 @@ public class AppEntryStatusDto
 
 public class ApplicationLauncherPlugin : IPlugin
 {
+    private const int MaxWaitMs = 15000;
+    private const string DefaultSteamGameArguments = "-applaunch 730 -perfectworld";
+    private static readonly Regex YyRoomUri = new(
+        @"\Ayy://join:room_id=([0-9]+)&sub_room_id=\1/\z", RegexOptions.CultureInvariant);
+
     private readonly IProcessLauncherBackend _backend;
     private IPluginHostContext? _hostContext;
     private AppLauncherConfig _config = new();
@@ -123,41 +144,35 @@ public class ApplicationLauncherPlugin : IPlugin
 
     public PluginDescriptor Describe()
     {
-        var actionRows = new List<UiNode>();
-
-        var entriesToRender = _config.Entries.Count > 0
-            ? _config.Entries
-            : AppLauncherConfig.CreateDefaultEntries();
-
-        foreach (var entry in entriesToRender)
+        var entries = _config.Entries;
+        var actionRows = new List<UiNode>(entries.Count);
+        foreach (var entry in entries)
         {
-            actionRows.Add(new RowNode
+            var children = new List<UiNode>
             {
-                Gap = "8px",
-                Align = "center",
-                Children = new List<UiNode>
+                new TextNode { Value = entry.Name, Variant = "subtitle" }
+            };
+            if (CanLaunch(entry))
+            {
+                children.Add(new ButtonNode
                 {
-                    new TextNode
-                    {
-                        Value = entry.Name,
-                        Variant = "subtitle"
-                    },
-                    new ButtonNode
-                    {
-                        Label = "启动",
-                        Variant = "primary",
-                        Command = "launch_app",
-                        Args = new { entryId = entry.Id }
-                    },
-                    new ButtonNode
-                    {
-                        Label = "关闭",
-                        Variant = "secondary",
-                        Command = "terminate_process",
-                        Args = new { processName = entry.ProcessName ?? entry.Id }
-                    }
-                }
-            });
+                    Label = "启动",
+                    Variant = "primary",
+                    Command = "launch_app",
+                    Args = new { entryId = entry.Id }
+                });
+            }
+            if (entry.ProcessName != null)
+            {
+                children.Add(new ButtonNode
+                {
+                    Label = "关闭",
+                    Variant = "secondary",
+                    Command = "terminate_process",
+                    Args = new { processName = entry.ProcessName }
+                });
+            }
+            actionRows.Add(new RowNode { Gap = "8px", Align = "center", Children = children });
         }
 
         var shortcutRow = new RowNode
@@ -192,21 +207,22 @@ public class ApplicationLauncherPlugin : IPlugin
 
         return new PluginDescriptor
         {
-            ConfigSchema = """
+            ConfigSchema = $$"""
             {
                 "type": "object",
                 "properties": {
                     "entries": {
                         "type": "array",
+                        "default": {{JsonSerializer.Serialize(AppLauncherConfig.CreateDefaultEntries())}},
                         "items": {
                             "type": "object",
                             "properties": {
                                 "id": { "type": "string" },
                                 "name": { "type": "string" },
-                                "executablePath": { "type": "string" },
-                                "uri": { "type": "string" },
-                                "arguments": { "type": "string" },
-                                "processName": { "type": "string" }
+                                "executablePath": { "type": ["string", "null"] },
+                                "uri": { "type": ["string", "null"] },
+                                "arguments": { "type": ["string", "null"] },
+                                "processName": { "type": ["string", "null"], "description": "只允许关闭登记的进程；无需启动时路径及 URI 可留空。" }
                             },
                             "required": ["id", "name"]
                         }
@@ -224,11 +240,13 @@ public class ApplicationLauncherPlugin : IPlugin
                     ParametersSchema = """
                     {
                         "type": "object",
+                        "additionalProperties": false,
                         "properties": {
                             "entryId": { "type": "string" },
                             "arguments": { "type": "string" },
+                            "expectedExecutablePath": { "type": "string" },
                             "waitForProcessName": { "type": "string" },
-                            "timeoutMs": { "type": "integer" }
+                            "timeoutMs": { "type": "integer", "minimum": 1, "maximum": 15000 }
                         },
                         "required": ["entryId"]
                     }
@@ -238,14 +256,16 @@ public class ApplicationLauncherPlugin : IPlugin
                 {
                     Id = "open_uri",
                     Title = "打开协议链接",
-                    Description = "校验并唤起系统 URI 协议（如 yy://、steam://）",
+                    Description = "校验并唤起已登记的 URI 链接",
                     ParametersSchema = """
                     {
                         "type": "object",
+                        "additionalProperties": false,
                         "properties": {
                             "uri": { "type": "string" },
+                            "expectedExecutablePath": { "type": "string" },
                             "waitForProcessName": { "type": "string" },
-                            "timeoutMs": { "type": "integer" }
+                            "timeoutMs": { "type": "integer", "minimum": 1, "maximum": 15000 }
                         },
                         "required": ["uri"]
                     }
@@ -255,10 +275,11 @@ public class ApplicationLauncherPlugin : IPlugin
                 {
                     Id = "terminate_process",
                     Title = "终止进程",
-                    Description = "根据进程名结束正在运行的进程",
+                    Description = "结束白名单中已登记的同名进程",
                     ParametersSchema = """
                     {
                         "type": "object",
+                        "additionalProperties": false,
                         "properties": {
                             "processName": { "type": "string" }
                         },
@@ -285,58 +306,44 @@ public class ApplicationLauncherPlugin : IPlugin
     {
         _hostContext = hostContext;
         ApplyConfigJson(hostContext.GetConfigJson());
+        RefreshState();
         return Task.CompletedTask;
     }
 
     public Task OnConfigChangedAsync(string configJson, CancellationToken cancellationToken)
     {
         ApplyConfigJson(configJson);
-        _hostContext?.NotifyCatalogChanged();
+        // Publish new options before clients fetch the revised descriptor.
         RefreshState();
+        _hostContext?.NotifyCatalogChanged();
         return Task.CompletedTask;
     }
 
     private void ApplyConfigJson(string? configJson)
     {
-        if (string.IsNullOrWhiteSpace(configJson))
-        {
-            _config = new AppLauncherConfig { Entries = AppLauncherConfig.CreateDefaultEntries() };
-            RefreshState();
-            return;
-        }
-
         try
         {
-            using var doc = JsonDocument.Parse(configJson);
-            var root = doc.RootElement;
-            if (root.ValueKind == JsonValueKind.Object && !root.TryGetProperty("entries", out _))
+            if (string.IsNullOrWhiteSpace(configJson))
             {
-                _config = new AppLauncherConfig { Entries = AppLauncherConfig.CreateDefaultEntries() };
-                RefreshState();
+                _config = new AppLauncherConfig();
                 return;
             }
 
             var parsed = JsonSerializer.Deserialize<AppLauncherConfig>(configJson);
-            if (parsed != null)
-            {
-                _config = parsed;
-                _config.Entries = SanitizeEntries(_config.Entries);
-                RefreshState();
-            }
+            if (parsed?.Entries == null) throw new JsonException("entries 必须为数组。");
+            if (parsed.Entries.Count > 0) parsed.Entries = SanitizeEntries(parsed.Entries);
+            else parsed.Entries = AppLauncherConfig.CreateDefaultEntries();
+            _config = parsed;
         }
-        catch
+        catch (JsonException ex)
         {
-            // Ignore invalid config
+            _config = new AppLauncherConfig { Entries = [] };
+            _hostContext?.ReportFault("应用启动白名单配置无效。", ex);
         }
     }
 
-    private static List<AppEntryConfig> SanitizeEntries(List<AppEntryConfig>? rawEntries)
+    private static List<AppEntryConfig> SanitizeEntries(List<AppEntryConfig> rawEntries)
     {
-        if (rawEntries == null || rawEntries.Count == 0)
-        {
-            return new List<AppEntryConfig>();
-        }
-
         var sanitized = new List<AppEntryConfig>();
         var seenIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
@@ -347,12 +354,11 @@ public class ApplicationLauncherPlugin : IPlugin
                 continue;
             }
 
-            var id = entry.Id?.Trim();
-            var path = entry.ExecutablePath?.Trim();
-            var uri = entry.Uri?.Trim();
-
-            // 非法条目：缺少 id，或者既没有合法可执行路径也没有合法 URI
-            if (string.IsNullOrWhiteSpace(id) || (string.IsNullOrWhiteSpace(path) && string.IsNullOrWhiteSpace(uri)))
+            var id = NonEmpty(entry.Id);
+            var path = NonEmpty(entry.ExecutablePath);
+            var uri = NonEmpty(entry.Uri);
+            var processName = NormalizeProcessName(entry.ProcessName);
+            if (id == null || (path == null && uri == null && processName == null))
             {
                 continue;
             }
@@ -363,22 +369,16 @@ public class ApplicationLauncherPlugin : IPlugin
                 continue;
             }
 
-            var name = entry.Name?.Trim();
-            if (string.IsNullOrWhiteSpace(name))
-            {
-                name = !string.IsNullOrWhiteSpace(path)
-                    ? Path.GetFileNameWithoutExtension(path)
-                    : id;
-            }
+            var name = NonEmpty(entry.Name) ?? id;
 
             sanitized.Add(new AppEntryConfig
             {
                 Id = id,
                 Name = name,
-                ExecutablePath = string.IsNullOrWhiteSpace(path) ? null : path,
-                Uri = string.IsNullOrWhiteSpace(uri) ? null : uri,
-                Arguments = entry.Arguments?.Trim(),
-                ProcessName = entry.ProcessName?.Trim()
+                ExecutablePath = path,
+                Uri = uri,
+                Arguments = NonEmpty(entry.Arguments),
+                ProcessName = processName
             });
         }
 
@@ -387,257 +387,261 @@ public class ApplicationLauncherPlugin : IPlugin
 
     public async Task<CommandResult> ExecuteAsync(string commandId, string? argsJson, CancellationToken cancellationToken)
     {
-        return commandId switch
+        cancellationToken.ThrowIfCancellationRequested();
+        if (commandId is not ("launch_app" or "open_uri" or "terminate_process"))
         {
-            "launch_app" => await HandleLaunchAppAsync(argsJson, cancellationToken),
-            "open_uri" => await HandleOpenUriAsync(argsJson, cancellationToken),
-            "terminate_process" => HandleTerminateProcess(argsJson),
-            _ => CommandResult.Fail($"未知命令：{commandId}", "COMMAND_NOT_FOUND")
-        };
+            return CommandResult.Fail($"未知命令：{commandId}", "COMMAND_NOT_FOUND");
+        }
+
+        JsonDocument doc;
+        try
+        {
+            doc = JsonDocument.Parse(argsJson ?? "{}");
+        }
+        catch (JsonException)
+        {
+            return CommandResult.Fail("JSON 负载格式无效。", "INVALID_ARGUMENTS");
+        }
+        using (doc)
+        {
+            var args = doc.RootElement;
+            if (!ValidArguments(commandId, args, out var timeout))
+            {
+                return CommandResult.Fail("参数无效，请使用白名单配置中的条目。", "INVALID_ARGUMENTS");
+            }
+
+            return commandId switch
+            {
+                "launch_app" => await LaunchAppAsync(args, timeout, cancellationToken),
+                "open_uri" => await OpenUriAsync(args, timeout, cancellationToken),
+                _ => await TerminateProcessAsync(args, cancellationToken)
+            };
+        }
     }
 
     public Task StopAsync(CancellationToken cancellationToken)
     {
+        _hostContext = null;
         return Task.CompletedTask;
     }
 
-    private async Task<CommandResult> HandleLaunchAppAsync(string? argsJson, CancellationToken cancellationToken)
+    private static bool ValidArguments(string commandId, JsonElement args, out TimeSpan timeout)
     {
-        if (string.IsNullOrWhiteSpace(argsJson))
+        timeout = TimeSpan.FromMilliseconds(MaxWaitMs);
+        if (args.ValueKind != JsonValueKind.Object) return false;
+
+        foreach (var property in args.EnumerateObject())
         {
-            return CommandResult.Fail("缺少参数 JSON。", "INVALID_ARGUMENTS");
-        }
-
-        string? entryId = null;
-        string? executablePath = null;
-        string? arguments = null;
-        string? waitForProcessName = null;
-        int timeoutMs = 15000;
-
-        try
-        {
-            using var doc = JsonDocument.Parse(argsJson);
-            var root = doc.RootElement;
-
-            if (root.TryGetProperty("entryId", out var entryProp) && entryProp.ValueKind == JsonValueKind.String)
+            if (property.Name == "timeoutMs" && commandId != "terminate_process")
             {
-                entryId = entryProp.GetString();
+                if (property.Value.ValueKind != JsonValueKind.Number ||
+                    !property.Value.TryGetInt32(out var milliseconds) ||
+                    milliseconds is < 1 or > MaxWaitMs)
+                {
+                    return false;
+                }
+                timeout = TimeSpan.FromMilliseconds(milliseconds);
+                continue;
             }
-
-            if (root.TryGetProperty("executablePath", out var exeProp) && exeProp.ValueKind == JsonValueKind.String)
+            if (property.Value.ValueKind != JsonValueKind.String) return false;
+            if (commandId switch
             {
-                executablePath = exeProp.GetString();
-            }
-
-            if (root.TryGetProperty("arguments", out var argProp) && argProp.ValueKind == JsonValueKind.String)
+                "launch_app" => property.Name is not ("entryId" or "arguments" or "expectedExecutablePath" or "waitForProcessName"),
+                "open_uri" => property.Name is not ("uri" or "expectedExecutablePath" or "waitForProcessName"),
+                _ => property.Name != "processName"
+            })
             {
-                arguments = argProp.GetString();
-            }
-
-            if (root.TryGetProperty("waitForProcessName", out var waitProp) && waitProp.ValueKind == JsonValueKind.String)
-            {
-                waitForProcessName = waitProp.GetString();
-            }
-
-            if (root.TryGetProperty("timeoutMs", out var timeoutProp) && timeoutProp.TryGetInt32(out var t))
-            {
-                timeoutMs = t;
+                return false;
             }
         }
-        catch (JsonException)
-        {
-            return CommandResult.Fail("JSON 负载格式无效。", "INVALID_ARGUMENTS");
-        }
+        return true;
+    }
 
-        if (!string.IsNullOrWhiteSpace(executablePath))
-        {
-            return CommandResult.Fail("不支持直接通过 executablePath 启动，请使用白名单 entryId。", "INVALID_ARGUMENTS");
-        }
+    private async Task<CommandResult> LaunchAppAsync(JsonElement args, TimeSpan timeout, CancellationToken cancellationToken)
+    {
+        var entryId = NonEmpty(GetString(args, "entryId"));
+        if (entryId == null) return CommandResult.Fail("缺少 entryId 参数。", "INVALID_ARGUMENTS");
 
-        if (string.IsNullOrWhiteSpace(entryId))
-        {
-            return CommandResult.Fail("缺少 entryId 参数。", "INVALID_ARGUMENTS");
-        }
+        var entry = _config.Entries.Find(e => string.Equals(e.Id, entryId, StringComparison.OrdinalIgnoreCase));
+        if (entry == null) return CommandResult.Fail($"启动白名单中未找到条目 '{entryId}'。", "ENTRY_NOT_FOUND");
+        if (!CanLaunch(entry)) return CommandResult.Fail("此条目不提供直接启动。", "INVALID_ENTRY");
+        if (!TryGetWaitProcess(args, entry, out var waitProcess)) return ProcessNotAllowed();
 
-        var matchedEntry = _config.Entries.FirstOrDefault(e => string.Equals(e.Id, entryId, StringComparison.OrdinalIgnoreCase));
-        if (matchedEntry == null)
-        {
-            return CommandResult.Fail($"启动项配置中未找到条目 '{entryId}'。", "ENTRY_NOT_FOUND");
-        }
+        var arguments = GetString(args, "arguments");
+        var expectedPath = NonEmpty(GetString(args, "expectedExecutablePath"));
+        var targetPath = entry.ExecutablePath;
+        var targetUri = entry.Uri != AppLauncherConfig.YyRoomUriTemplate ? entry.Uri : null;
 
-        var targetExecutable = matchedEntry.ExecutablePath;
-        var targetArguments = arguments ?? matchedEntry.Arguments;
-        var targetWaitProcess = waitForProcessName ?? matchedEntry.ProcessName;
-        var targetUri = matchedEntry.Uri;
-        ProcessLaunchResult launchResult;
-        if (!string.IsNullOrWhiteSpace(targetExecutable))
+        // The built-in game invocation is a single fixed profile for the registered Steam executable.
+        // All other executable arguments must come verbatim from local configuration.
+        if (arguments != null && !string.Equals(arguments, entry.Arguments, StringComparison.Ordinal))
         {
-            launchResult = _backend.LaunchExecutable(targetExecutable, targetArguments);
-            if (!launchResult.Success && !string.IsNullOrWhiteSpace(targetUri))
+            if (entry.Arguments != null || targetUri != AppLauncherConfig.SteamUri || arguments != DefaultSteamGameArguments)
             {
-                launchResult = _backend.OpenUri(targetUri);
+                return CommandResult.Fail("不允许覆盖白名单启动参数。", "INVALID_ARGUMENTS");
             }
+            if (!_backend.ValidateUriHandler("steam", out var steamExecutable, out var handlerError))
+            {
+                return CommandResult.Fail(handlerError ?? "Steam 协议未注册。", "URI_HANDLER_NOT_AVAILABLE");
+            }
+            if (steamExecutable == null || !string.Equals(Path.GetFileName(steamExecutable.Replace('\\', '/')), "steam.exe", StringComparison.OrdinalIgnoreCase) ||
+                (targetPath != null && !PathsMatch(targetPath, steamExecutable)))
+            {
+                return CommandResult.Fail("Steam 白名单路径与系统登记的 Steam 客户端不一致。", "INVALID_ENTRY");
+            }
+            targetPath = steamExecutable;
         }
-        else if (!string.IsNullOrWhiteSpace(targetUri))
-        {
-            launchResult = _backend.OpenUri(targetUri);
-        }
-        else
-        {
-            return CommandResult.Fail("条目未配置 executablePath 或 uri。", "INVALID_ENTRY");
-        }
+        var targetArguments = arguments ?? entry.Arguments;
 
+        if (targetPath == null)
+        {
+            if (targetArguments != null) return CommandResult.Fail("带参数的白名单条目必须配置可执行文件。", "INVALID_ENTRY");
+            return await OpenWhitelistedUriAsync(targetUri!, expectedPath, waitProcess, timeout, cancellationToken, "launch_app");
+        }
+        if (expectedPath != null && !PathsMatch(targetPath, expectedPath))
+        {
+            return CommandResult.Fail("可执行文件路径与白名单不一致。", "INVALID_ENTRY");
+        }
+        var launchResult = _backend.LaunchExecutable(targetPath, targetArguments);
         if (!launchResult.Success)
         {
-            _state.LastResult = launchResult.Error;
-            RefreshState();
-            return CommandResult.Fail(launchResult.Error ?? "启动可执行程序失败。", "LAUNCH_FAILED");
-        }
-
-        if (!string.IsNullOrWhiteSpace(targetWaitProcess))
-        {
-            var started = await _backend.WaitForProcessAsync(targetWaitProcess, TimeSpan.FromMilliseconds(timeoutMs), cancellationToken);
-            if (!started)
+            // Never turn a failed game or parameterized launch into an unrelated URI success.
+            if (targetUri != null && targetArguments == null && expectedPath == null)
             {
-                _state.LastResult = $"Timed out waiting for process '{targetWaitProcess}'.";
-                RefreshState();
-                return CommandResult.Fail($"进程 '{targetWaitProcess}' 在 {timeoutMs} 毫秒内未启动。", "PROCESS_TIMEOUT");
+                return await OpenWhitelistedUriAsync(targetUri, null, waitProcess, timeout, cancellationToken, "launch_app");
             }
+            return FailAction("launch_app", launchResult.Error ?? "启动可执行程序失败。", "LAUNCH_FAILED");
         }
 
-        _state.LastAction = "launch_app";
-        _state.LastResult = "Success";
-        RefreshState();
-
-        return CommandResult.Ok(new
-        {
-            success = true,
-            processId = launchResult.ProcessId,
-            executablePath = targetExecutable
-        });
+        var waitError = await WaitForProcessAsync(waitProcess, timeout, cancellationToken);
+        if (waitError != null) return FailAction("launch_app", waitError, "PROCESS_TIMEOUT");
+        ReportAction("launch_app", "Success");
+        return CommandResult.Ok(new { success = true, processId = launchResult.ProcessId, executablePath = targetPath });
     }
 
-    private async Task<CommandResult> HandleOpenUriAsync(string? argsJson, CancellationToken cancellationToken)
+    private Task<CommandResult> OpenUriAsync(JsonElement args, TimeSpan timeout, CancellationToken cancellationToken)
     {
-        if (string.IsNullOrWhiteSpace(argsJson))
-        {
-            return CommandResult.Fail("缺少参数 JSON。", "INVALID_ARGUMENTS");
-        }
+        var uri = GetString(args, "uri");
+        if (uri == null || GetUriScheme(uri) == null)
+            return Task.FromResult(CommandResult.Fail("URI 格式错误。", "INVALID_ARGUMENTS"));
 
-        string? uri;
-        string? waitForProcessName = null;
-        int timeoutMs = 15000;
+        var isYyRoom = YyRoomUri.IsMatch(uri);
+        var entry = _config.Entries.Find(e => e.Uri != null &&
+            (e.Uri == AppLauncherConfig.YyRoomUriTemplate ? isYyRoom : string.Equals(e.Uri, uri, StringComparison.Ordinal)));
+        if (entry == null)
+            return Task.FromResult(CommandResult.Fail("此链接不在启动白名单中。", "URI_NOT_ALLOWED"));
+        if (!TryGetWaitProcess(args, entry, out var waitProcess)) return Task.FromResult(ProcessNotAllowed());
 
-        try
-        {
-            using var doc = JsonDocument.Parse(argsJson);
-            var root = doc.RootElement;
-
-            if (!root.TryGetProperty("uri", out var uriProp) || uriProp.ValueKind != JsonValueKind.String)
-            {
-                return CommandResult.Fail("缺少 uri 参数。", "INVALID_ARGUMENTS");
-            }
-
-            uri = uriProp.GetString();
-            if (string.IsNullOrWhiteSpace(uri))
-            {
-                return CommandResult.Fail("uri 不能为空。", "INVALID_ARGUMENTS");
-            }
-
-            if (root.TryGetProperty("waitForProcessName", out var waitProp) && waitProp.ValueKind == JsonValueKind.String)
-            {
-                waitForProcessName = waitProp.GetString();
-            }
-
-            if (root.TryGetProperty("timeoutMs", out var timeoutProp) && timeoutProp.TryGetInt32(out var t))
-            {
-                timeoutMs = t;
-            }
-        }
-        catch (JsonException)
-        {
-            return CommandResult.Fail("JSON 负载格式无效。", "INVALID_ARGUMENTS");
-        }
-
-        var colonIdx = uri.IndexOf(':');
-        if (colonIdx <= 0)
-        {
-            return CommandResult.Fail("URI 格式错误。", "INVALID_ARGUMENTS");
-        }
-
-        var scheme = uri.Substring(0, colonIdx);
-        if (!_backend.ValidateUriHandler(scheme, out _, out var handlerError))
-        {
-            return CommandResult.Fail(handlerError ?? $"URI 协议 '{scheme}' 没有已注册的有效处理程序。", "URI_HANDLER_NOT_AVAILABLE");
-        }
-
-        var openResult = _backend.OpenUri(uri);
-        if (!openResult.Success)
-        {
-            return CommandResult.Fail(openResult.Error ?? "打开 URI 失败。", "OPEN_URI_FAILED");
-        }
-
-        if (!string.IsNullOrWhiteSpace(waitForProcessName))
-        {
-            var started = await _backend.WaitForProcessAsync(waitForProcessName, TimeSpan.FromMilliseconds(timeoutMs), cancellationToken);
-            if (!started)
-            {
-                return CommandResult.Fail($"进程 '{waitForProcessName}' 在 {timeoutMs} 毫秒内未启动。", "PROCESS_TIMEOUT");
-            }
-        }
-
-        _state.LastAction = "open_uri";
-        _state.LastResult = "Success";
-        RefreshState();
-
-        return CommandResult.Ok(new
-        {
-            success = true,
-            uri
-        });
+        return OpenWhitelistedUriAsync(uri, NonEmpty(GetString(args, "expectedExecutablePath")), waitProcess,
+            timeout, cancellationToken, "open_uri", entry.ExecutablePath);
     }
 
-    private CommandResult HandleTerminateProcess(string? argsJson)
+    private async Task<CommandResult> OpenWhitelistedUriAsync(string uri, string? expectedPath, string? waitProcess,
+        TimeSpan timeout, CancellationToken cancellationToken, string action, string? registeredPath = null)
     {
-        if (string.IsNullOrWhiteSpace(argsJson))
-        {
-            return CommandResult.Fail("缺少参数 JSON。", "INVALID_ARGUMENTS");
-        }
+        var scheme = GetUriScheme(uri);
+        if (scheme == null) return FailAction(action, "URI 格式错误。", "INVALID_ARGUMENTS");
+        if (!_backend.ValidateUriHandler(scheme, out var handlerPath, out var error))
+            return FailAction(action, error ?? "没有已登记的有效 URI 处理程序。", "URI_HANDLER_NOT_AVAILABLE");
+        if ((expectedPath != null && !PathsMatch(handlerPath, expectedPath)) ||
+            (registeredPath != null && !PathsMatch(handlerPath, registeredPath)))
+            return FailAction(action, "实际协议处理程序与登记路径不一致。", "INVALID_ENTRY");
 
-        string? processName;
-        try
-        {
-            using var doc = JsonDocument.Parse(argsJson);
-            if (!doc.RootElement.TryGetProperty("processName", out var procProp) || procProp.ValueKind != JsonValueKind.String)
-            {
-                return CommandResult.Fail("缺少 processName 参数。", "INVALID_ARGUMENTS");
-            }
-            processName = procProp.GetString();
-            if (string.IsNullOrWhiteSpace(processName))
-            {
-                return CommandResult.Fail("processName 不能为空。", "INVALID_ARGUMENTS");
-            }
-        }
-        catch (JsonException)
-        {
-            return CommandResult.Fail("JSON 负载格式无效。", "INVALID_ARGUMENTS");
-        }
+        var result = _backend.OpenUri(uri);
+        if (!result.Success) return FailAction(action, result.Error ?? "打开 URI 失败。", "OPEN_URI_FAILED");
 
-        var count = _backend.TerminateProcessByName(processName);
-        _state.LastAction = "terminate_process";
-        _state.LastResult = $"Terminated {count} instance(s) of '{processName}'.";
+        var waitError = await WaitForProcessAsync(waitProcess, timeout, cancellationToken);
+        if (waitError != null) return FailAction(action, waitError, "PROCESS_TIMEOUT");
+        ReportAction(action, "Success");
+        return action == "open_uri"
+            ? CommandResult.Ok(new { success = true, uri })
+            : CommandResult.Ok(new { success = true, processId = result.ProcessId, executablePath = (string?)null });
+    }
+
+    private async Task<CommandResult> TerminateProcessAsync(JsonElement args, CancellationToken cancellationToken)
+    {
+        var processName = NormalizeProcessName(GetString(args, "processName"));
+        if (processName == null) return CommandResult.Fail("进程名称无效。", "INVALID_ARGUMENTS");
+        if (!_config.Entries.Exists(e => string.Equals(e.ProcessName, processName, StringComparison.OrdinalIgnoreCase)))
+            return ProcessNotAllowed();
+
+        var termination = await _backend.TerminateProcessByNameAsync(processName, cancellationToken);
+        var data = new { processName, terminatedCount = termination.Count };
+        if (termination.Error != null)
+        {
+            ReportAction("terminate_process", termination.Error);
+            return CommandResult.Fail(termination.Error, "TERMINATE_FAILED", data);
+        }
+        ReportAction("terminate_process", $"已结束 {termination.Count} 个 {processName} 进程。");
+        return CommandResult.Ok(data);
+    }
+
+    private async Task<string?> WaitForProcessAsync(string? processName, TimeSpan timeout, CancellationToken cancellationToken)
+    {
+        if (processName == null || await _backend.WaitForProcessAsync(processName, timeout, cancellationToken)) return null;
+        return $"进程 '{processName}' 在 {timeout.TotalMilliseconds:0} 毫秒内未出现。";
+    }
+
+    private static bool TryGetWaitProcess(JsonElement args, AppEntryConfig entry, out string? processName)
+    {
+        var requested = GetString(args, "waitForProcessName");
+        processName = requested == null ? null : NormalizeProcessName(requested);
+        return requested == null ||
+            (processName != null && string.Equals(entry.ProcessName, processName, StringComparison.OrdinalIgnoreCase));
+    }
+
+    private static CommandResult ProcessNotAllowed() =>
+        CommandResult.Fail("此进程名不在对应的白名单中。", "PROCESS_NOT_ALLOWED");
+
+    private static bool CanLaunch(AppEntryConfig entry) =>
+        entry.ExecutablePath != null || (entry.Uri != null && entry.Uri != AppLauncherConfig.YyRoomUriTemplate);
+
+    private static bool PathsMatch(string? path, string expected)
+    {
+        if (path == null) return false;
+        // Windows registry and configuration may use different path separators.
+        return string.Equals(path.Replace('/', '\\'), expected.Replace('/', '\\'), StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static string? GetUriScheme(string uri)
+    {
+        var colon = uri.IndexOf(':');
+        if (colon <= 1 || uri.Any(char.IsControl)) return null;
+        var scheme = uri[..colon];
+        return Uri.CheckSchemeName(scheme) && !scheme.Equals("file", StringComparison.OrdinalIgnoreCase) ? scheme : null;
+    }
+
+    private static string? NormalizeProcessName(string? name)
+    {
+        name = NonEmpty(name);
+        if (name?.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) == true) name = name[..^4];
+        return string.IsNullOrWhiteSpace(name) || name is "." or ".." ||
+               name.Any(c => c is '\\' or '/' or ':' or '*' or '?' or '"' or '<' or '>' or '|' || char.IsControl(c))
+            ? null : name;
+    }
+
+    private static string? GetString(JsonElement args, string name) =>
+        args.TryGetProperty(name, out var value) ? value.GetString() : null;
+
+    private static string? NonEmpty(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+
+    private CommandResult FailAction(string action, string message, string code)
+    {
+        ReportAction(action, message);
+        return CommandResult.Fail(message, code);
+    }
+
+    private void ReportAction(string action, string result)
+    {
+        _state.LastAction = action;
+        _state.LastResult = result;
         RefreshState();
-
-        return CommandResult.Ok(new
-        {
-            processName,
-            terminatedCount = count
-        });
     }
 
     private void RefreshState()
     {
-        _state.Entries = _config.Entries.Select(e => new AppEntryStatusDto
+        var entries = _config.Entries;
+        _state.Entries = entries.Where(CanLaunch).Select(e => new AppEntryStatusDto
         {
             Id = e.Id,
             Name = e.Name,
@@ -646,9 +650,9 @@ public class ApplicationLauncherPlugin : IPlugin
         }).ToList();
 
         if (string.IsNullOrWhiteSpace(_state.SelectedEntryId) ||
-            !_config.Entries.Any(e => string.Equals(e.Id, _state.SelectedEntryId, StringComparison.OrdinalIgnoreCase)))
+            !_state.Entries.Any(e => string.Equals(e.Id, _state.SelectedEntryId, StringComparison.OrdinalIgnoreCase)))
         {
-            _state.SelectedEntryId = _config.Entries.FirstOrDefault()?.Id;
+            _state.SelectedEntryId = _state.Entries.FirstOrDefault()?.Id;
         }
 
         _hostContext?.PublishState(_state);

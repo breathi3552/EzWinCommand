@@ -46,7 +46,7 @@ public class WindowsRegistryAccessor : IRegistryAccessor
 public interface IStartupRegistrationService
 {
     StartupStatusDto GetStatus();
-    StartupStatusDto SetStartup(bool enabled, string? customExecutablePath = null);
+    StartupStatusDto SetStartup(bool enabled);
 }
 
 public class StartupRegistrationService : IStartupRegistrationService
@@ -72,7 +72,7 @@ public class StartupRegistrationService : IStartupRegistrationService
         };
     }
 
-    public StartupStatusDto SetStartup(bool enabled, string? customExecutablePath = null)
+    public StartupStatusDto SetStartup(bool enabled)
     {
         // Always clean up legacy startup names first (SYS-11)
         foreach (var legacy in LegacyValueNames)
@@ -85,7 +85,7 @@ public class StartupRegistrationService : IStartupRegistrationService
 
         if (enabled)
         {
-            var exePath = ResolveSafeExecutablePath(customExecutablePath);
+            var exePath = ResolveSafeExecutablePath();
 
             string formattedPath;
             if (exePath.StartsWith('\"'))
@@ -119,13 +119,9 @@ public class StartupRegistrationService : IStartupRegistrationService
         }
     }
 
-    public static string ResolveSafeExecutablePath(string? customExecutablePath = null)
+    private static string ResolveSafeExecutablePath()
     {
-        var exePath = customExecutablePath;
-        if (string.IsNullOrWhiteSpace(exePath))
-        {
-            exePath = Environment.ProcessPath ?? Process.GetCurrentProcess().MainModule?.FileName;
-        }
+        var exePath = Environment.ProcessPath ?? Process.GetCurrentProcess().MainModule?.FileName;
 
         var fileName = !string.IsNullOrWhiteSpace(exePath) ? Path.GetFileName(exePath) : string.Empty;
         var isRawDotnetOrTestHost = string.Equals(fileName, "dotnet", StringComparison.OrdinalIgnoreCase) ||

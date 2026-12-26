@@ -6,7 +6,6 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="Microsoft.AspNetCore.Mvc.Testing" />
     <PackageReference Include="Microsoft.NET.Test.Sdk" />
     <PackageReference Include="xunit" />
     <PackageReference Include="xunit.runner.visualstudio">
@@ -21,8 +20,6 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\EzWin.PluginAbstractions\EzWin.PluginAbstractions.csproj" />
-    <ProjectReference Include="..\..\src\EzWin.Protocol\EzWin.Protocol.csproj" />
-    <ProjectReference Include="..\..\src\EzWin.Host\EzWin.Host.csproj" />
     <ProjectReference Include="..\..\plugins\EzWin.Plugin.AudioDevice\EzWin.Plugin.AudioDevice.csproj" />
     <ProjectReference Include="..\..\plugins\EzWin.Plugin.MediaPlayback\EzWin.Plugin.MediaPlayback.csproj" />
     <ProjectReference Include="..\..\plugins\EzWin.Plugin.OledScreenSaver\EzWin.Plugin.OledScreenSaver.csproj" />

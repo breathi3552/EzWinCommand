@@ -1,7 +1,9 @@
+import { ApiError } from "../api/ezwinApiClient";
 import type { DiscoveredServer, MdnsDiscoveryClient } from "../discovery/mdnsDiscoveryClient";
-import type { ConnectionRepository, ConnectionState } from "../state/connectionRepository";
+import type { ConnectionRepository } from "../state/connectionRepository";
 import { resolveDefaultDeviceName, sanitizeDeviceNameUpdate } from "../storage/deviceNameResolver";
 import type { PairedSession, SessionStore } from "../storage/sessionStore";
+
 export interface ConnectionControllerOptions {
   connectionRepo: ConnectionRepository;
   discoveryClient: MdnsDiscoveryClient;
@@ -17,91 +19,103 @@ export class ConnectionController {
 
   public savedSessions: PairedSession[] = [];
   public discoveredServers: DiscoveredServer[] = [];
-  public manualHost: string = "";
-  public deviceName: string;
-  public pairingCode: string = "";
-  public isPairingDialogVisible: boolean = false;
-  public isScanning: boolean = false;
+  public manualHost = "";
+  public deviceName = resolveDefaultDeviceName();
+  public pairingCode = "";
+  public isPairingDialogVisible = false;
+  public isScanning = false;
   public errorMessage: string | null = null;
-  public isLoading: boolean = false;
-  public isSubmittingCode: boolean = false;
-  private lastSubmittedCode: string = "";
-  private listeners: Set<ConnectionControllerListener> = new Set();
+  public discoveryMessage: string | null = null;
+  public isLoading = false;
+  public isSubmittingCode = false;
+  public pairingExpired = false;
+  public isPairingLocked = false;
+  public canRetrySaving = false;
+  private pairingTarget: { host: string; serverId?: string } | null = null;
+  private lastSubmittedCode = "";
+  private listeners = new Set<ConnectionControllerListener>();
   private unsubs: Array<() => void> = [];
+  private expiryTimer?: ReturnType<typeof setTimeout>;
+  private unlockTimer?: ReturnType<typeof setTimeout>;
+  private lifecycle = 0;
+  private targetSelection = 0;
+  private sessionsRequest = 0;
+  private nameWrite = Promise.resolve();
 
   constructor(options: ConnectionControllerOptions) {
     this.connectionRepo = options.connectionRepo;
     this.discoveryClient = options.discoveryClient;
     this.sessionStore = options.sessionStore;
-    this.deviceName = resolveDefaultDeviceName();
   }
 
   public subscribe(listener: ConnectionControllerListener): () => void {
     this.listeners.add(listener);
-    return () => {
-      this.listeners.delete(listener);
-    };
+    return () => { this.listeners.delete(listener); };
   }
 
   private notify(): void {
-    for (const listener of this.listeners) {
-      listener();
-    }
+    for (const listener of this.listeners) listener();
   }
 
   public async init(): Promise<void> {
-    await this.refreshSavedSessions();
-
-    const savedCustomName = await this.sessionStore.getCustomDeviceName();
-    if (savedCustomName) {
-      this.deviceName = savedCustomName;
-      this.notify();
-    }
-
-    const unsubDiscovery = this.discoveryClient.onServersChanged(async (servers) => {
-      this.discoveredServers = servers;
-
-      // DHCP IP auto-migration (NET-14)
-      for (const srv of servers) {
-        const saved = await this.sessionStore.getSession(srv.serverId);
-        if (saved && saved.hostUrl !== srv.hostUrl) {
-          await this.sessionStore.updateSessionHost(srv.serverId, srv.hostUrl);
-          await this.refreshSavedSessions();
-
-          const currentState = this.connectionRepo.getState();
-          if (
-            currentState.session?.serverId === srv.serverId &&
-            (currentState.status === "reconnecting" || currentState.status === "connecting")
-          ) {
-            const updatedSession = { ...currentState.session, hostUrl: srv.hostUrl };
-            await this.connectionRepo.connectWithSession(updatedSession);
+    if (this.unsubs.length) return;
+    const lifecycle = ++this.lifecycle;
+    let previousStatus = this.connectionRepo.getState().status;
+    this.isScanning = this.discoveryClient.isDiscovering();
+    this.discoveredServers = this.discoveryClient.getDiscoveredServers();
+    this.unsubs.push(
+      this.discoveryClient.onServersChanged((servers) => {
+        this.discoveredServers = servers;
+        this.notify();
+        void this.refreshSavedSessions();
+      }),
+      this.discoveryClient.onScanChanged((scanning, error) => {
+        this.isScanning = scanning;
+        this.discoveryMessage = error;
+        this.notify();
+      }),
+      this.connectionRepo.subscribe((state) => {
+        this.errorMessage = state.errorMessage;
+        this.isLoading = state.status === "connecting";
+        this.isPairingDialogVisible = state.status === "pairing";
+        if (state.status !== previousStatus) {
+          previousStatus = state.status;
+          if (state.status === "idle" || state.status === "connected" || state.status === "terminated") {
+            void this.refreshSavedSessions();
           }
         }
-      }
-
+        this.notify();
+      }),
+    );
+    const currentName = this.deviceName;
+    const savedName = await this.sessionStore.getCustomDeviceName().catch(() => null);
+    if (this.lifecycle === lifecycle && this.deviceName === currentName && savedName) {
+      this.deviceName = sanitizeDeviceNameUpdate(currentName, savedName);
       this.notify();
-    });
-    this.unsubs.push(unsubDiscovery);
-
-    const unsubState = this.connectionRepo.subscribe((state: ConnectionState) => {
-      this.errorMessage = state.errorMessage;
-      this.isLoading = state.status === "connecting";
-      this.isPairingDialogVisible = state.status === "pairing";
-      this.notify();
-    });
-    this.unsubs.push(unsubState);
+    }
+    if (lifecycle === this.lifecycle) await this.refreshSavedSessions();
   }
 
   public destroy(): void {
-    for (const unsub of this.unsubs) {
-      unsub();
-    }
-    this.unsubs = [];
+    this.lifecycle++;
+    this.targetSelection++;
+    for (const unsub of this.unsubs) unsub();
+    this.unsubs.length = 0;
     this.discoveryClient.stopDiscovery();
+    this.resetPairingInput();
   }
 
   public async refreshSavedSessions(): Promise<void> {
-    this.savedSessions = await this.sessionStore.getSessions();
+    const lifecycle = this.lifecycle;
+    const request = ++this.sessionsRequest;
+    try {
+      const sessions = await this.sessionStore.getSessions();
+      if (lifecycle !== this.lifecycle || request !== this.sessionsRequest) return;
+      this.savedSessions = sessions;
+    } catch (error) {
+      if (lifecycle !== this.lifecycle || request !== this.sessionsRequest) return;
+      this.errorMessage = `无法读取已保存的电脑：${String(error)}`;
+    }
     this.notify();
   }
 
@@ -112,136 +126,138 @@ export class ConnectionController {
 
   public setDeviceName(name: string): void {
     const sanitized = sanitizeDeviceNameUpdate(this.deviceName, name);
-    if (sanitized !== this.deviceName) {
-      this.deviceName = sanitized;
-      this.sessionStore.saveCustomDeviceName(sanitized).catch(() => {});
+    if (sanitized === this.deviceName) return;
+    this.deviceName = sanitized;
+    const lifecycle = this.lifecycle;
+    this.nameWrite = this.nameWrite.then(() => this.sessionStore.saveCustomDeviceName(sanitized)).catch((error) => {
+      if (lifecycle !== this.lifecycle || this.deviceName !== sanitized) return;
+      this.errorMessage = `无法保存设备名称：${String(error)}`;
       this.notify();
-    }
+    });
+    this.notify();
   }
 
   public setPairingCode(code: string): void {
-    const digits = code.replace(/\D/g, "").slice(0, 4);
-    this.pairingCode = digits;
-    if (digits.length < 4) {
-      this.lastSubmittedCode = "";
-    }
+    if (this.isSubmittingCode || this.isPairingLocked || this.pairingExpired || this.canRetrySaving) return;
+    this.pairingCode = code.replace(/[^0-9]/g, "").slice(0, 4);
+    if (this.pairingCode.length < 4) this.lastSubmittedCode = "";
     this.notify();
-
-    // Auto-submit once when 4th digit is entered (APP-04)
-    if (digits.length === 4 && !this.isSubmittingCode && digits !== this.lastSubmittedCode) {
-      this.lastSubmittedCode = digits;
-      this.confirmPairing();
+    if (this.pairingCode.length === 4 && this.pairingCode !== this.lastSubmittedCode) {
+      void this.confirmPairing();
     }
   }
 
   public startDiscovery(): void {
-    this.isScanning = true;
     this.discoveryClient.startDiscovery();
-    this.notify();
   }
 
   public stopDiscovery(): void {
-    this.isScanning = false;
     this.discoveryClient.stopDiscovery();
-    this.notify();
   }
 
-  public async startPairing(targetHost?: string): Promise<void> {
-    const host = targetHost || this.manualHost;
-    if (!host) {
+  public async startPairing(host = this.manualHost, expectedServerId?: string): Promise<void> {
+    if (this.isSubmittingCode) return;
+    if (!host.trim()) {
       this.errorMessage = "请输入电脑地址";
       this.notify();
       return;
     }
-
-    this.isLoading = true;
-    this.errorMessage = null;
-    this.notify();
-
+    const selection = ++this.targetSelection;
+    this.resetPairingInput();
+    this.pairingTarget = { host, serverId: expectedServerId };
     try {
-      await this.connectionRepo.initiatePairing(host, this.deviceName || "Android 设备");
-      this.isPairingDialogVisible = true;
-    } catch (err: unknown) {
-      this.errorMessage = err instanceof Error ? err.message : "发起配对失败";
-    } finally {
-      this.isLoading = false;
-      this.notify();
+      const request = await this.connectionRepo.initiatePairing(host, this.deviceName, expectedServerId);
+      if (!request || selection !== this.targetSelection) return;
+      this.expiryTimer = setTimeout(() => {
+        if (selection !== this.targetSelection || this.canRetrySaving) return;
+        this.pairingExpired = true;
+        this.notify();
+      }, Math.max(0, Date.parse(request.expiresAt) - Date.now()));
+    } catch {
+      // The repository reports network and identity failures on the connection screen.
     }
   }
 
-  /**
-   * Handles selecting a discovered server from the list.
-   * If already paired, directly connects; otherwise initiates pairing (NET-12).
-   */
-  public async handleSelectDiscoveredServer(srv: DiscoveredServer): Promise<void> {
-    const existing = await this.sessionStore.getSession(srv.serverId);
-    if (existing) {
-      if (existing.hostUrl !== srv.hostUrl) {
-        await this.sessionStore.updateSessionHost(srv.serverId, srv.hostUrl);
-        existing.hostUrl = srv.hostUrl;
-      }
-      await this.connectSavedSession(existing);
-    } else {
-      await this.startPairing(srv.hostUrl);
-    }
+  public async handleSelectDiscoveredServer(server: DiscoveredServer): Promise<void> {
+    await this.startPairing(server.hostUrl, server.serverId);
+  }
+
+  public async retryPairingRequest(): Promise<void> {
+    const target = this.pairingTarget;
+    if (target) await this.startPairing(target.host, target.serverId);
   }
 
   public async confirmPairing(): Promise<void> {
-    if (!this.pairingCode || !/^\d{4}$/.test(this.pairingCode.trim())) {
-      this.errorMessage = "配对码必须为 4 位数字";
-      this.notify();
-      return;
-    }
+    if (!this.isPairingDialogVisible || this.isSubmittingCode || this.isPairingLocked ||
+        (this.pairingExpired && !this.canRetrySaving) || !/^[0-9]{4}$/.test(this.pairingCode)) return;
 
+    const selection = this.targetSelection;
+    this.lastSubmittedCode = this.pairingCode;
     this.isSubmittingCode = true;
-    this.isLoading = true;
     this.errorMessage = null;
     this.notify();
-
     try {
-      await this.connectionRepo.submitPairingCode(this.pairingCode.trim());
-      this.isPairingDialogVisible = false;
-      this.pairingCode = "";
-      this.lastSubmittedCode = "";
-      await this.refreshSavedSessions();
-    } catch (err: unknown) {
-      if (err instanceof Error && (err.message.includes("429") || err.message.includes("locked") || err.message.includes("锁定"))) {
-        this.errorMessage = "错误次数过多，配对已被锁定，请稍后重试";
-      } else {
-        this.errorMessage = err instanceof Error ? err.message : "配对失败，请重试";
+      await this.connectionRepo.submitPairingCode(this.pairingCode);
+      if (selection === this.targetSelection) this.resetPairingInput();
+    } catch (error) {
+      if (selection !== this.targetSelection) return;
+      if (error instanceof ApiError && error.status === 429) {
+        const body = error.errorBody as { lockedUntil?: string } | undefined;
+        const until = Date.parse(body?.lockedUntil ?? "");
+        const waitMs = Number.isFinite(until) ? Math.max(0, until - Date.now()) : 30000;
+        this.isPairingLocked = true;
+        this.errorMessage = `错误次数过多，配对已被锁定，请在 ${Math.ceil(waitMs / 1000)} 秒后重试。`;
+        this.unlockTimer = setTimeout(() => {
+          this.isPairingLocked = false;
+          this.pairingCode = "";
+          this.lastSubmittedCode = "";
+          this.errorMessage = null;
+          this.notify();
+        }, waitMs);
       }
+      this.canRetrySaving = this.connectionRepo.hasUnsavedPairing();
     } finally {
-      this.isSubmittingCode = false;
-      this.isLoading = false;
-      this.notify();
+      if (selection === this.targetSelection) {
+        this.isSubmittingCode = false;
+        this.notify();
+      }
     }
   }
+
   public cancelPairing(): void {
+    if (this.isSubmittingCode) return;
+    this.targetSelection++;
+    this.pairingTarget = null;
+    this.resetPairingInput();
     this.connectionRepo.cancelPairing();
-    this.isPairingDialogVisible = false;
+  }
+
+  private resetPairingInput(): void {
+    clearTimeout(this.expiryTimer);
+    clearTimeout(this.unlockTimer);
+    this.isPairingLocked = false;
+    this.pairingExpired = false;
+    this.canRetrySaving = false;
+    this.isSubmittingCode = false;
     this.pairingCode = "";
     this.lastSubmittedCode = "";
-    this.errorMessage = null;
-    this.notify();
   }
 
   public async connectSavedSession(session: PairedSession): Promise<void> {
-    this.isLoading = true;
-    this.errorMessage = null;
-    this.notify();
-
-    try {
-      const freshSession = await this.sessionStore.getSession(session.serverId);
-      await this.connectionRepo.connectWithSession(freshSession ?? session);
-    } catch (err: unknown) {
-      this.errorMessage = err instanceof Error ? err.message : "连接已保存电脑失败";
-      this.isLoading = false;
-      this.notify();
-    }
+    if (this.isSubmittingCode) return;
+    await this.connectionRepo.connectWithSession(session, true);
   }
 
   public async deleteSavedSession(serverId: string): Promise<void> {
-    await this.sessionStore.removeSession(serverId);
-    await this.refreshSavedSessions();
+    const lifecycle = this.lifecycle;
+    if (this.connectionRepo.getState().session?.serverId === serverId) this.connectionRepo.disconnect();
+    try {
+      await this.sessionStore.removeSession(serverId);
+      if (lifecycle === this.lifecycle) await this.refreshSavedSessions();
+    } catch (error) {
+      if (lifecycle !== this.lifecycle) return;
+      this.errorMessage = `无法忘记电脑：${String(error)}`;
+      this.notify();
+    }
   }
 }

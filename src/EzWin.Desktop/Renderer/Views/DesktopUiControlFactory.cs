@@ -1,8 +1,8 @@
-using Windows.UI;
-using Microsoft.UI;
-using Microsoft.UI.Text;
+using System.ComponentModel;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 
@@ -10,755 +10,431 @@ namespace EzWin.Desktop.Renderer;
 
 public static class DesktopUiControlFactory
 {
-    /// <summary>
-    /// 获取声明式 UI 模型到 WinUI 3 控件的强类型描述符（可在无 UI 线程/无 XAML 上下文的测试中验证）。
-    /// </summary>
-    public static DesktopUiControlDescriptor Describe(UiElementModel model)
-    {
-        return model != null
-            ? model.DescribeControl()
-            : new DesktopUiControlDescriptor(typeof(TextBlock), nameof(TextBlock), "Unknown", null!);
-    }
-
-    /// <summary>
-    /// 构造真实的 WinUI 3 UIElement 控件树（需在 WinUI 3 线程及 XAML 运行时上下文中调用）。
-    /// </summary>
     public static UIElement CreateWinUiElement(UiElementModel model)
     {
-        var element = model switch
+        FrameworkElement element = model switch
         {
-            SectionElementModel sec => CreateWinUiSection(sec),
-            RowElementModel row => CreateWinUiRow(row),
-            ColumnElementModel col => CreateWinUiColumn(col),
-            TextElementModel txt => CreateWinUiText(txt),
-            ImageElementModel img => CreateWinUiImage(img),
-            ProgressElementModel prog => CreateWinUiProgress(prog),
-            ButtonElementModel btn => CreateWinUiButton(btn),
-            InputElementModel inp => CreateWinUiInput(inp),
-            SwitchElementModel sw => CreateWinUiSwitch(sw),
-            SelectElementModel sel => CreateWinUiSelect(sel),
-            SliderElementModel sl => CreateWinUiSlider(sl),
-            _ => new TextBlock { Text = "[Unknown UI Element]" }
+            SectionElementModel section => CreateSection(section),
+            RowElementModel row => CreateRow(row),
+            ColumnElementModel column => CreateColumn(column),
+            TextElementModel text => CreateText(text),
+            ImageElementModel image => CreateImage(image),
+            ProgressElementModel progress => CreateProgress(progress),
+            ButtonElementModel button => CreateButton(button),
+            InputElementModel input => CreateInput(input),
+            SwitchElementModel toggle => CreateSwitch(toggle),
+            SelectElementModel select => CreateSelect(select),
+            SliderElementModel slider => CreateSlider(slider),
+            _ => throw new NotSupportedException($"不支持的控件：{model.GetType().Name}")
         };
-
-        if (element is FrameworkElement fe)
+        Bind(element, model, property =>
         {
-            fe.Visibility = model.IsVisible ? Visibility.Visible : Visibility.Collapsed;
-        }
-
-        if (element is Control ctrl)
-        {
-            ctrl.IsEnabled = model.IsEnabled;
-        }
-
-        model.PropertyChanged += (_, e) =>
-        {
-            void SyncState()
-            {
-                if (e.PropertyName == nameof(model.IsVisible) && element is FrameworkElement targetFe)
-                {
-                    targetFe.Visibility = model.IsVisible ? Visibility.Visible : Visibility.Collapsed;
-                }
-                if (e.PropertyName is nameof(model.IsEnabled) or nameof(model.IsEffectivelyEnabled) && element is Control targetCtrl)
-                {
-                    targetCtrl.IsEnabled = model.IsEnabled;
-                }
-            }
-
-            if (element.DispatcherQueue != null)
-            {
-                element.DispatcherQueue.TryEnqueue(SyncState);
-            }
-            else
-            {
-                SyncState();
-            }
-        };
-
+            if (property is null or nameof(model.IsVisible))
+                element.Visibility = model.IsVisible ? Visibility.Visible : Visibility.Collapsed;
+            if (element is Control control && property is null or nameof(model.IsEnabled) or nameof(model.IsEffectivelyEnabled))
+                control.IsEnabled = model.IsEnabled;
+        });
         return element;
     }
+
     public static UIElement CreateControl(UiElementModel model) => CreateWinUiElement(model);
 
     [Obsolete("Use CreateWinUiElement instead.")]
     public static UIElement CreateWpfElement(UiElementModel model) => CreateWinUiElement(model);
 
-    private static UIElement CreateWinUiSection(SectionElementModel model)
+    // Models are updated on the window thread. An unloaded visual tree must not be retained by its model.
+    private static void Bind(FrameworkElement element, UiElementModel model, Action<string?> update)
     {
-        var container = new StackPanel { Margin = new Thickness(0, 4, 0, 8) };
-        foreach (var child in model.Children)
+        PropertyChangedEventHandler handler = (_, e) => update(e.PropertyName);
+        update(null);
+        element.Loaded += (_, _) =>
         {
-            container.Children.Add(CreateWinUiElement(child));
-        }
+            update(null);
+            model.PropertyChanged += handler;
+        };
+        element.Unloaded += (_, _) => model.PropertyChanged -= handler;
+    }
 
+    private static FrameworkElement CreateSection(SectionElementModel model)
+    {
+        var body = new StackPanel { Spacing = 8 };
+        foreach (var child in model.Children)
+            body.Children.Add(CreateWinUiElement(child));
         if (model.Collapsible)
         {
-            var collapsibleBorder = new Border
+            var expander = new Expander { Header = model.Title ?? "详细信息", Content = body, HorizontalAlignment = HorizontalAlignment.Stretch };
+            expander.Expanding += (_, _) => model.IsCollapsed = false;
+            expander.Collapsed += (_, _) => model.IsCollapsed = true;
+            Bind(expander, model, property =>
             {
-                BorderBrush = new SolidColorBrush(Colors.LightGray),
-                BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(6),
-                Padding = new Thickness(12, 8, 12, 8),
-                Margin = new Thickness(0, 4, 0, 8),
-                Background = new SolidColorBrush(global::Windows.UI.Color.FromArgb(255, 248, 250, 252)),
-                HorizontalAlignment = HorizontalAlignment.Stretch
-            };
-
-            var collapsibleStack = new StackPanel { HorizontalAlignment = HorizontalAlignment.Stretch };
-            string FormatHeaderText(bool collapsed) =>
-                $"{(collapsed ? "▶" : "▼")}  {model.Title ?? "Section"}";
-
-            var toggleBtn = new Button
-            {
-                Content = FormatHeaderText(model.IsCollapsed),
-                HorizontalAlignment = HorizontalAlignment.Stretch,
-                HorizontalContentAlignment = HorizontalAlignment.Left,
-                Background = new SolidColorBrush(Colors.Transparent),
-                BorderThickness = new Thickness(0),
-                FontWeight = FontWeights.SemiBold,
-                Padding = new Thickness(4, 4, 4, 4)
-            };
-
-            container.Visibility = model.IsCollapsed ? Visibility.Collapsed : Visibility.Visible;
-
-            toggleBtn.Click += (_, _) =>
-            {
-                model.ToggleCollapse();
-                toggleBtn.Content = FormatHeaderText(model.IsCollapsed);
-                container.Visibility = model.IsCollapsed ? Visibility.Collapsed : Visibility.Visible;
-            };
-
-            model.PropertyChanged += (_, e) =>
-            {
-                if (e.PropertyName is nameof(model.IsCollapsed) or nameof(model.Title))
-                {
-                    toggleBtn.DispatcherQueue?.TryEnqueue(() =>
-                    {
-                        toggleBtn.Content = FormatHeaderText(model.IsCollapsed);
-                        container.Visibility = model.IsCollapsed ? Visibility.Collapsed : Visibility.Visible;
-                    });
-                }
-            };
-
-            collapsibleStack.Children.Add(toggleBtn);
-            collapsibleStack.Children.Add(container);
-            collapsibleBorder.Child = collapsibleStack;
-            return collapsibleBorder;
-        }
-
-        var border = new Border
-        {
-            BorderBrush = new SolidColorBrush(Colors.LightGray),
-            BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(4),
-            Padding = new Thickness(12, 8, 12, 8),
-            Margin = new Thickness(0, 4, 0, 8)
-        };
-
-        var groupStack = new StackPanel();
-        if (!string.IsNullOrWhiteSpace(model.Title))
-        {
-            groupStack.Children.Add(new TextBlock
-            {
-                Text = model.Title,
-                FontWeight = FontWeights.SemiBold,
-                Margin = new Thickness(0, 0, 0, 8)
+                if (property is null or nameof(model.IsCollapsed)) expander.IsExpanded = !model.IsCollapsed;
             });
+            return expander;
         }
-        groupStack.Children.Add(container);
-        border.Child = groupStack;
-        return border;
+        if (string.IsNullOrWhiteSpace(model.Title)) return body;
+        var group = new StackPanel { Spacing = 8 };
+        group.Children.Add(new TextBlock { Text = model.Title, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
+        group.Children.Add(body);
+        return group;
     }
 
-    private static UIElement CreateWinUiRow(RowElementModel model)
+    private static FrameworkElement CreateRow(RowElementModel model)
     {
-        var panel = new StackPanel
+        var gap = Gap(model.Gap);
+        var alignment = model.Align switch
+        {
+            "start" => VerticalAlignment.Top,
+            "end" => VerticalAlignment.Bottom,
+            "stretch" => VerticalAlignment.Stretch,
+            _ => VerticalAlignment.Center
+        };
+        if (model.Children.Count > 1 && model.Justify is "space-between" or "space-around")
+        {
+            var grid = new Grid { ColumnSpacing = gap };
+            bool around = model.Justify == "space-around";
+            void Spacer(double weight) => grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(weight, GridUnitType.Star) });
+            if (around) Spacer(0.5);
+            foreach (var child in model.Children)
+            {
+                var element = (FrameworkElement)CreateWinUiElement(child);
+                element.VerticalAlignment = alignment;
+                Grid.SetColumn(element, grid.ColumnDefinitions.Count);
+                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                grid.Children.Add(element);
+                Spacer(1);
+            }
+            grid.ColumnDefinitions.RemoveAt(grid.ColumnDefinitions.Count - 1);
+            if (around) Spacer(0.5);
+            return grid;
+        }
+        var row = new StackPanel
         {
             Orientation = Orientation.Horizontal,
-            Margin = new Thickness(0, 4, 0, 4)
+            Spacing = gap,
+            HorizontalAlignment = model.Justify switch
+            {
+                "center" or "space-around" => HorizontalAlignment.Center,
+                "end" => HorizontalAlignment.Right,
+                _ => HorizontalAlignment.Left
+            }
         };
         foreach (var child in model.Children)
         {
-            var element = CreateWinUiElement(child);
-            if (element is FrameworkElement fe)
-            {
-                fe.Margin = new Thickness(4, 0, 4, 0);
-            }
-            panel.Children.Add(element);
+            var element = (FrameworkElement)CreateWinUiElement(child);
+            element.VerticalAlignment = alignment;
+            row.Children.Add(element);
         }
-        return panel;
+        return row;
     }
 
-    private static UIElement CreateWinUiColumn(ColumnElementModel model)
+    private static StackPanel CreateColumn(ColumnElementModel model)
     {
-        var panel = new StackPanel
-        {
-            Orientation = Orientation.Vertical,
-            Margin = new Thickness(0, 4, 0, 4)
-        };
+        var column = new StackPanel { Spacing = Gap(model.Gap) };
         foreach (var child in model.Children)
         {
-            var element = CreateWinUiElement(child);
-            if (element is FrameworkElement fe)
+            var element = (FrameworkElement)CreateWinUiElement(child);
+            element.HorizontalAlignment = model.Align switch
             {
-                fe.Margin = new Thickness(0, 4, 0, 4);
-            }
-            panel.Children.Add(element);
+                "start" => HorizontalAlignment.Left,
+                "center" => HorizontalAlignment.Center,
+                "end" => HorizontalAlignment.Right,
+                _ => HorizontalAlignment.Stretch
+            };
+            column.Children.Add(element);
         }
-        return panel;
+        return column;
     }
 
-    private static UIElement CreateWinUiText(TextElementModel model)
-    {
-        var tb = new TextBlock
-        {
-            Text = model.ResolvedText,
-            Margin = new Thickness(0, 2, 0, 2)
-        };
-        if (model.Variant == "title")
-        {
-            tb.FontSize = 18;
-            tb.FontWeight = FontWeights.Bold;
-        }
-        else if (model.Variant == "subtitle")
-        {
-            tb.FontSize = 14;
-            tb.FontWeight = FontWeights.Medium;
-        }
-        else if (model.Variant == "caption")
-        {
-            tb.FontSize = 10;
-        }
+    private static double Gap(string? gap) => gap switch { "sm" => 4, "lg" => 12, _ => 8 };
 
-        model.PropertyChanged += (_, e) =>
+    private static FrameworkElement CreateText(TextElementModel model)
+    {
+        var text = new TextBlock { TextWrapping = TextWrapping.Wrap };
+        switch (model.Variant)
         {
-            if (e.PropertyName == nameof(model.ResolvedText))
-            {
-                tb.DispatcherQueue?.TryEnqueue(() => tb.Text = model.ResolvedText);
-            }
-        };
-        return tb;
+            case "title": text.FontSize = 18; text.FontWeight = Microsoft.UI.Text.FontWeights.Bold; break;
+            case "subtitle": text.FontWeight = Microsoft.UI.Text.FontWeights.SemiBold; break;
+            case "caption": text.FontSize = 12; ApplyBrush("TextFillColorSecondaryBrush", brush => text.Foreground = brush); break;
+            case "badge": text.FontSize = 12; text.FontWeight = Microsoft.UI.Text.FontWeights.SemiBold; break;
+        }
+        Bind(text, model, property =>
+        {
+            if (property is null or nameof(model.ResolvedText)) text.Text = model.ResolvedText;
+        });
+        if (model.Variant != "badge") return text;
+        var badge = new Border { CornerRadius = new CornerRadius(10), Padding = new Thickness(8, 2, 8, 2), Child = text, HorizontalAlignment = HorizontalAlignment.Left };
+        ApplyBrush("SubtleFillColorSecondaryBrush", brush => badge.Background = brush);
+        return badge;
     }
 
-    private static UIElement CreateWinUiImage(ImageElementModel model)
+    private static FrameworkElement CreateImage(ImageElementModel model)
     {
-        double dimension = model.Size?.ToLowerInvariant() switch
+        var size = model.Size switch { "sm" => 40, "lg" => 96, _ => 64 };
+        var placeholder = CreateIcon(model.Icon ?? "music", 24);
+        var image = new Image { Stretch = Stretch.UniformToFill, Visibility = Visibility.Collapsed };
+        var grid = new Grid { Children = { placeholder, image } };
+        var border = new Border { Width = size, Height = size, CornerRadius = new CornerRadius(model.Rounded ? size / 2d : 8), Child = grid };
+        ApplyBrush("SubtleFillColorSecondaryBrush", brush => border.Background = brush);
+        string? currentSource = null;
+        Bind(border, model, property =>
         {
-            "sm" => 40,
-            "lg" => 96,
-            _ => 64
-        };
-
-        var border = new Border
-        {
-            Width = dimension,
-            Height = dimension,
-            CornerRadius = new CornerRadius(model.Rounded ? dimension / 2 : 8),
-            Background = new SolidColorBrush(Color.FromArgb(255, 0xF1, 0xF5, 0xF9)),
-            Margin = new Thickness(4)
-        };
-
-        var grid = new Grid();
-
-        var placeholder = new TextBlock
-        {
-            Text = model.PlaceholderSymbol,
-            FontSize = 24,
-            HorizontalAlignment = HorizontalAlignment.Center,
-            VerticalAlignment = VerticalAlignment.Center,
-            Visibility = model.HasValidImageUri ? Visibility.Collapsed : Visibility.Visible
-        };
-
-        var image = new Image
-        {
-            Width = dimension,
-            Height = dimension,
-            Stretch = Stretch.UniformToFill,
-            Visibility = model.HasValidImageUri ? Visibility.Visible : Visibility.Collapsed
-        };
-
-        if (model.HasValidImageUri && Uri.TryCreate(model.ResolvedSource, UriKind.Absolute, out var uri))
-        {
-            image.Source = new BitmapImage(uri);
-        }
-
-        grid.Children.Add(placeholder);
-        grid.Children.Add(image);
-        border.Child = grid;
-
-        void UpdateVisual()
-        {
-            placeholder.Text = model.PlaceholderSymbol;
-            if (model.HasValidImageUri && Uri.TryCreate(model.ResolvedSource, UriKind.Absolute, out var updatedUri))
+            if (property is null or nameof(model.Icon)) placeholder.Glyph = IconGlyph(model.Icon ?? "music");
+            if (property is not (null or nameof(model.ResolvedSource)) || model.ResolvedSource == currentSource) return;
+            currentSource = model.ResolvedSource;
+            image.Source = null;
+            image.Visibility = Visibility.Collapsed;
+            placeholder.Visibility = Visibility.Visible;
+            if (!Uri.TryCreate(currentSource, UriKind.Absolute, out var uri) || (uri.Scheme != "http" && uri.Scheme != "https")) return;
+            var bitmap = new BitmapImage();
+            bitmap.ImageOpened += (_, _) =>
             {
-                image.Source = new BitmapImage(updatedUri);
+                if (!ReferenceEquals(image.Source, bitmap)) return;
                 image.Visibility = Visibility.Visible;
                 placeholder.Visibility = Visibility.Collapsed;
-            }
-            else
-            {
-                image.Source = null;
-                image.Visibility = Visibility.Collapsed;
-                placeholder.Visibility = Visibility.Visible;
-            }
-        }
-
-        model.PropertyChanged += (_, e) =>
+            };
+            image.Source = bitmap;
+            bitmap.UriSource = uri;
+        });
+        border.Unloaded += (_, _) =>
         {
-            if (e.PropertyName == nameof(model.ResolvedSource) ||
-                e.PropertyName == nameof(model.HasValidImageUri) ||
-                e.PropertyName == nameof(model.PlaceholderSymbol) ||
-                e.PropertyName == nameof(model.Icon))
-            {
-                border.DispatcherQueue?.TryEnqueue(UpdateVisual);
-            }
+            currentSource = null;
+            image.Source = null;
         };
-
         return border;
     }
 
-    private static UIElement CreateWinUiProgress(ProgressElementModel model)
+    private static FrameworkElement CreateProgress(ProgressElementModel model)
     {
-        var root = new StackPanel
+        var bar = new ProgressBar();
+        var root = WithValueLabel(bar, out var label, out var value);
+        Bind(root, model, property =>
         {
-            Orientation = Orientation.Vertical,
-            Margin = new Thickness(0, 4, 0, 4)
-        };
-
-        var headerGrid = new Grid
-        {
-            Margin = new Thickness(0, 0, 0, 4)
-        };
-        headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-
-        var labelTb = new TextBlock
-        {
-            Text = model.Label ?? string.Empty,
-            FontWeight = FontWeights.Medium,
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        Grid.SetColumn(labelTb, 0);
-
-        var valueTb = new TextBlock
-        {
-            Text = model.FormattedProgressText,
-            HorizontalAlignment = HorizontalAlignment.Right,
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        Grid.SetColumn(valueTb, 1);
-
-        headerGrid.Children.Add(labelTb);
-        headerGrid.Children.Add(valueTb);
-        root.Children.Add(headerGrid);
-
-        var pb = new ProgressBar
-        {
-            Maximum = model.Max,
-            Value = model.ResolvedValue,
-            Height = 16,
-            HorizontalAlignment = HorizontalAlignment.Stretch,
-            Margin = new Thickness(0, 2, 0, 2)
-        };
-
-        model.PropertyChanged += (_, e) =>
-        {
-            if (e.PropertyName == nameof(model.ResolvedValue))
+            if (property is null or nameof(model.Label)) label.Text = model.Label ?? string.Empty;
+            if (property is null or nameof(model.FormattedProgressText))
             {
-                pb.DispatcherQueue?.TryEnqueue(() => pb.Value = model.ResolvedValue);
+                bar.Maximum = Math.Max(1, model.Max);
+                bar.Value = Math.Clamp(model.ResolvedValue, 0, bar.Maximum);
+                value.Text = model.FormattedProgressText;
             }
-            if (e.PropertyName == nameof(model.Max))
-            {
-                pb.DispatcherQueue?.TryEnqueue(() => pb.Maximum = model.Max);
-            }
-            if (e.PropertyName == nameof(model.FormattedProgressText) ||
-                e.PropertyName == nameof(model.ResolvedValue) ||
-                e.PropertyName == nameof(model.Max))
-            {
-                valueTb.DispatcherQueue?.TryEnqueue(() => valueTb.Text = model.FormattedProgressText);
-            }
-            if (e.PropertyName == nameof(model.Label) || e.PropertyName == nameof(model.ResolvedLabel))
-            {
-                labelTb.DispatcherQueue?.TryEnqueue(() => labelTb.Text = model.Label ?? string.Empty);
-            }
-        };
-
-        root.Children.Add(pb);
+        });
         return root;
     }
 
-    private static UIElement CreateWinUiButton(ButtonElementModel model)
+    private static FrameworkElement CreateButton(ButtonElementModel model)
     {
-        var btn = new Button
+        var label = new TextBlock { VerticalAlignment = VerticalAlignment.Center };
+        var icon = CreateIcon(null);
+        var content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Children = { icon, label } };
+        var button = new Button { Content = content };
+        if (model.Variant == "primary" && Application.Current.Resources.TryGetValue("AccentButtonStyle", out var style) && style is Style accent)
+            button.Style = accent;
+        else if (model.Variant == "danger")
+            ApplyBrush("SystemFillColorCriticalBrush", brush => button.Foreground = brush);
+        bool confirming = false;
+        void SyncButton()
         {
-            Content = model.DisplayContent,
-            IsEnabled = model.IsEnabled && !model.IsLoading,
-            Margin = new Thickness(4),
-            Padding = new Thickness(8, 4, 8, 4)
-        };
-        btn.Click += async (_, _) => await model.ExecuteAsync();
-
-        model.PropertyChanged += (_, e) =>
-        {
-            btn.DispatcherQueue?.TryEnqueue(() =>
-            {
-                btn.Content = model.DisplayContent;
-                btn.IsEnabled = model.IsEnabled && !model.IsLoading;
-            });
-        };
-        return btn;
-    }
-
-    private static UIElement CreateWinUiInput(InputElementModel model)
-    {
-        var isUpdatingFromModel = false;
-        if (string.Equals(model.InputType, "password", StringComparison.OrdinalIgnoreCase))
-        {
-            var pb = new PasswordBox
-            {
-                Header = string.IsNullOrWhiteSpace(model.Label) ? null : model.Label,
-                Password = model.CurrentText,
-                PlaceholderText = model.Placeholder ?? string.Empty,
-                HorizontalAlignment = HorizontalAlignment.Stretch,
-                Margin = new Thickness(4),
-                MinWidth = 120
-            };
-            pb.PasswordChanged += (_, _) =>
-            {
-                if (isUpdatingFromModel) return;
-                model.CurrentText = pb.Password;
-            };
-            if (!string.IsNullOrWhiteSpace(model.Command))
-            {
-                pb.KeyDown += (_, e) =>
-                {
-                    if (e.Key == global::Windows.System.VirtualKey.Enter)
-                    {
-                        _ = model.SubmitAsync();
-                    }
-                };
-            }
-            model.PropertyChanged += (_, e) =>
-            {
-                void UpdatePassword()
-                {
-                    if (e.PropertyName == nameof(model.Label))
-                    {
-                        pb.Header = string.IsNullOrWhiteSpace(model.Label) ? null : model.Label;
-                    }
-                    if (e.PropertyName is nameof(model.CurrentText) or nameof(model.Value))
-                    {
-                        if (pb.Password != model.CurrentText)
-                        {
-                            isUpdatingFromModel = true;
-                            try
-                            {
-                                pb.Password = model.CurrentText ?? string.Empty;
-                            }
-                            finally
-                            {
-                                isUpdatingFromModel = false;
-                            }
-                        }
-                    }
-                }
-
-                if (pb.DispatcherQueue != null)
-                {
-                    pb.DispatcherQueue.TryEnqueue(UpdatePassword);
-                }
-                else
-                {
-                    UpdatePassword();
-                }
-            };
-            return pb;
+            var iconName = model.ResolvedIcon;
+            icon.Glyph = IconGlyph(iconName);
+            icon.Visibility = !model.IsLoading && !string.IsNullOrWhiteSpace(iconName) ? Visibility.Visible : Visibility.Collapsed;
+            var text = model.IsLoading ? "执行中…" : model.Label ?? (icon.Visibility == Visibility.Visible ? string.Empty : model.Command ?? "执行");
+            label.Text = text;
+            label.Visibility = text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+            AutomationProperties.SetName(button, model.Label ?? model.ResolvedIcon ?? model.Command ?? "执行");
+            button.IsEnabled = model.IsEnabled && !confirming;
         }
-
-        var tb = new TextBox
+        button.Click += async (_, _) =>
         {
-            Header = string.IsNullOrWhiteSpace(model.Label) ? null : model.Label,
-            Text = model.CurrentText,
-            PlaceholderText = model.Placeholder ?? string.Empty,
-            HorizontalAlignment = HorizontalAlignment.Stretch,
-            Margin = new Thickness(4),
-            MinWidth = 120
-        };
-        tb.TextChanged += (_, _) =>
-        {
-            if (isUpdatingFromModel) return;
-            model.CurrentText = tb.Text;
-        };
-        if (!string.IsNullOrWhiteSpace(model.Command))
-        {
-            tb.KeyDown += (_, e) =>
+            if (!model.IsEnabled || confirming) return;
+            if (!string.IsNullOrWhiteSpace(model.ConfirmText))
             {
-                if (e.Key == global::Windows.System.VirtualKey.Enter)
-                {
-                    _ = model.SubmitAsync();
-                }
-            };
-        }
-        model.PropertyChanged += (_, e) =>
-        {
-            void UpdateText()
-            {
-                if (e.PropertyName == nameof(model.Label))
-                {
-                    tb.Header = string.IsNullOrWhiteSpace(model.Label) ? null : model.Label;
-                }
-                if (e.PropertyName is nameof(model.CurrentText) or nameof(model.Value))
-                {
-                    if (tb.Text != model.CurrentText)
-                    {
-                        isUpdatingFromModel = true;
-                        try
-                        {
-                            tb.Text = model.CurrentText ?? string.Empty;
-                        }
-                        finally
-                        {
-                            isUpdatingFromModel = false;
-                        }
-                    }
-                }
-            }
-
-            if (tb.DispatcherQueue != null)
-            {
-                tb.DispatcherQueue.TryEnqueue(UpdateText);
-            }
-            else
-            {
-                UpdateText();
-            }
-        };
-        return tb;
-    }
-
-    private static UIElement CreateWinUiSwitch(SwitchElementModel model)
-    {
-        var isUpdatingFromModel = false;
-        var toggle = new ToggleSwitch
-        {
-            Header = model.Label,
-            IsOn = model.IsChecked,
-            Margin = new Thickness(4)
-        };
-        toggle.Toggled += async (_, _) =>
-        {
-            if (isUpdatingFromModel) return;
-            if (toggle.IsOn != model.IsChecked)
-            {
-                await model.ToggleAsync(toggle.IsOn);
-            }
-        };
-
-        model.PropertyChanged += (_, e) =>
-        {
-            void UpdateSwitch()
-            {
-                if (e.PropertyName == nameof(model.IsChecked))
-                {
-                    if (toggle.IsOn != model.IsChecked)
-                    {
-                        isUpdatingFromModel = true;
-                        try
-                        {
-                            toggle.IsOn = model.IsChecked;
-                        }
-                        finally
-                        {
-                            isUpdatingFromModel = false;
-                        }
-                    }
-                }
-                if (e.PropertyName == nameof(model.Label))
-                {
-                    toggle.Header = model.Label;
-                }
-            }
-
-            if (toggle.DispatcherQueue != null)
-            {
-                toggle.DispatcherQueue.TryEnqueue(UpdateSwitch);
-            }
-            else
-            {
-                UpdateSwitch();
-            }
-        };
-        return toggle;
-    }
-
-    private static UIElement CreateWinUiSelect(SelectElementModel model)
-    {
-        var isUpdatingFromModel = false;
-        var combo = new ComboBox
-        {
-            Header = string.IsNullOrWhiteSpace(model.Label) ? null : model.Label,
-            HorizontalAlignment = HorizontalAlignment.Stretch,
-            DisplayMemberPath = "Label",
-            SelectedValuePath = "Value",
-            ItemsSource = model.Options,
-            SelectedValue = model.SelectedValue,
-            Margin = new Thickness(4),
-            MinWidth = 140
-        };
-        combo.SelectionChanged += async (_, _) =>
-        {
-            if (isUpdatingFromModel) return;
-            if (combo.SelectedValue is string val && val != model.SelectedValue)
-            {
-                await model.SelectAsync(val);
-            }
-        };
-
-        model.PropertyChanged += (_, e) =>
-        {
-            void UpdateSelect()
-            {
-                isUpdatingFromModel = true;
+                if (button.XamlRoot == null) return;
+                confirming = true;
+                SyncButton();
                 try
                 {
-                    if (e.PropertyName == nameof(model.Label))
+                    var dialog = new ContentDialog
                     {
-                        combo.Header = string.IsNullOrWhiteSpace(model.Label) ? null : model.Label;
-                    }
-                    if (e.PropertyName == nameof(model.Options))
-                    {
-                        combo.ItemsSource = null;
-                        combo.ItemsSource = model.Options;
-                        combo.SelectedValue = model.SelectedValue;
-                    }
-                    if (e.PropertyName == nameof(model.SelectedValue))
-                    {
-                        if (combo.SelectedValue as string != model.SelectedValue)
-                        {
-                            combo.SelectedValue = model.SelectedValue;
-                        }
-                    }
+                        XamlRoot = button.XamlRoot, Title = model.Label ?? "确认操作", Content = model.ConfirmText,
+                        PrimaryButtonText = "确认", CloseButtonText = "取消", DefaultButton = ContentDialogButton.Close
+                    };
+                    if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
                 }
                 finally
                 {
-                    isUpdatingFromModel = false;
+                    confirming = false;
+                    SyncButton();
                 }
             }
-
-            if (combo.DispatcherQueue != null)
-            {
-                combo.DispatcherQueue.TryEnqueue(UpdateSelect);
-            }
-            else
-            {
-                UpdateSelect();
-            }
+            await model.ConfirmAndExecuteAsync();
         };
+        Bind(button, model, property =>
+        {
+            if (property is null or nameof(model.DisplayContent) or nameof(model.IsEnabled)) SyncButton();
+        });
+        return button;
+    }
+
+    private static FrameworkElement CreateInput(InputElementModel model)
+    {
+        Control input;
+        Action syncText;
+        if (model.InputType == "password")
+        {
+            var password = new PasswordBox { Header = model.Label, PlaceholderText = model.Placeholder ?? string.Empty };
+            password.PasswordChanged += (_, _) => model.CurrentText = password.Password;
+            input = password;
+            syncText = () => { if (password.Password != model.CurrentText) password.Password = model.CurrentText; };
+        }
+        else
+        {
+            var text = new TextBox { Header = model.Label, PlaceholderText = model.Placeholder ?? string.Empty };
+            if (model.InputType == "number")
+                text.InputScope = new InputScope { Names = { new InputScopeName { NameValue = InputScopeNameValue.Number } } };
+            text.TextChanged += (_, _) => model.CurrentText = text.Text;
+            input = text;
+            syncText = () => { if (text.Text != model.CurrentText) text.Text = model.CurrentText; };
+        }
+        input.MinWidth = 120;
+        var error = new TextBlock { TextWrapping = TextWrapping.Wrap };
+        ApplyBrush("SystemFillColorCriticalBrush", brush => error.Foreground = brush);
+        var root = new StackPanel { Spacing = 4, Children = { input, error } };
+        if (!string.IsNullOrWhiteSpace(model.Command))
+        {
+            input.KeyDown += async (_, args) =>
+            {
+                if (args.Key != global::Windows.System.VirtualKey.Enter) return;
+                args.Handled = true;
+                await model.SubmitAsync();
+            };
+        }
+        Bind(root, model, property =>
+        {
+            if (property is null or nameof(model.CurrentText)) syncText();
+            if (property is null or nameof(model.IsEnabled)) input.IsEnabled = model.IsEnabled;
+            if (property is null or nameof(model.ValidationError))
+            {
+                error.Text = model.ValidationError ?? string.Empty;
+                error.Visibility = model.ValidationError == null ? Visibility.Collapsed : Visibility.Visible;
+            }
+        });
+        return root;
+    }
+
+    private static ToggleSwitch CreateSwitch(SwitchElementModel model)
+    {
+        var toggle = new ToggleSwitch { Header = model.Label };
+        toggle.Toggled += async (_, _) =>
+        {
+            if (toggle.IsOn != model.IsChecked) await model.ToggleAsync(toggle.IsOn);
+        };
+        Bind(toggle, model, property =>
+        {
+            if (property is null or nameof(model.IsChecked)) toggle.IsOn = model.IsChecked;
+        });
+        return toggle;
+    }
+
+    private static ComboBox CreateSelect(SelectElementModel model)
+    {
+        var combo = new ComboBox
+        {
+            Header = model.Label, HorizontalAlignment = HorizontalAlignment.Stretch, MinWidth = 120,
+            DisplayMemberPath = "Label", SelectedValuePath = "Value"
+        };
+        bool syncing = false;
+        void SyncSelection(bool syncOptions)
+        {
+            syncing = true;
+            try
+            {
+                if (syncOptions) combo.ItemsSource = model.Options;
+                combo.SelectedValue = model.SelectedValue;
+            }
+            finally { syncing = false; }
+        }
+        combo.SelectionChanged += async (_, _) =>
+        {
+            if (syncing || combo.SelectedValue is not string value || value == model.SelectedValue) return;
+            var request = model.SelectAsync(value);
+            SyncSelection(false);
+            await request;
+        };
+        Bind(combo, model, property =>
+        {
+            if (property is null or nameof(model.Options) or nameof(model.SelectedValue))
+                SyncSelection(property is null or nameof(model.Options));
+        });
         return combo;
     }
 
-    private static UIElement CreateWinUiSlider(SliderElementModel model)
+    private static FrameworkElement CreateSlider(SliderElementModel model)
     {
-        var isUpdatingFromModel = false;
-        var root = new StackPanel
-        {
-            Orientation = Orientation.Vertical,
-            Margin = new Thickness(4)
-        };
-
-        var headerGrid = new Grid
-        {
-            Margin = new Thickness(0, 0, 0, 4)
-        };
-        headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-
-        var labelTb = new TextBlock
-        {
-            Text = model.Label ?? string.Empty,
-            FontWeight = FontWeights.Medium,
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        Grid.SetColumn(labelTb, 0);
-
-        var valueTb = new TextBlock
-        {
-            Text = model.FormattedValueText,
-            HorizontalAlignment = HorizontalAlignment.Right,
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        Grid.SetColumn(valueTb, 1);
-
-        headerGrid.Children.Add(labelTb);
-        headerGrid.Children.Add(valueTb);
-        root.Children.Add(headerGrid);
-
         var slider = new Slider
         {
-            Minimum = model.Min,
-            Maximum = model.Max,
-            StepFrequency = model.Step,
-            Value = model.CurrentValue,
-            HorizontalAlignment = HorizontalAlignment.Stretch,
-            Margin = new Thickness(0, 2, 0, 2),
-            MinWidth = 160
+            Minimum = model.Min, Maximum = model.Max, StepFrequency = model.Step,
+            MinWidth = 140
         };
-
-        slider.ValueChanged += async (_, e) =>
+        AutomationProperties.SetName(slider, model.Label ?? model.Command ?? "滑块");
+        var root = WithValueLabel(slider, out var label, out var value);
+        label.Text = model.Label ?? string.Empty;
+        bool syncing = false;
+        slider.ValueChanged += async (_, args) =>
         {
-            if (isUpdatingFromModel) return;
-            if (model.IsDragging)
-            {
-                model.OnDragDelta(e.NewValue);
-            }
-            else
-            {
-                await model.SubmitValueAsync(e.NewValue);
-            }
+            if (syncing) return;
+            if (model.IsDragging) model.OnDragDelta(args.NewValue);
+            else await model.SubmitValueAsync(args.NewValue);
         };
-
-        slider.PointerPressed += (_, _) => model.OnDragStart();
-        slider.PointerReleased += async (_, _) => await model.OnDragEndAsync(slider.Value);
-        slider.PointerCaptureLost += async (_, _) => await model.OnDragEndAsync(slider.Value);
-
-        model.PropertyChanged += (_, e) =>
+        slider.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler((_, _) => model.OnDragStart()), true);
+        async void EndDrag(object sender, PointerRoutedEventArgs args)
         {
-            void UpdateSlider()
+            if (model.IsDragging) await model.OnDragEndAsync(slider.Value);
+        }
+        slider.AddHandler(UIElement.PointerReleasedEvent, new PointerEventHandler(EndDrag), true);
+        slider.PointerCaptureLost += EndDrag;
+        Bind(root, model, property =>
+        {
+            if (property is null or nameof(model.IsEnabled)) slider.IsEnabled = model.IsEnabled;
+            if (property is null or nameof(model.CurrentValue))
             {
-                if (e.PropertyName == nameof(model.CurrentValue) && !model.IsDragging)
-                {
-                    if (Math.Abs(slider.Value - model.CurrentValue) > 1e-4)
-                    {
-                        isUpdatingFromModel = true;
-                        try
-                        {
-                            slider.Value = model.CurrentValue;
-                        }
-                        finally
-                        {
-                            isUpdatingFromModel = false;
-                        }
-                    }
-                }
-                if (e.PropertyName == nameof(model.FormattedValueText) || e.PropertyName == nameof(model.CurrentValue))
-                {
-                    valueTb.Text = model.FormattedValueText;
-                }
-                if (e.PropertyName == nameof(model.Label))
-                {
-                    labelTb.Text = model.Label ?? string.Empty;
-                }
+                syncing = true;
+                try { if (!model.IsDragging) slider.Value = model.CurrentValue; }
+                finally { syncing = false; }
             }
-
-            if (slider.DispatcherQueue != null)
-            {
-                slider.DispatcherQueue.TryEnqueue(UpdateSlider);
-            }
-            else
-            {
-                UpdateSlider();
-            }
-        };
-        root.Children.Add(slider);
+            if (property is null or nameof(model.FormattedValueText)) value.Text = model.FormattedValueText;
+        });
         return root;
+    }
+
+    private static StackPanel WithValueLabel(FrameworkElement control, out TextBlock label, out TextBlock value)
+    {
+        label = new TextBlock { FontWeight = Microsoft.UI.Text.FontWeights.Medium };
+        value = new TextBlock { TextAlignment = TextAlignment.Right };
+        var header = new Grid
+        {
+            ColumnDefinitions = { new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) }, new ColumnDefinition { Width = GridLength.Auto } },
+            Children = { label, value }
+        };
+        Grid.SetColumn(value, 1);
+        return new StackPanel { Spacing = 4, Children = { header, control } };
+    }
+
+    private static FontIcon CreateIcon(string? icon, double size = 16) => new()
+    {
+        Glyph = IconGlyph(icon), FontSize = size, FontFamily = new FontFamily("Segoe Fluent Icons"),
+        VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center
+    };
+
+    private static string IconGlyph(string? name) => name?.ToLowerInvariant() switch
+    {
+        "play" => "\uE768", "pause" => "\uE769", "skip-prev" or "previous" => "\uE892",
+        "skip-next" or "next" => "\uE893", "shield-moon" or "display" or "moon" => "\uE708",
+        "rocket" or "launch" => "\uE768", "esports" or "gamepad" => "\uE7FC", "volume" or "audio" or "speaker" => "\uE767",
+        "music" or "media" => "\uEC4F", "image" or "photo" => "\uEB9F", null or "" => string.Empty, _ => "\uE946"
+    };
+
+    private static void ApplyBrush(string key, Action<Brush> apply)
+    {
+        if (Application.Current.Resources.TryGetValue(key, out var value) && value is Brush brush)
+            apply(brush);
     }
 }

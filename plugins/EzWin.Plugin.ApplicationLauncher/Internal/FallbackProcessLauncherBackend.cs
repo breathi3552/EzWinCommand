@@ -2,9 +2,6 @@ namespace EzWin.Plugin.ApplicationLauncher.Internal;
 
 public class FallbackProcessLauncherBackend : IProcessLauncherBackend
 {
-    public bool ValidateUriHandler(string uriScheme, out string? resolvedExecutablePath)
-        => ValidateUriHandler(uriScheme, out resolvedExecutablePath, out _);
-
     public bool ValidateUriHandler(string uriScheme, out string? resolvedExecutablePath, out string? errorMessage)
     {
         resolvedExecutablePath = null;
@@ -32,8 +29,6 @@ public class FallbackProcessLauncherBackend : IProcessLauncherBackend
         return Task.FromResult(false);
     }
 
-    public int TerminateProcessByName(string processName)
-    {
-        return 0;
-    }
+    public Task<ProcessTerminationResult> TerminateProcessByNameAsync(string processName, CancellationToken cancellationToken) =>
+        Task.FromResult(new ProcessTerminationResult(0, "仅支持在 Windows 上关闭进程。"));
 }

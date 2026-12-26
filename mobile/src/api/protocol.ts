@@ -1,3 +1,5 @@
+import type { UiDescriptor } from "../renderer/uiNodes";
+
 /**
  * EzWinCommand v3 Protocol DTOs
  * Strictly aligned with EzWin.Protocol (.NET)
@@ -8,6 +10,7 @@ export interface ServerIdentityResponse {
   displayName: string;
   protocolVersion: string;
   port?: number | null;
+  addresses?: string[];
 }
 
 export interface PairingRequest {
@@ -65,7 +68,8 @@ export interface PluginCatalogItemDto {
   version: string;
   description?: string | null;
   commands: CommandCatalogItemDto[];
-  ui?: any;
+  isBundled?: boolean;
+  ui?: UiDescriptor | null;
 }
 
 export interface CatalogResponse {

@@ -4,6 +4,9 @@ namespace EzWin.Host.Identity;
 
 public class ServerIdentity
 {
+    [JsonPropertyName("schemaVersion")]
+    public int SchemaVersion { get; set; } = 1;
+
     [JsonPropertyName("serverId")]
     public string ServerId { get; set; } = string.Empty;
 

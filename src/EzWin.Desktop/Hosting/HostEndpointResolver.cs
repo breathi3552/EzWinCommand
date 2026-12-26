@@ -1,3 +1,4 @@
+using EzWin.Protocol;
 using System.IO;
 
 namespace EzWin.Desktop.Hosting;
@@ -10,7 +11,7 @@ public static class HostEndpointResolver
     public const int DefaultPort = 8080;
     public const string DefaultBaseAddress = "http://127.0.0.1:8080";
 
-    public static string ResolveBaseAddress(string? overrideDataDir = null, string? overrideBaseDir = null)
+    public static string ResolveBaseAddress()
     {
         // 1. 环境变量 EZWIN_HOST_URL
         var envUrl = Environment.GetEnvironmentVariable("EZWIN_HOST_URL");
@@ -32,7 +33,7 @@ public static class HostEndpointResolver
         }
 
         // 3. <DataRoot>/runtime/host-endpoint.json
-        var endpointFile = ResolveHostEndpointFilePath(overrideDataDir, overrideBaseDir);
+        var endpointFile = Path.Combine(ResolveDataDirectory(), "runtime", "host-endpoint.json");
         if (File.Exists(endpointFile))
         {
             try
@@ -55,7 +56,7 @@ public static class HostEndpointResolver
         }
 
         // 4. <DataRoot>/config/host.json
-        var hostConfigFile = ResolveHostConfigFilePath(overrideDataDir, overrideBaseDir);
+        var hostConfigFile = Path.Combine(ResolveDataDirectory(), "config", "host.json");
         if (File.Exists(hostConfigFile))
         {
             try
@@ -81,86 +82,8 @@ public static class HostEndpointResolver
         return DefaultBaseAddress;
     }
 
-    public static int ResolvePort(string? overrideDataDir = null, string? overrideBaseDir = null)
-    {
-        var address = ResolveBaseAddress(overrideDataDir, overrideBaseDir);
-        if (Uri.TryCreate(address, UriKind.Absolute, out var uri) && uri.Port > 0)
-        {
-            return uri.Port;
-        }
-        return DefaultPort;
-    }
-
-    public static string ResolveDataDirectory(string? overrideDataDir = null, string? overrideBaseDir = null)
-    {
-        if (!string.IsNullOrWhiteSpace(overrideDataDir))
-        {
-            return overrideDataDir;
-        }
-
-        var envData = Environment.GetEnvironmentVariable("EZWIN_DATA_DIR");
-        if (!string.IsNullOrWhiteSpace(envData))
-        {
-            return envData;
-        }
-
-        var baseDir = overrideBaseDir ?? AppContext.BaseDirectory;
-        if (IsPortableMode(baseDir))
-        {
-            return Path.Combine(baseDir, "data");
-        }
-
-        var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-        return Path.Combine(localAppData, "EzWinCommand", "data");
-    }
-
-    public static string ResolveHostEndpointFilePath(string? overrideDataDir = null, string? overrideBaseDir = null)
-    {
-        return Path.Combine(ResolveDataDirectory(overrideDataDir, overrideBaseDir), "runtime", "host-endpoint.json");
-    }
-
-    public static string ResolveHostConfigFilePath(string? overrideDataDir = null, string? overrideBaseDir = null)
-    {
-        return Path.Combine(ResolveDataDirectory(overrideDataDir, overrideBaseDir), "config", "host.json");
-    }
+    public static string ResolveDataDirectory() => InstallationPaths.Data(null, null);
 
     public static string ResolvePluginsDirectory(string? overrideDataDir = null, string? overrideBaseDir = null)
-    {
-        var envData = overrideDataDir ?? Environment.GetEnvironmentVariable("EZWIN_DATA_DIR");
-        if (!string.IsNullOrWhiteSpace(envData))
-        {
-            return Path.Combine(envData, "plugins");
-        }
-
-        var baseDir = overrideBaseDir ?? AppContext.BaseDirectory;
-        if (IsPortableMode(baseDir))
-        {
-            return Path.Combine(baseDir, "data", "plugins");
-        }
-
-        var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-        return Path.Combine(localAppData, "EzWinCommand", "plugins");
-    }
-
-    public static bool IsPortableMode(string? overrideBaseDir = null)
-    {
-        var envData = Environment.GetEnvironmentVariable("EZWIN_DATA_DIR");
-        if (!string.IsNullOrWhiteSpace(envData))
-        {
-            return false;
-        }
-
-        var baseDir = overrideBaseDir ?? AppContext.BaseDirectory;
-        if (File.Exists(Path.Combine(baseDir, "portable.marker")))
-        {
-            return true;
-        }
-
-        var localDataDir = Path.Combine(baseDir, "data");
-        var normalized = baseDir.Replace('\\', '/');
-        var isBinDir = normalized.Contains("/bin/", StringComparison.OrdinalIgnoreCase) ||
-                       normalized.EndsWith("/bin", StringComparison.OrdinalIgnoreCase);
-
-        return Directory.Exists(localDataDir) && !isBinDir;
-    }
+        => InstallationPaths.Plugins(overrideDataDir, overrideBaseDir);
 }

@@ -1,8 +1,6 @@
-using System.Runtime.InteropServices;
 using EzWin.Plugin.OledScreenSaver.Internal;
 using EzWin.PluginAbstractions;
 using EzWin.PluginAbstractions.Ui;
-using Microsoft.Extensions.Logging;
 
 namespace EzWin.Plugin.OledScreenSaver;
 
@@ -11,7 +9,7 @@ public class OledScreenSaverPlugin : IPlugin
     public const int InitialCountdownSeconds = 5;
     public const int WakeCountdownSeconds = 60;
 
-    private readonly IOledScreenSaverBackend _backend;
+    private readonly IOledScreenSaverBackend? _injectedBackend;
     private readonly Func<IOledTicker> _tickerFactory;
     private readonly object _lock = new();
 
@@ -21,11 +19,13 @@ public class OledScreenSaverPlugin : IPlugin
     private int _totalSeconds = WakeCountdownSeconds;
     private string _statusText = "未启用";
     private long _generation;
+    private IOledScreenSaverBackend? _backend;
     private IOledTicker? _currentTicker;
-    private bool _isStopped;
+    private long _countdown;
 
-    public OledScreenSaverPlugin() : this(CreateDefaultBackend(), () => new SystemTimerTicker())
+    public OledScreenSaverPlugin()
     {
+        _tickerFactory = static () => new SystemTimerTicker();
     }
 
     public OledScreenSaverPlugin(IOledScreenSaverBackend backend) : this(backend, () => new SystemTimerTicker())
@@ -34,25 +34,12 @@ public class OledScreenSaverPlugin : IPlugin
 
     public OledScreenSaverPlugin(IOledScreenSaverBackend backend, Func<IOledTicker> tickerFactory)
     {
-        _backend = backend ?? throw new ArgumentNullException(nameof(backend));
+        _injectedBackend = backend ?? throw new ArgumentNullException(nameof(backend));
         _tickerFactory = tickerFactory ?? throw new ArgumentNullException(nameof(tickerFactory));
     }
 
-    private static IOledScreenSaverBackend CreateDefaultBackend()
-    {
-        if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
-        {
-            try
-            {
-                return new Win32OledScreenSaverBackend();
-            }
-            catch
-            {
-                return new FallbackOledScreenSaverBackend();
-            }
-        }
-        return new FallbackOledScreenSaverBackend();
-    }
+    private static IOledScreenSaverBackend CreateDefaultBackend() =>
+        OperatingSystem.IsWindows() ? new Win32OledScreenSaverBackend() : new FallbackOledScreenSaverBackend();
 
     public PluginDescriptor Describe()
     {
@@ -95,7 +82,7 @@ public class OledScreenSaverPlugin : IPlugin
                         {
                             Value = "$state.progressPercent",
                             Max = 100.0,
-                            Label = "护屏倒计时（秒）"
+                            Label = "护屏倒计时进度（%）"
                         },
                         new RowNode
                         {
@@ -118,8 +105,12 @@ public class OledScreenSaverPlugin : IPlugin
 
     public Task InitializeAsync(IPluginHostContext context, CancellationToken cancellationToken = default)
     {
-        _hostContext = context;
-        PublishCurrentState();
+        lock (_lock)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            _hostContext = context;
+            PublishCurrentState();
+        }
         return Task.CompletedTask;
     }
 
@@ -133,283 +124,144 @@ public class OledScreenSaverPlugin : IPlugin
         string? argsJson,
         CancellationToken cancellationToken = default)
     {
-        return commandId switch
-        {
-            "start_protection" => Task.FromResult(HandleStartProtection()),
-            _ => Task.FromResult(CommandResult.Fail($"未知命令：'{commandId}'"))
-        };
-    }
-
-    private CommandResult HandleStartProtection()
-    {
-        long currentGen;
+        if (commandId != "start_protection")
+            return Task.FromResult(CommandResult.Fail($"未知命令：'{commandId}'", "COMMAND_NOT_FOUND"));
         lock (_lock)
         {
-            if (_isStopped)
-            {
-                return CommandResult.Fail("插件已停止");
-            }
-
-            _generation++;
-            currentGen = _generation;
-
-            _currentTicker?.Stop();
-            _currentTicker?.Dispose();
-            _currentTicker = null;
+            cancellationToken.ThrowIfCancellationRequested();
+            return Task.FromResult(StartProtection());
         }
+    }
 
-        _backend.HideCountdownWindow();
+    private CommandResult StartProtection()
+    {
+        if (_hostContext is null)
+            return CommandResult.Fail("OLED 护屏插件未运行。", "OLED_UNAVAILABLE");
 
-        bool monitoringStarted = false;
+        EndProtection();
+        var generation = _generation;
         try
         {
-            monitoringStarted = _backend.StartMonitoring(
-                onKeyDown: () => HandleKeyDown(currentGen),
-                onDisplayPowerOn: () => HandleDisplayPowerOn(currentGen));
+            var backend = _injectedBackend ?? CreateDefaultBackend();
+            _backend = backend;
+            if (!backend.StartMonitoring(() => Cancel(generation), () => DisplayPoweredOn(generation)))
+                throw new InvalidOperationException("无法初始化键盘与显示器电源监听。");
+            StartCountdown(generation, InitialCountdownSeconds, OledPhase.InitialCountdown);
+            return CommandResult.Ok("已启动护屏，5 秒后关闭显示器");
         }
         catch (Exception ex)
         {
-            _hostContext?.Logger?.LogError(ex, "启动 OLED 护屏监听异常");
+            FailProtection("启动 OLED 护屏失败。", ex);
+            return CommandResult.Fail($"启动护屏失败：{ex.Message}", "OLED_START_FAILED");
         }
-
-        if (!monitoringStarted)
-        {
-            _hostContext?.ReportFault("启动 OLED 护屏监听失败");
-            lock (_lock)
-            {
-                if (_generation == currentGen)
-                {
-                    DeactivateLocked();
-                    PublishCurrentState();
-                }
-            }
-            return CommandResult.Fail("启动护屏失败：无法初始化系统监听");
-        }
-
-        bool windowShown = false;
-        try
-        {
-            windowShown = _backend.ShowCountdownWindow(
-                InitialCountdownSeconds,
-                onCancel: () => HandleWindowCancel(currentGen));
-        }
-        catch (Exception ex)
-        {
-            _hostContext?.Logger?.LogError(ex, "显示倒计时浮窗异常");
-        }
-
-        if (!windowShown)
-        {
-            _hostContext?.Logger?.LogWarning("显示倒计时浮窗返回失败或当前处于非交互环境");
-        }
-
-        lock (_lock)
-        {
-            if (_generation != currentGen || _isStopped)
-            {
-                _backend.StopMonitoring();
-                _backend.HideCountdownWindow();
-                return CommandResult.Fail("护屏流程已被取消");
-            }
-
-            _phase = OledPhase.InitialCountdown;
-            _remainingSeconds = InitialCountdownSeconds;
-            _totalSeconds = InitialCountdownSeconds;
-            _statusText = $"将在 {_remainingSeconds} 秒后关闭显示器";
-            PublishCurrentState();
-
-            var ticker = _tickerFactory();
-            _currentTicker = ticker;
-            ticker.Start(TimeSpan.FromSeconds(1), () => HandleTick(currentGen));
-        }
-
-        return CommandResult.Ok(message: "已启动护屏，5 秒后关闭显示器");
     }
 
-    private CommandResult HandleCancelProtection()
+    private void StartCountdown(long generation, int seconds, string phase)
+    {
+        var countdown = ++_countdown;
+        if (!_backend!.ShowCountdownWindow(seconds, () => Cancel(generation, countdown)))
+            throw new InvalidOperationException("无法显示本机倒计时窗口。");
+
+        _phase = phase;
+        _remainingSeconds = _totalSeconds = seconds;
+        UpdateCountdownText();
+        _currentTicker = _tickerFactory();
+        _currentTicker.Start(TimeSpan.FromSeconds(1), () => Tick(generation, countdown));
+        PublishCurrentState();
+    }
+
+    private void Tick(long generation, long countdown)
     {
         lock (_lock)
         {
-            if (_isStopped)
-            {
-                return CommandResult.Fail("插件已停止");
-            }
+            if (_generation != generation || _countdown != countdown || _currentTicker is null) return;
 
-            _generation++;
-            DeactivateLocked();
-            PublishCurrentState();
-        }
-
-        _backend.StopMonitoring();
-        _backend.HideCountdownWindow();
-        return CommandResult.Ok(message: "已取消护屏");
-    }
-
-    private void HandleTick(long generation)
-    {
-        bool needTurnOff = false;
-        lock (_lock)
-        {
-            if (_generation != generation || _isStopped)
-            {
-                return;
-            }
-
-            if (_phase != OledPhase.InitialCountdown && _phase != OledPhase.WakeCountdown)
-            {
-                return;
-            }
-
-            _remainingSeconds--;
-
-            if (_remainingSeconds > 0)
-            {
-                _statusText = _phase == OledPhase.InitialCountdown
-                    ? $"将在 {_remainingSeconds} 秒后关闭显示器"
-                    : $"唤醒再保护倒计时 {_remainingSeconds}s";
-
-                _backend.UpdateCountdownWindow(_remainingSeconds);
-                PublishCurrentState();
-                return;
-            }
-
-            // Countdown reached 0 -> turn off screen
-            needTurnOff = true;
-            _currentTicker?.Stop();
-            _currentTicker?.Dispose();
-            _currentTicker = null;
-        }
-
-        if (needTurnOff)
-        {
-            _backend.HideCountdownWindow();
-
-            bool turnedOff = false;
             try
             {
-                turnedOff = _backend.TurnOffDisplay();
+                if (--_remainingSeconds > 0)
+                {
+                    _backend!.UpdateCountdownWindow(_remainingSeconds);
+                    UpdateCountdownText();
+                    PublishCurrentState();
+                    return;
+                }
+
+                StopTicker();
+                _backend!.HideCountdownWindow();
+                if (!_backend.TurnOffDisplay())
+                    throw new InvalidOperationException("SC_MONITORPOWER 关屏请求未送达。");
+
+                _phase = OledPhase.ScreenOff;
+                _totalSeconds = WakeCountdownSeconds;
+                _statusText = "已请求关闭显示器，等待唤醒…";
+                PublishCurrentState();
             }
             catch (Exception ex)
             {
-                _hostContext?.Logger?.LogError(ex, "关闭显示器异常");
-            }
-
-            lock (_lock)
-            {
-                if (_generation != generation || _isStopped)
-                {
-                    return;
-                }
-
-                if (!turnedOff)
-                {
-                    _hostContext?.ReportFault("执行 SC_MONITORPOWER 关屏失败");
-                    _generation++;
-                    DeactivateLocked();
-                    PublishCurrentState();
-                    _backend.StopMonitoring();
-                    return;
-                }
-
-                _phase = OledPhase.ScreenOff;
-                _remainingSeconds = 0;
-                _totalSeconds = WakeCountdownSeconds;
-                _statusText = "显示器已关闭，等待唤醒...";
-                PublishCurrentState();
+                FailProtection("执行 OLED 倒计时或关屏失败。", ex);
             }
         }
     }
 
-    private void HandleDisplayPowerOn(long generation)
+    private void DisplayPoweredOn(long generation)
     {
         lock (_lock)
         {
-            if (_generation != generation || _isStopped)
+            if (_generation != generation || _phase != OledPhase.ScreenOff) return;
+            try
             {
-                return;
+                StartCountdown(generation, WakeCountdownSeconds, OledPhase.WakeCountdown);
             }
-
-            // Dedup: only react when currently in ScreenOff phase
-            if (_phase != OledPhase.ScreenOff)
+            catch (Exception ex)
             {
-                return;
+                FailProtection("启动 OLED 唤醒再保护失败。", ex);
             }
-
-            _phase = OledPhase.WakeCountdown;
-            _remainingSeconds = WakeCountdownSeconds;
-            _totalSeconds = WakeCountdownSeconds;
-            _statusText = $"唤醒再保护倒计时 {_remainingSeconds}s";
-
-            _currentTicker?.Stop();
-            _currentTicker?.Dispose();
-            var ticker = _tickerFactory();
-            _currentTicker = ticker;
-            ticker.Start(TimeSpan.FromSeconds(1), () => HandleTick(generation));
-
-            PublishCurrentState();
         }
-
-        _backend.ShowCountdownWindow(
-            WakeCountdownSeconds,
-            onCancel: () => HandleWindowCancel(generation));
     }
 
-    private void HandleKeyDown(long generation)
+    private void Cancel(long generation, long? countdown = null)
     {
         lock (_lock)
         {
-            if (_generation != generation || _isStopped)
-            {
-                return;
-            }
-
-            if (_phase == OledPhase.Idle)
-            {
-                return;
-            }
-
-            _generation++;
-            DeactivateLocked();
+            if (_generation != generation || (countdown.HasValue && _countdown != countdown.Value)) return;
+            EndProtection();
             PublishCurrentState();
         }
-
-        _backend.StopMonitoring();
-        _backend.HideCountdownWindow();
     }
 
-    private void HandleWindowCancel(long generation)
+    private void FailProtection(string message, Exception exception)
     {
-        lock (_lock)
+        EndProtection();
+        _statusText = message;
+        _hostContext?.ReportFault(message, exception);
+        PublishCurrentState();
+    }
+
+    private void EndProtection()
+    {
+        _generation++;
+        StopTicker();
+        if (_backend is { } backend)
         {
-            if (_generation != generation || _isStopped)
-            {
-                return;
-            }
-
-            if (_phase == OledPhase.Idle)
-            {
-                return;
-            }
-
-            _generation++;
-            DeactivateLocked();
-            PublishCurrentState();
+            _backend = null;
+            backend.Dispose();
         }
-
-        _backend.StopMonitoring();
-        _backend.HideCountdownWindow();
-    }
-
-    private void DeactivateLocked()
-    {
-        _currentTicker?.Stop();
-        _currentTicker?.Dispose();
-        _currentTicker = null;
         _phase = OledPhase.Idle;
         _remainingSeconds = 0;
         _totalSeconds = WakeCountdownSeconds;
         _statusText = "未启用";
     }
+
+    private void StopTicker()
+    {
+        _currentTicker?.Dispose();
+        _currentTicker = null;
+    }
+
+    private void UpdateCountdownText() =>
+        _statusText = _phase == OledPhase.InitialCountdown
+            ? $"将在 {_remainingSeconds} 秒后关闭显示器"
+            : $"唤醒后将在 {_remainingSeconds} 秒后再次关闭显示器";
 
     private void PublishCurrentState()
     {
@@ -430,19 +282,9 @@ public class OledScreenSaverPlugin : IPlugin
     {
         lock (_lock)
         {
-            _isStopped = true;
-            _generation++;
-            DeactivateLocked();
+            EndProtection();
             PublishCurrentState();
-        }
-
-        try
-        {
-            _backend.Dispose();
-        }
-        catch (Exception ex)
-        {
-            _hostContext?.Logger?.LogError(ex, "释放 OLED 护屏后端异常");
+            _hostContext = null;
         }
 
         return Task.CompletedTask;

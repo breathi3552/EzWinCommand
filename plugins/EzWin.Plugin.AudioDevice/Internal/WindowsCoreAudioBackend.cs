@@ -7,84 +7,39 @@ namespace EzWin.Plugin.AudioDevice.Internal;
 [SupportedOSPlatform("windows")]
 public class WindowsCoreAudioBackend : IAudioDeviceBackend
 {
+    private const int NoDefaultEndpoint = unchecked((int)0x80070490); // HRESULT_FROM_WIN32(ERROR_NOT_FOUND)
     private readonly object _lock = new();
     private IMMDeviceEnumerator? _enumerator;
     private NotificationClient? _notificationClient;
     private IAudioEndpointVolume? _currentVolume;
     private VolumeCallback? _volumeCallback;
     private string? _monitoredDefaultOutputId;
+    private int _notificationQueued;
     private bool _isDisposed;
 
     public event EventHandler? StateChanged;
-
-    public WindowsCoreAudioBackend()
-    {
-        if (!RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
-        {
-            return;
-        }
-
-        try
-        {
-            _enumerator = (IMMDeviceEnumerator)new MMDeviceEnumeratorComObject();
-            _notificationClient = new NotificationClient(this);
-            _enumerator.RegisterEndpointNotificationCallback(_notificationClient);
-            BindCurrentDefaultVolume_NoLock();
-        }
-        catch
-        {
-            // Fallback gracefully on headless or unsupported systems
-            _enumerator = null;
-            _notificationClient = null;
-        }
-    }
 
     public AudioSystemState GetCurrentState()
     {
         lock (_lock)
         {
-            if (_enumerator == null || _isDisposed)
+            var enumerator = GetEnumerator();
+            var defaultOut = GetDefaultId(enumerator, EDataFlow.eRender);
+            var defaultIn = GetDefaultId(enumerator, EDataFlow.eCapture);
+            var outputs = EnumDevices(enumerator, EDataFlow.eRender, defaultOut);
+            var inputs = EnumDevices(enumerator, EDataFlow.eCapture, defaultIn);
+
+            BindVolume(enumerator, defaultOut);
+            float scalar = 0;
+            bool muted = false;
+            if (_currentVolume is { } volume)
             {
-                return new AudioSystemState(
-                    Volume: 0,
-                    IsMuted: false,
-                    OutputDevices: Array.Empty<AudioDeviceInfo>(),
-                    DefaultOutputId: null,
-                    InputDevices: Array.Empty<AudioDeviceInfo>(),
-                    DefaultInputId: null
-                );
+                Marshal.ThrowExceptionForHR(volume.GetMasterVolumeLevelScalar(out scalar));
+                Marshal.ThrowExceptionForHR(volume.GetMute(out muted));
             }
 
-            try
-            {
-                var defaultOutId = TryGetDefaultDeviceId(EDataFlow.eRender, ERole.eMultimedia);
-                var defaultInId = TryGetDefaultDeviceId(EDataFlow.eCapture, ERole.eMultimedia);
-
-                var outputs = EnumDevices(EDataFlow.eRender, defaultOutId);
-                var inputs = EnumDevices(EDataFlow.eCapture, defaultInId);
-
-                var (volume, isMuted) = ReadCurrentVolume_NoLock(defaultOutId);
-
-                return new AudioSystemState(
-                    Volume: volume,
-                    IsMuted: isMuted,
-                    OutputDevices: outputs,
-                    DefaultOutputId: defaultOutId,
-                    InputDevices: inputs,
-                    DefaultInputId: defaultInId
-                );
-            }
-            catch
-            {
-                return new AudioSystemState(
-                    Volume: 0,
-                    IsMuted: false,
-                    OutputDevices: Array.Empty<AudioDeviceInfo>(),
-                    DefaultOutputId: null,
-                    InputDevices: Array.Empty<AudioDeviceInfo>(),
-                    DefaultInputId: null
-                );
-            }
+            return new AudioSystemState(Math.Clamp((int)Math.Round(scalar * 100), 0, 100), muted,
+                outputs, defaultOut, inputs, defaultIn);
         }
     }
 
@@ -92,24 +47,9 @@ public class WindowsCoreAudioBackend : IAudioDeviceBackend
     {
         lock (_lock)
         {
-            if (_enumerator == null || _isDisposed) return;
-
-            try
-            {
-                var defaultOutId = TryGetDefaultDeviceId(EDataFlow.eRender, ERole.eMultimedia);
-                EnsureVolumeBound_NoLock(defaultOutId);
-
-                if (_currentVolume != null)
-                {
-                    float scalar = Math.Clamp(volume / 100.0f, 0.0f, 1.0f);
-                    var guid = Guid.Empty;
-                    _currentVolume.SetMasterVolumeLevelScalar(scalar, ref guid);
-                }
-            }
-            catch
-            {
-                // Degrade safely
-            }
+            var endpoint = GetDefaultVolume();
+            var eventContext = Guid.Empty;
+            Marshal.ThrowExceptionForHR(endpoint.SetMasterVolumeLevelScalar(volume / 100f, ref eventContext));
         }
     }
 
@@ -117,49 +57,169 @@ public class WindowsCoreAudioBackend : IAudioDeviceBackend
     {
         lock (_lock)
         {
-            if (_enumerator == null || _isDisposed) return;
-
-            try
-            {
-                var defaultOutId = TryGetDefaultDeviceId(EDataFlow.eRender, ERole.eMultimedia);
-                EnsureVolumeBound_NoLock(defaultOutId);
-
-                if (_currentVolume != null)
-                {
-                    var guid = Guid.Empty;
-                    _currentVolume.SetMute(isMuted, ref guid);
-                }
-            }
-            catch
-            {
-                // Degrade safely
-            }
+            var endpoint = GetDefaultVolume();
+            var eventContext = Guid.Empty;
+            Marshal.ThrowExceptionForHR(endpoint.SetMute(isMuted, ref eventContext));
         }
     }
 
     public void SetDefaultEndpoint(string endpointId, AudioRole[] roles)
     {
-        if (!RuntimeInformation.IsOSPlatform(OSPlatform.Windows)) return;
+        lock (_lock)
+        {
+            var enumerator = GetEnumerator();
+            Marshal.ThrowExceptionForHR(enumerator.GetDevice(endpointId, out var device));
+            try
+            {
+                Marshal.ThrowExceptionForHR(device.GetState(out var state));
+                if (state != DeviceState.Active)
+                    throw new InvalidOperationException("The selected audio endpoint is no longer active.");
+            }
+            finally
+            {
+                Marshal.ReleaseComObject(device);
+            }
+            PolicyConfigHelper.SetDefaultEndpoint(endpointId, roles);
+        }
+    }
 
+    private IMMDeviceEnumerator GetEnumerator()
+    {
+        ObjectDisposedException.ThrowIf(_isDisposed, this);
+        if (_enumerator is { } existing) return existing;
+
+        var enumerator = (IMMDeviceEnumerator)new MMDeviceEnumeratorComObject();
         try
         {
-            foreach (var role in roles)
-            {
-                var eRole = role switch
-                {
-                    AudioRole.Console => ERole.eConsole,
-                    AudioRole.Multimedia => ERole.eMultimedia,
-                    AudioRole.Communications => ERole.eCommunications,
-                    _ => ERole.eConsole
-                };
-
-                PolicyConfigHelper.SetDefaultEndpoint(endpointId, eRole);
-            }
+            var callback = new NotificationClient(this);
+            Marshal.ThrowExceptionForHR(enumerator.RegisterEndpointNotificationCallback(callback));
+            _notificationClient = callback;
+            _enumerator = enumerator;
+            return enumerator;
         }
         catch
         {
-            // Degrade safely
+            Marshal.ReleaseComObject(enumerator);
+            throw;
         }
+    }
+
+    private IAudioEndpointVolume GetDefaultVolume()
+    {
+        var enumerator = GetEnumerator();
+        BindVolume(enumerator, GetDefaultId(enumerator, EDataFlow.eRender));
+        return _currentVolume ?? throw new InvalidOperationException("There is no default render endpoint.");
+    }
+
+    private static string? GetDefaultId(IMMDeviceEnumerator enumerator, EDataFlow flow)
+    {
+        int hr = enumerator.GetDefaultAudioEndpoint(flow, ERole.eMultimedia, out var device);
+        if (hr == NoDefaultEndpoint) return null;
+        Marshal.ThrowExceptionForHR(hr);
+        try
+        {
+            Marshal.ThrowExceptionForHR(device.GetId(out var id));
+            return id;
+        }
+        finally
+        {
+            Marshal.ReleaseComObject(device);
+        }
+    }
+
+    private static List<AudioDeviceInfo> EnumDevices(IMMDeviceEnumerator enumerator, EDataFlow flow, string? defaultId)
+    {
+        Marshal.ThrowExceptionForHR(enumerator.EnumAudioEndpoints(flow, DeviceState.Active, out var collection));
+        try
+        {
+            Marshal.ThrowExceptionForHR(collection.GetCount(out var count));
+            var devices = new List<AudioDeviceInfo>(checked((int)count));
+            for (uint index = 0; index < count; index++)
+            {
+                Marshal.ThrowExceptionForHR(collection.Item(index, out var device));
+                try
+                {
+                    Marshal.ThrowExceptionForHR(device.GetId(out var id));
+                    devices.Add(new AudioDeviceInfo(id, TryGetFriendlyName(device) ?? id,
+                        string.Equals(id, defaultId, StringComparison.OrdinalIgnoreCase)));
+                }
+                finally
+                {
+                    Marshal.ReleaseComObject(device);
+                }
+            }
+            return devices;
+        }
+        finally
+        {
+            Marshal.ReleaseComObject(collection);
+        }
+    }
+
+    private static string? TryGetFriendlyName(IMMDevice device)
+    {
+        if (device.OpenPropertyStore(0, out var store) < 0) return null;
+        try
+        {
+            var key = PROPERTYKEY.PKEY_Device_FriendlyName;
+            if (store.GetValue(ref key, out var value) < 0) return null;
+            try
+            {
+                return value.vt == PROPVARIANT.VT_LPWSTR ? Marshal.PtrToStringUni(value.pwszVal) : null;
+            }
+            finally
+            {
+                Ole32.PropVariantClear(ref value);
+            }
+        }
+        finally
+        {
+            Marshal.ReleaseComObject(store);
+        }
+    }
+
+    private void BindVolume(IMMDeviceEnumerator enumerator, string? defaultId)
+    {
+        if (string.Equals(_monitoredDefaultOutputId, defaultId, StringComparison.OrdinalIgnoreCase)) return;
+        UnbindVolume();
+        if (defaultId is null) return;
+
+        Marshal.ThrowExceptionForHR(enumerator.GetDevice(defaultId, out var device));
+        try
+        {
+            var iid = typeof(IAudioEndpointVolume).GUID;
+            Marshal.ThrowExceptionForHR(device.Activate(ref iid, 1 /* CLSCTX_INPROC_SERVER */, IntPtr.Zero, out var instance));
+            try
+            {
+                var volume = (IAudioEndpointVolume)instance;
+                var callback = new VolumeCallback(this);
+                Marshal.ThrowExceptionForHR(volume.RegisterControlChangeNotify(callback));
+                _currentVolume = volume;
+                _volumeCallback = callback;
+                _monitoredDefaultOutputId = defaultId;
+            }
+            catch
+            {
+                Marshal.ReleaseComObject(instance);
+                throw;
+            }
+        }
+        finally
+        {
+            Marshal.ReleaseComObject(device);
+        }
+    }
+
+    private void UnbindVolume()
+    {
+        if (_currentVolume is { } volume)
+        {
+            volume.UnregisterControlChangeNotify(_volumeCallback!);
+            Marshal.ReleaseComObject(volume);
+            _currentVolume = null;
+            _volumeCallback = null;
+        }
+        _monitoredDefaultOutputId = null;
     }
 
     public void Dispose()
@@ -168,253 +228,51 @@ public class WindowsCoreAudioBackend : IAudioDeviceBackend
         {
             if (_isDisposed) return;
             _isDisposed = true;
-
-            UnbindCurrentVolume_NoLock();
-
-            if (_enumerator != null && _notificationClient != null)
+            UnbindVolume();
+            if (_enumerator is { } enumerator)
             {
-                try
-                {
-                    _enumerator.UnregisterEndpointNotificationCallback(_notificationClient);
-                }
-                catch { }
-            }
-
-            if (_enumerator != null && Marshal.IsComObject(_enumerator))
-            {
-                try { Marshal.ReleaseComObject(_enumerator); } catch { }
+                enumerator.UnregisterEndpointNotificationCallback(_notificationClient!);
+                Marshal.ReleaseComObject(enumerator);
                 _enumerator = null;
+                _notificationClient = null;
             }
         }
     }
 
-    private string? TryGetDefaultDeviceId(EDataFlow flow, ERole role)
+    // Core Audio requires callbacks to return without taking locks, calling COM, or releasing an endpoint.
+    private int QueueStateChanged()
     {
-        if (_enumerator == null) return null;
-
-        var hr = _enumerator.GetDefaultAudioEndpoint(flow, role, out var device);
-        if (hr < 0 || device == null) return null;
-
-        try
+        if (Interlocked.Exchange(ref _notificationQueued, 1) == 0)
         {
-            device.GetId(out var id);
-            return id;
-        }
-        finally
-        {
-            if (Marshal.IsComObject(device))
+            ThreadPool.UnsafeQueueUserWorkItem(static (WindowsCoreAudioBackend backend) =>
             {
-                Marshal.ReleaseComObject(device);
-            }
-        }
-    }
-
-    private List<AudioDeviceInfo> EnumDevices(EDataFlow flow, string? defaultId)
-    {
-        var list = new List<AudioDeviceInfo>();
-        if (_enumerator == null) return list;
-
-        var hr = _enumerator.EnumAudioEndpoints(flow, DeviceState.Active, out var collection);
-        if (hr < 0 || collection == null) return list;
-
-        try
-        {
-            collection.GetCount(out var count);
-            for (uint i = 0; i < count; i++)
-            {
-                if (collection.Item(i, out var device) >= 0 && device != null)
+                Interlocked.Exchange(ref backend._notificationQueued, 0);
+                EventHandler? handler;
+                lock (backend._lock)
                 {
-                    try
-                    {
-                        device.GetId(out var id);
-                        var friendlyName = GetDeviceFriendlyName(device) ?? $"Audio Device {i + 1}";
-                        bool isDefault = !string.IsNullOrEmpty(defaultId) && string.Equals(id, defaultId, StringComparison.OrdinalIgnoreCase);
-                        list.Add(new AudioDeviceInfo(id, friendlyName, isDefault));
-                    }
-                    finally
-                    {
-                        if (Marshal.IsComObject(device))
-                        {
-                            Marshal.ReleaseComObject(device);
-                        }
-                    }
+                    if (backend._isDisposed) return;
+                    handler = backend.StateChanged;
                 }
-            }
+                handler?.Invoke(backend, EventArgs.Empty);
+            }, this, preferLocal: false);
         }
-        finally
-        {
-            if (Marshal.IsComObject(collection))
-            {
-                Marshal.ReleaseComObject(collection);
-            }
-        }
-
-        return list;
+        return 0; // S_OK
     }
 
-    private static string? GetDeviceFriendlyName(IMMDevice device)
+    private sealed class NotificationClient(WindowsCoreAudioBackend owner) : IMMNotificationClient
     {
-        if (device.OpenPropertyStore(0, out var store) >= 0 && store != null)
-        {
-            try
-            {
-                var key = PROPERTYKEY.PKEY_Device_FriendlyName;
-                if (store.GetValue(ref key, out var pv) >= 0)
-                {
-                    try
-                    {
-                        if (pv.vt == PROPVARIANT.VT_LPWSTR && pv.pwszVal != IntPtr.Zero)
-                        {
-                            return Marshal.PtrToStringUni(pv.pwszVal);
-                        }
-                    }
-                    finally
-                    {
-                        Ole32.PropVariantClear(ref pv);
-                    }
-                }
-            }
-            finally
-            {
-                if (Marshal.IsComObject(store))
-                {
-                    Marshal.ReleaseComObject(store);
-                }
-            }
-        }
-
-        return null;
+        public int OnDeviceStateChanged(string pwstrDeviceId, DeviceState dwNewState) => owner.QueueStateChanged();
+        public int OnDeviceAdded(string pwstrDeviceId) => owner.QueueStateChanged();
+        public int OnDeviceRemoved(string pwstrDeviceId) => owner.QueueStateChanged();
+        public int OnDefaultDeviceChanged(EDataFlow flow, ERole role, string? pwstrDefaultDeviceId) =>
+            role == ERole.eMultimedia ? owner.QueueStateChanged() : 0;
+        public int OnPropertyValueChanged(string pwstrDeviceId, PROPERTYKEY key) =>
+            key.fmtid == PROPERTYKEY.PKEY_Device_FriendlyName.fmtid && key.pid == PROPERTYKEY.PKEY_Device_FriendlyName.pid
+                ? owner.QueueStateChanged() : 0;
     }
 
-    private (int Volume, bool IsMuted) ReadCurrentVolume_NoLock(string? defaultOutId)
+    private sealed class VolumeCallback(WindowsCoreAudioBackend owner) : IAudioEndpointVolumeCallback
     {
-        EnsureVolumeBound_NoLock(defaultOutId);
-
-        if (_currentVolume == null)
-        {
-            return (0, false);
-        }
-
-        try
-        {
-            _currentVolume.GetMasterVolumeLevelScalar(out var scalar);
-            _currentVolume.GetMute(out var muted);
-            int vol = Math.Clamp((int)Math.Round(scalar * 100f), 0, 100);
-            return (vol, muted);
-        }
-        catch
-        {
-            return (0, false);
-        }
-    }
-
-    private void EnsureVolumeBound_NoLock(string? defaultOutId)
-    {
-        if (_currentVolume != null && string.Equals(_monitoredDefaultOutputId, defaultOutId, StringComparison.OrdinalIgnoreCase))
-        {
-            return;
-        }
-
-        BindCurrentDefaultVolume_NoLock();
-    }
-
-    private void BindCurrentDefaultVolume_NoLock()
-    {
-        UnbindCurrentVolume_NoLock();
-
-        if (_enumerator == null || _isDisposed) return;
-
-        try
-        {
-            var hr = _enumerator.GetDefaultAudioEndpoint(EDataFlow.eRender, ERole.eMultimedia, out var device);
-            if (hr < 0 || device == null) return;
-
-            try
-            {
-                device.GetId(out _monitoredDefaultOutputId);
-                var iid = typeof(IAudioEndpointVolume).GUID;
-                hr = device.Activate(ref iid, 1 /* CLSCTX_INPROC_SERVER */, IntPtr.Zero, out var iface);
-                if (hr >= 0 && iface is IAudioEndpointVolume vol)
-                {
-                    _currentVolume = vol;
-                    _volumeCallback = new VolumeCallback(this);
-                    _currentVolume.RegisterControlChangeNotify(_volumeCallback);
-                }
-            }
-            finally
-            {
-                if (Marshal.IsComObject(device))
-                {
-                    Marshal.ReleaseComObject(device);
-                }
-            }
-        }
-        catch
-        {
-            UnbindCurrentVolume_NoLock();
-        }
-    }
-
-    private void UnbindCurrentVolume_NoLock()
-    {
-        if (_currentVolume != null)
-        {
-            if (_volumeCallback != null)
-            {
-                try { _currentVolume.UnregisterControlChangeNotify(_volumeCallback); } catch { }
-                _volumeCallback = null;
-            }
-
-            if (Marshal.IsComObject(_currentVolume))
-            {
-                try { Marshal.ReleaseComObject(_currentVolume); } catch { }
-            }
-            _currentVolume = null;
-        }
-        _monitoredDefaultOutputId = null;
-    }
-
-    private void OnHardwareStateChanged()
-    {
-        lock (_lock)
-        {
-            if (_isDisposed) return;
-            // Re-bind volume in case default device changed
-            BindCurrentDefaultVolume_NoLock();
-        }
-
-        StateChanged?.Invoke(this, EventArgs.Empty);
-    }
-
-    private sealed class NotificationClient : IMMNotificationClient
-    {
-        private readonly WindowsCoreAudioBackend _owner;
-
-        public NotificationClient(WindowsCoreAudioBackend owner)
-        {
-            _owner = owner;
-        }
-
-        public void OnDeviceStateChanged(string pwstrDeviceId, DeviceState dwNewState) => _owner.OnHardwareStateChanged();
-        public void OnDeviceAdded(string pwstrDeviceId) => _owner.OnHardwareStateChanged();
-        public void OnDeviceRemoved(string pwstrDeviceId) => _owner.OnHardwareStateChanged();
-        public void OnDefaultDeviceChanged(EDataFlow flow, ERole role, string pwstrDefaultDeviceId) => _owner.OnHardwareStateChanged();
-        public void OnPropertyValueChanged(string pwstrDeviceId, PROPERTYKEY key) => _owner.OnHardwareStateChanged();
-    }
-
-    private sealed class VolumeCallback : IAudioEndpointVolumeCallback
-    {
-        private readonly WindowsCoreAudioBackend _owner;
-
-        public VolumeCallback(WindowsCoreAudioBackend owner)
-        {
-            _owner = owner;
-        }
-
-        public int OnNotify(IntPtr pNotifyData)
-        {
-            _owner.StateChanged?.Invoke(_owner, EventArgs.Empty);
-            return 0; // S_OK
-        }
+        public int OnNotify(IntPtr pNotifyData) => owner.QueueStateChanged();
     }
 }

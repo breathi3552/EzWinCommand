@@ -3,7 +3,7 @@ namespace EzWin.Host.Hosting;
 public interface ISingleInstanceGuard : IDisposable
 {
     bool IsAcquired { get; }
-    bool TryAcquire();
+    bool TryAcquire(TimeSpan waitTimeout = default);
     void Release();
 }
 
@@ -23,31 +23,50 @@ public class SingleInstanceGuard : ISingleInstanceGuard
         _mutexName = string.IsNullOrWhiteSpace(mutexName) ? DefaultMutexName : mutexName;
     }
 
-    public bool TryAcquire()
+    public bool TryAcquire(TimeSpan waitTimeout = default)
     {
         if (_hasHandle)
         {
             return true;
         }
 
-        try
+        var deadline = waitTimeout > TimeSpan.Zero
+            ? DateTime.UtcNow + waitTimeout
+            : DateTime.UtcNow;
+
+        while (true)
         {
-            _mutex = new Mutex(initiallyOwned: true, _mutexName, out bool createdNew);
-            if (!createdNew)
+            Mutex? candidate = null;
+            try
             {
-                _mutex.Dispose();
+                // 只依赖命名对象的存活期，不跨线程持有 Mutex 所有权。
+                candidate = new Mutex(initiallyOwned: false, _mutexName, out bool createdNew);
+                if (createdNew)
+                {
+                    _mutex = candidate;
+                    _hasHandle = true;
+                    return true;
+                }
+
+                candidate.Dispose();
+                candidate = null;
+            }
+            catch
+            {
+                try { candidate?.Dispose(); } catch { }
                 _mutex = null;
                 _hasHandle = false;
                 return false;
             }
 
-            _hasHandle = true;
-            return true;
-        }
-        catch
-        {
-            _hasHandle = false;
-            return false;
+            if (DateTime.UtcNow >= deadline)
+            {
+                _mutex = null;
+                _hasHandle = false;
+                return false;
+            }
+
+            Thread.Sleep(40);
         }
     }
 
@@ -55,20 +74,9 @@ public class SingleInstanceGuard : ISingleInstanceGuard
     {
         if (_hasHandle && _mutex != null)
         {
-            try
-            {
-                _mutex.ReleaseMutex();
-            }
-            catch
-            {
-                // Ignore failure on release
-            }
-            finally
-            {
-                _mutex.Dispose();
-                _mutex = null;
-                _hasHandle = false;
-            }
+            _mutex.Dispose();
+            _mutex = null;
+            _hasHandle = false;
         }
     }
 

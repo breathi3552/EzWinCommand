@@ -4,10 +4,17 @@
     <IsPluginProject>true</IsPluginProject>
     <PluginId>ezwin.media-playback</PluginId>
     <CopyLocalLockFileAssemblies>true</CopyLocalLockFileAssemblies>
+    <AllowedReferenceRelatedFileExtensions>.pdb</AllowedReferenceRelatedFileExtensions>
+    <WindowsMediaSdkVersion>10.0.19041.56</WindowsMediaSdkVersion>
+    <WindowsMediaSdkPath>$(NuGetPackageRoot)microsoft.windows.sdk.net.ref/$(WindowsMediaSdkVersion)/lib/net8.0</WindowsMediaSdkPath>
   </PropertyGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\EzWin.PluginAbstractions\EzWin.PluginAbstractions.csproj" />
+    <!-- Keep the plugin's host-facing TFM portable; ship the same WinRT projection used by Windows builds. -->
+    <PackageDownload Include="Microsoft.Windows.SDK.NET.Ref" Version="[$(WindowsMediaSdkVersion)]" />
+    <Reference Include="Microsoft.Windows.SDK.NET" HintPath="$(WindowsMediaSdkPath)/Microsoft.Windows.SDK.NET.dll" Private="true" />
+    <Reference Include="WinRT.Runtime" HintPath="$(WindowsMediaSdkPath)/WinRT.Runtime.dll" Private="true" />
   </ItemGroup>
 
   <ItemGroup>

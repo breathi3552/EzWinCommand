@@ -2,7 +2,6 @@ using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
-using Microsoft.UI.Xaml;
 using EzWin.Desktop.Clients;
 using EzWin.Desktop.Renderer;
 using EzWin.PluginAbstractions;
@@ -10,23 +9,25 @@ using EzWin.Protocol;
 
 namespace EzWin.Desktop.ViewModels;
 
-public class PluginControlCardViewModel : INotifyPropertyChanged
+public class PluginControlCardViewModel
 {
     public string PluginId { get; set; } = string.Empty;
     public string PluginName { get; set; } = string.Empty;
     public string Version { get; set; } = string.Empty;
     public UiElementModel? UiModel { get; set; }
-    public UIElement? VisualElement { get; set; }
-
-    public event PropertyChangedEventHandler? PropertyChanged;
-    protected void OnPropertyChanged([CallerMemberName] string? name = null)
-        => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
+    internal string? UiSignature { get; set; }
+    internal string? Description { get; set; }
+    internal string? RefreshCommand { get; set; }
 }
 
 public class ControlDashboardViewModel : INotifyPropertyChanged
 {
     private readonly IEzWinHostClient _client;
-    private readonly DeclarativeUiEngine _engine;
+    private readonly DeclarativeUiEngine _engine = new();
+    private static readonly JsonElement EmptyState = JsonSerializer.SerializeToElement(new { });
+    private readonly Dictionary<string, JsonElement> _states = new(StringComparer.OrdinalIgnoreCase);
+    private int _catalogLoadVersion;
+    private string? _catalogAddress;
     private bool _isLoading;
     private string? _lastErrorMessage;
 
@@ -58,69 +59,87 @@ public class ControlDashboardViewModel : INotifyPropertyChanged
         LastErrorMessage = null;
     }
 
-    public ControlDashboardViewModel(IEzWinHostClient client, DeclarativeUiEngine? engine = null)
+    public ControlDashboardViewModel(IEzWinHostClient client)
     {
         _client = client;
-        _engine = engine ?? new DeclarativeUiEngine();
     }
     public Task RefreshCatalogAsync() => InitializeAsync();
     public Task LoadAsync() => InitializeAsync();
 
 
-    public async Task InitializeAsync()
+    public async Task InitializeAsync(CancellationToken ct = default, bool resetRevision = false)
     {
+        var loadVersion = ++_catalogLoadVersion;
+        var revisionAtRequest = LastRevision;
         IsLoading = true;
         try
         {
-            var catalogTask = _client.GetCatalogAsync();
-            var stateTask = _client.GetStateAsync();
-
+            var catalogTask = _client.GetCatalogAsync(ct);
+            var stateTask = _client.GetStateAsync(ct);
             await Task.WhenAll(catalogTask, stateTask);
+            ct.ThrowIfCancellationRequested();
+            if (loadVersion != _catalogLoadVersion) return;
 
-            var catalog = catalogTask.Result;
-            var state = stateTask.Result;
-            LastRevision = state?.Revision ?? 0;
+            var catalog = await catalogTask;
+            var state = await stateTask;
+            if (state.Revision >= LastRevision || (resetRevision && LastRevision == revisionAtRequest))
+                ApplyStateSnapshot(state, resetRevision);
 
-            Cards.Clear();
+            var previous = Cards.ToDictionary(card => card.PluginId, StringComparer.OrdinalIgnoreCase);
+            var visibleCards = new List<PluginControlCardViewModel>(catalog.Plugins.Count);
             foreach (var plugin in catalog.Plugins)
             {
                 var card = new PluginControlCardViewModel
                 {
                     PluginId = plugin.Id,
                     PluginName = plugin.Name,
-                    Version = plugin.Version
+                    Version = plugin.Version,
+                    Description = plugin.Description,
+                    RefreshCommand = plugin.Commands.Find(c => c.Id is "refresh" or "refresh_devices")?.Id
                 };
 
-                if (plugin.Ui?.Root != null)
+                try
                 {
-                    JsonElement pluginState;
-                    if (state?.States != null && state.States.TryGetValue(plugin.Id, out var s))
+                    var root = plugin.Ui?.Root;
+                    card.UiSignature = root == null ? null : JsonSerializer.Serialize(root);
+                    if (_catalogAddress == _client.BaseAddress &&
+                        previous.TryGetValue(plugin.Id, out var existing) && existing.UiSignature == card.UiSignature &&
+                        existing.PluginName == plugin.Name && existing.Version == plugin.Version &&
+                        existing.Description == card.Description && existing.RefreshCommand == card.RefreshCommand)
                     {
-                        pluginState = s is JsonElement el ? el : JsonSerializer.SerializeToElement(s);
+                        card = existing;
                     }
-                    else
+                    else if (root != null)
                     {
-                        pluginState = JsonDocument.Parse("{}").RootElement;
+                        card.UiModel = _engine.BuildElement(
+                            root, plugin.Id, _states.GetValueOrDefault(plugin.Id, EmptyState),
+                            (pid, cid, args) => ExecutePluginCommandAsync(pid, plugin.Name, cid, args),
+                            hostBaseUrl: _client.BaseAddress);
                     }
-
-                    var hostBase = string.IsNullOrWhiteSpace(_client.BaseAddress) ? "http://127.0.0.1:8080" : _client.BaseAddress;
-                    var uiModel = _engine.BuildElement(
-                        plugin.Ui.Root,
-                        plugin.Id,
-                        pluginState,
-                        (pid, cid, args) => ExecutePluginCommandAsync(pid, plugin.Name, cid, args),
-                        hostBaseUrl: hostBase);
-                    card.UiModel = uiModel;
+                }
+                catch (Exception ex)
+                {
+                    ReportRenderError(plugin.Name, ex);
                 }
 
-                Cards.Add(card);
+                visibleCards.Add(card);
+            }
+            _catalogAddress = _client.BaseAddress;
+            if (!Cards.SequenceEqual(visibleCards))
+            {
+                Cards.Clear();
+                foreach (var card in visibleCards)
+                    Cards.Add(card);
             }
         }
         finally
         {
-            IsLoading = false;
+            if (loadVersion == _catalogLoadVersion) IsLoading = false;
         }
     }
+
+    internal void ReportRenderError(string pluginName, Exception ex) =>
+        LastErrorMessage = $"[{pluginName}] 无法呈现控件：{ex.Message}";
 
     internal async Task<CommandResult> ExecutePluginCommandAsync(string pluginId, string pluginName, string commandId, object? args)
     {
@@ -149,26 +168,20 @@ public class ControlDashboardViewModel : INotifyPropertyChanged
         IsLoading = true;
         try
         {
-            var refreshCommands = new[]
+            string? firstError = null;
+            foreach (var card in Cards.ToArray())
             {
-                ("ezwin.media-playback", "refresh"),
-                ("ezwin.audio-device", "refresh_devices"),
-                ("ezwin.esports-mode", "refresh")
-            };
-
-            foreach (var (pluginId, cmd) in refreshCommands)
-            {
-                if (Cards.Any(c => c.PluginId == pluginId))
-                {
-                    try
-                    {
-                        await _client.ExecuteCommandAsync(pluginId, cmd, new { });
-                    }
-                    catch { }
-                }
+                if (card.RefreshCommand == null) continue;
+                var result = await ExecutePluginCommandAsync(card.PluginId, card.PluginName, card.RefreshCommand, null);
+                if (!result.Success) firstError ??= LastErrorMessage;
             }
 
             await InitializeAsync();
+            if (firstError != null) LastErrorMessage = firstError;
+        }
+        catch (Exception ex)
+        {
+            LastErrorMessage = $"刷新控制面板失败：{ex.Message}";
         }
         finally
         {
@@ -176,51 +189,53 @@ public class ControlDashboardViewModel : INotifyPropertyChanged
         }
     }
 
-    public async Task RefreshStateSnapshotAsync()
+    public async Task RefreshStateSnapshotAsync(CancellationToken ct = default)
     {
-        var state = await _client.GetStateAsync();
-        if (state != null)
-        {
-            LastRevision = state.Revision;
-            if (state.States != null)
-            {
-                foreach (var (pluginId, s) in state.States)
-                {
-                    JsonElement pluginState = s switch
-                    {
-                        JsonElement el => el,
-                        null => JsonDocument.Parse("{}").RootElement,
-                        _ => JsonSerializer.SerializeToElement(s)
-                    };
-
-                    OnStateUpdated(pluginId, pluginState);
-                }
-            }
-        }
+        var state = await _client.GetStateAsync(ct);
+        ct.ThrowIfCancellationRequested();
+        ApplyStateSnapshot(state);
     }
 
-    public async Task HandleStateChangedEventAsync(string pluginId, long revision, JsonElement pluginState)
+    internal void ApplyStateSnapshot(StateSnapshotResponse snapshot, bool resetRevision = false)
     {
-        if (LastRevision >= 0 && revision <= LastRevision)
-        {
-            return;
-        }
+        if (!resetRevision && snapshot.Revision < LastRevision) return;
+        LastRevision = snapshot.Revision;
+        _states.Clear();
+        foreach (var (id, value) in snapshot.States)
+            _states[id] = value is JsonElement element ? element : JsonSerializer.SerializeToElement(value);
+        foreach (var card in Cards)
+            UpdateCardState(card, _states.GetValueOrDefault(card.PluginId, EmptyState));
+    }
 
+    internal async Task HandleStateChangedEventAsync(string pluginId, long revision, JsonElement pluginState, CancellationToken ct)
+    {
+        if (revision <= LastRevision) return;
         if (LastRevision >= 0 && revision > LastRevision + 1)
         {
-            await RefreshStateSnapshotAsync();
-            return;
+            await RefreshStateSnapshotAsync(ct);
+            if (revision <= LastRevision) return;
         }
-
         LastRevision = revision;
         OnStateUpdated(pluginId, pluginState);
     }
 
     public void OnStateUpdated(string pluginId, JsonElement pluginState)
     {
-        var hostBase = string.IsNullOrWhiteSpace(_client.BaseAddress) ? "http://127.0.0.1:8080" : _client.BaseAddress;
+        _states[pluginId] = pluginState;
         var card = Cards.FirstOrDefault(c => c.PluginId == pluginId);
-        card?.UiModel?.UpdateState(pluginState, hostBase);
+        if (card != null) UpdateCardState(card, pluginState);
+    }
+
+    private void UpdateCardState(PluginControlCardViewModel card, JsonElement pluginState)
+    {
+        try
+        {
+            card.UiModel?.UpdateState(pluginState, _client.BaseAddress);
+        }
+        catch (Exception ex)
+        {
+            ReportRenderError(card.PluginName, ex);
+        }
     }
 
     public event PropertyChangedEventHandler? PropertyChanged;

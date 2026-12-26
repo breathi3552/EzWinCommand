@@ -1,213 +1,244 @@
+using System.IO.Pipes;
 using System.Net;
-using System.Text;
+using System.Net.Http.Json;
 using System.Text.Json;
 using System.Text.Json.Nodes;
-using EzWin.Host.Plugins;
-using EzWin.Host.State;
-using EzWin.Protocol;
-using Microsoft.Extensions.DependencyInjection;
-using TestPluginA;
 using Xunit;
 
 namespace EzWin.Host.Tests;
 
 public class SseEventStreamAndCommandDispatcherTests
 {
-    private static TestHostFixture CreateFixtureWithTestPlugins()
+    private const string A = "sample.plugin-a";
+
+    [Fact]
+    public async Task ReconnectReplaysOrderedChangesAndFinalRevisionMatchesTheAuthoritativeSnapshot()
     {
-        var fixture = new TestHostFixture();
-        fixture.DeployPlugin("test.plugin-a");
-        fixture.DeployPlugin("test.plugin-b");
+        using var host = new TestHostFixture();
+        host.DeployPlugin(A);
+        using var client = host.CreateLoopbackClient();
+        var initial = (await SnapshotAsync(client))["revision"]!.GetValue<long>();
+        await PublishAsync(client, 7);
+        await PublishAsync(client, 11);
 
-        // Force plugin discovery and loading
-        var pluginManager = fixture.Factory.Services.GetRequiredService<PluginManager>();
-        pluginManager.StartAsync(CancellationToken.None).GetAwaiter().GetResult();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var events = await HostEvents.OpenAsync(client, deadline.Token, initial);
+        var first = await events.ReadUntilAsync("state_changed", deadline.Token);
+        var second = await events.ReadUntilAsync("state_changed", deadline.Token);
+        Assert.Equal(new[] { 7, 11 }, new[] { Step(first), Step(second) });
+        Assert.True(initial < first.Revision && first.Revision < second.Revision);
+        Assert.Equal(A, second.Payload["pluginId"]!.GetValue<string>());
+        var current = await SnapshotAsync(client);
+        Assert.Equal(second.Revision, current["revision"]!.GetValue<long>());
+        Assert.Equal(11, current["states"]![A]!["step"]!.GetValue<int>());
+    }
 
-        return fixture;
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task UnreplayableCursorGetsLatestFullSnapshot(bool futureCursor)
+    {
+        using var host = new TestHostFixture();
+        host.DeployPlugin(A);
+        using var client = host.CreateLoopbackClient();
+        var initial = (await SnapshotAsync(client))["revision"]!.GetValue<long>();
+        using var burst = await client.PluginCommandAsync(A, "burst");
+        burst.EnsureSuccessStatusCode();
+        var current = await SnapshotAsync(client);
+        var revision = current["revision"]!.GetValue<long>();
+
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var events = await HostEvents.OpenAsync(client, deadline.Token, futureCursor ? revision + 1 : initial);
+        var frame = await events.ReadAsync(deadline.Token);
+        Assert.NotNull(frame);
+        Assert.Equal("state.snapshot", frame.Type);
+        Assert.Equal(revision, frame.Revision);
+        Assert.True(JsonNode.DeepEquals(current, frame.Payload));
+        Assert.Equal(256, frame.Payload["states"]![A]!["step"]!.GetValue<int>());
     }
 
     [Fact]
-    public async Task StateSnapshotAndRevision_IncrementsMonotonicallyOnPublish()
+    public async Task BlockedTransportDoesNotBlockPublishAndReconnectRecoversCurrentState()
     {
-        // MEDIA-11, D-001, HOST-06: State snapshot has monotonic global revision
-        using var fixture = CreateFixtureWithTestPlugins();
-        using var client = fixture.CreateLoopbackClient();
-
-        var stateHub = fixture.Factory.Services.GetRequiredService<IStateHub>();
-        var r1 = stateHub.CurrentRevision;
-
-        stateHub.PublishState("test.plugin-a", new { count = 1 });
-        var r2 = stateHub.CurrentRevision;
-
-        stateHub.PublishState("test.plugin-a", new { count = 2 });
-        var r3 = stateHub.CurrentRevision;
-
-        Assert.True(r2 > r1, $"Revision must strictly increase: r1={r1}, r2={r2}");
-        Assert.True(r3 > r2, $"Revision must strictly increase: r2={r2}, r3={r3}");
-
-        var stateRes = await client.GetAsync("/api/v3/state");
-        Assert.Equal(HttpStatusCode.OK, stateRes.StatusCode);
-
-        var json = JsonNode.Parse(await stateRes.Content.ReadAsStringAsync())!;
-        var revision = json["revision"]?.GetValue<long>();
-        Assert.Equal(r3, revision);
-    }
-
-    [Fact]
-    public async Task SseEventsEndpoint_ReplaysMissedEventsWhenSinceRevisionSpecified()
-    {
-        // MEDIA-12, D-001: GET /api/v3/events?since={rev} replays buffer
-        using var fixture = CreateFixtureWithTestPlugins();
-        var stateHub = fixture.Factory.Services.GetRequiredService<IStateHub>();
-
-        var baseRev = stateHub.CurrentRevision;
-        stateHub.PublishState("test.plugin-a", new { step = "alpha" });
-        stateHub.PublishState("test.plugin-a", new { step = "beta" });
-
-        using var client = fixture.CreateLoopbackClient();
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
-
-        var req = new HttpRequestMessage(HttpMethod.Get, $"/api/v3/events?since={baseRev}");
-        using var response = await client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, cts.Token);
-        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-
-        using var stream = await response.Content.ReadAsStreamAsync(cts.Token);
-        using var reader = new StreamReader(stream);
-
-        var receivedLines = new StringBuilder();
-        while (!cts.IsCancellationRequested && !reader.EndOfStream)
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var blocked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var host = new TestHostFixture(transport: async (context, next) =>
         {
-            var line = await reader.ReadLineAsync(cts.Token);
-            if (line != null)
-            {
-                receivedLines.AppendLine(line);
-                if (receivedLines.ToString().Contains("beta"))
-                {
-                    break;
-                }
-            }
+            if (!context.Request.Query.ContainsKey("slow")) { await next(context); return; }
+            var original = context.Response.Body;
+            using var transport = new StalledWriteStream(original, blocked);
+            context.Response.Body = transport;
+            try { await next(context); }
+            finally { context.Response.Body = original; }
+        });
+        host.DeployPlugin(A);
+        using var client = host.CreateLoopbackClient();
+        var start = (await SnapshotAsync(client))["revision"]!.GetValue<long>();
+        using var stalled = await client.GetAsync("/api/v3/events?slow=1", HttpCompletionOption.ResponseHeadersRead, deadline.Token);
+        stalled.EnsureSuccessStatusCode();
+        await PublishAsync(client, 1);
+        await blocked.Task.WaitAsync(deadline.Token);
+        using var burst = await client.PluginCommandAsync(A, "burst", cancellationToken: deadline.Token);
+        burst.EnsureSuccessStatusCode();
+        using var stalledReader = new StreamReader(await stalled.Content.ReadAsStreamAsync(deadline.Token));
+        Assert.Null(await stalledReader.ReadLineAsync(deadline.Token));
+
+        using var recovered = await HostEvents.OpenAsync(client, deadline.Token, start);
+        var current = await recovered.ReadUntilAsync("state.snapshot", deadline.Token);
+        Assert.Equal(256, current.Payload["states"]![A]!["step"]!.GetValue<int>());
+    }
+
+    [Theory]
+    [InlineData("{}")] // required
+    [InlineData("{\"message\":17}")] // type
+    [InlineData("{\"message\":\"ok\",\"count\":5}")] // range
+    [InlineData("{\"message\":\"ok\",\"other\":true}")] // unknown field
+    public async Task CommandArgumentsMustPassThePluginSchema(string invalid)
+    {
+        using var host = new TestHostFixture();
+        host.DeployPlugin(A);
+        using var client = host.CreateLoopbackClient();
+        using var bad = await client.PluginCommandAsync(A, "echo", invalid);
+        Assert.Equal("INVALID_ARGUMENTS", (await bad.JsonAsync(HttpStatusCode.BadRequest))["errorCode"]!.GetValue<string>());
+        using var good = await client.PluginCommandAsync(A, "echo", """{"message":"tick","count":3}""");
+        Assert.Equal("tickticktick", (await good.JsonAsync())["data"]!["reply"]!.GetValue<string>());
+    }
+
+    [Theory]
+    [InlineData("sample.missing", "echo", "PLUGIN_NOT_FOUND")]
+    [InlineData(A, "missing", "COMMAND_NOT_FOUND")]
+    public async Task MissingTargetsAreDistinguishedInTheCommandResponse(string plugin, string command, string error)
+    {
+        using var host = new TestHostFixture();
+        host.DeployPlugin(A);
+        using var client = host.CreateLoopbackClient();
+        using var response = await client.PluginCommandAsync(plugin, command);
+        Assert.Equal(error, (await response.JsonAsync(HttpStatusCode.NotFound))["errorCode"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task ServerDeadlineReturnsStructuredTimeout()
+    {
+        using var host = new TestHostFixture();
+        host.DeployPlugin(A);
+        using var client = host.CreateLoopbackClient();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var response = await client.PluginCommandAsync(A, "timeout", cancellationToken: deadline.Token);
+        Assert.Equal("TIMEOUT", (await response.JsonAsync(HttpStatusCode.GatewayTimeout))["errorCode"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task OverlappingExclusiveCallIsRejectedAndCanBeRetriedAfterCompletion()
+    {
+        using var host = new TestHostFixture();
+        host.DeployPlugin(A);
+        using var client = host.CreateLoopbackClient();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var gate = new CommandGate();
+        var running = client.PluginCommandAsync(A, "hold", gate.Arguments, deadline.Token);
+        await gate.WaitForCommandAsync(deadline.Token);
+        using var busy = await client.PluginCommandAsync(A, "echo", """{"message":"retry"}""", deadline.Token);
+        Assert.Equal("PLUGIN_BUSY", (await busy.JsonAsync(HttpStatusCode.Conflict))["errorCode"]!.GetValue<string>());
+        await gate.ReleaseAsync(deadline.Token);
+        using var finished = await running;
+        finished.EnsureSuccessStatusCode();
+        using var accepted = await client.PluginCommandAsync(A, "echo", """{"message":"retry"}""", deadline.Token);
+        Assert.Equal("retry", (await accepted.JsonAsync())["data"]!["reply"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task AcceptedCommandPublishesCompletionAfterItsRequestDisconnects()
+    {
+        using var disconnect = new CancellationTokenSource();
+        using var host = new TestHostFixture(transport: async (context, next) =>
+        {
+            if (!context.Request.Path.Value!.EndsWith("/hold", StringComparison.Ordinal)) { await next(context); return; }
+            // Propagate the in-memory peer's disconnect to both server and client transport.
+            using var abort = disconnect.Token.Register(context.Abort);
+            await next(context);
+        });
+        host.DeployPlugin(A);
+        using var client = host.CreateLoopbackClient();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var events = await HostEvents.OpenAsync(client, deadline.Token);
+        using var gate = new CommandGate();
+        var running = client.PluginCommandAsync(A, "hold", gate.Arguments, disconnect.Token);
+        await gate.WaitForCommandAsync(deadline.Token);
+        await disconnect.CancelAsync();
+        var clientError = await Record.ExceptionAsync(async () => await running.WaitAsync(deadline.Token));
+        Assert.True(!deadline.IsCancellationRequested && clientError is (IOException or OperationCanceledException),
+            "The client must disconnect before the command is released.");
+        await gate.ReleaseAsync(deadline.Token);
+        var completed = await events.ReadUntilAsync("state_changed", deadline.Token);
+        Assert.Equal("completed", completed.Payload["state"]!["status"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task CrossPluginCallsReturnTheTargetResultAndRespectTargetDisablement()
+    {
+        using var host = new TestHostFixture();
+        host.DeployPlugin(A);
+        host.DeployPlugin("sample.plugin-b");
+        using var client = host.CreateLoopbackClient();
+        const string arguments = """{"a":15,"b":27}""";
+        using var result = await client.PluginCommandAsync(A, "add_from_b", arguments);
+        Assert.Equal(42, (await result.JsonAsync())["data"]!["sum"]!.GetValue<double>());
+        using var disable = await client.PostAsync("/api/v3/admin/plugins/sample.plugin-b/disable", null);
+        disable.EnsureSuccessStatusCode();
+        using var rejected = await client.PluginCommandAsync(A, "add_from_b", arguments);
+        Assert.Equal("PLUGIN_DISABLED", (await rejected.JsonAsync(HttpStatusCode.BadRequest))["errorCode"]!.GetValue<string>());
+    }
+
+    private static async Task<JsonNode> SnapshotAsync(HttpClient client) =>
+        (await client.GetFromJsonAsync<JsonNode>("/api/v3/state"))!;
+
+    private static async Task PublishAsync(HttpClient client, int step)
+    {
+        using var response = await client.PluginCommandAsync(A, "publish", JsonSerializer.Serialize(new { step }));
+        response.EnsureSuccessStatusCode();
+    }
+
+    private static int Step(HostEvents.Frame frame) => frame.Payload["state"]!["step"]!.GetValue<int>();
+
+    private sealed class CommandGate : IDisposable
+    {
+        private readonly string _name = "EzWinCommandGate_" + Guid.NewGuid().ToString("N");
+        private readonly NamedPipeServerStream _server;
+        public CommandGate() => _server = new NamedPipeServerStream(_name, PipeDirection.InOut, 1,
+            PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
+        public string Arguments => JsonSerializer.Serialize(new { pipe = _name });
+
+        public async Task WaitForCommandAsync(CancellationToken cancellationToken)
+        {
+            await _server.WaitForConnectionAsync(cancellationToken);
+            var started = new byte[1];
+            await _server.ReadExactlyAsync(started, cancellationToken);
         }
 
-        var fullOutput = receivedLines.ToString();
-        Assert.Contains("state_changed", fullOutput);
-        Assert.Contains("alpha", fullOutput);
-        Assert.Contains("beta", fullOutput);
+        public ValueTask ReleaseAsync(CancellationToken cancellationToken) => _server.WriteAsync(new byte[] { 1 }, cancellationToken);
+        public void Dispose() => _server.Dispose();
     }
 
-    [Fact]
-    public async Task CommandDispatcher_SynchronouslyExecutesAndValidatesSchema()
+    private sealed class StalledWriteStream(Stream stream, TaskCompletionSource blocked) : Stream
     {
-        // CMD-01, CMD-02, D-001: Sync execution, parameters schema validation
-        using var fixture = CreateFixtureWithTestPlugins();
-        using var client = fixture.CreateLoopbackClient();
+        public override bool CanRead => false;
+        public override bool CanSeek => false;
+        public override bool CanWrite => true;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override void Flush() => throw new NotSupportedException();
+        public override Task FlushAsync(CancellationToken cancellationToken) => stream.FlushAsync(cancellationToken);
+        public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) =>
+            WriteAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
 
-        // 1. Success with valid arguments
-        var validPayload = new { message = "Hello from test", count = 3 };
-        var validContent = new StringContent(JsonSerializer.Serialize(validPayload), Encoding.UTF8, "application/json");
-        var res = await client.PostAsync("/api/v3/commands/test.plugin-a/echo", validContent);
-        Assert.Equal(HttpStatusCode.OK, res.StatusCode);
-
-        var result = JsonSerializer.Deserialize<CommandExecutionResponse>(await res.Content.ReadAsStringAsync(),
-            new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
-        Assert.NotNull(result);
-        Assert.True(result.Success);
-        Assert.Contains("Hello from test", result.Data?.ToString());
-
-        // 2. Schema validation failure (missing required 'message') -> 400 Bad Request
-        var invalidPayload = new { count = 3 };
-        var invalidContent = new StringContent(JsonSerializer.Serialize(invalidPayload), Encoding.UTF8, "application/json");
-        var invalidRes = await client.PostAsync("/api/v3/commands/test.plugin-a/echo", invalidContent);
-        Assert.Equal(HttpStatusCode.BadRequest, invalidRes.StatusCode);
-
-        // 3. Unknown command -> 404 Not Found
-        var unknownCmdRes = await client.PostAsync("/api/v3/commands/test.plugin-a/non_existent_cmd", null);
-        Assert.Equal(HttpStatusCode.NotFound, unknownCmdRes.StatusCode);
-
-        // 4. Unknown plugin -> 404 Not Found
-        var unknownPluginRes = await client.PostAsync("/api/v3/commands/non.existent.plugin/any_cmd", null);
-        Assert.Equal(HttpStatusCode.NotFound, unknownPluginRes.StatusCode);
-    }
-
-    [Fact]
-    public async Task CommandDispatcher_TimeoutHandling_Returns504GatewayTimeout()
-    {
-        // D-001, Table 2: COMMAND_TIMEOUT -> HTTP 504
-        using var fixture = CreateFixtureWithTestPlugins();
-        using var client = fixture.CreateLoopbackClient();
-
-        // test.plugin-a has timeout_test command configured with 1s timeout, sleeps 2.5s
-        var res = await client.PostAsync("/api/v3/commands/test.plugin-a/timeout_test", null);
-        Assert.Equal(HttpStatusCode.GatewayTimeout, res.StatusCode);
-
-        var result = JsonSerializer.Deserialize<CommandExecutionResponse>(await res.Content.ReadAsStringAsync(),
-            new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
-        Assert.NotNull(result);
-        Assert.False(result.Success);
-        Assert.Equal("TIMEOUT", result.ErrorCode);
-    }
-
-    [Fact]
-    public async Task ClientDisconnectDurability_ServerCompletesCommandWhenClientAborts()
-    {
-        // RISK-01, CMD-19, D-001:
-        // When client aborts HTTP request mid-flight, server CancellationToken is independent
-        using var fixture = CreateFixtureWithTestPlugins();
-        using var client = fixture.CreateLoopbackClient();
-        var tempFile = Path.Combine(Path.GetTempPath(), "completion_" + Guid.NewGuid().ToString("N") + ".txt");
-        try
+        public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
         {
-            var payload = new { completionFile = tempFile };
-            var content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json");
-
-            // Start long-running command (takes 400ms in PluginA)
-            using var clientCts = new CancellationTokenSource();
-            var postTask = client.PostAsync("/api/v3/commands/test.plugin-a/long_running", content, clientCts.Token);
-
-            // Abort client request after 50ms (simulating phone screen lock / network drop)
-            await Task.Delay(50);
-            clientCts.Cancel();
-
-            // Client request throws OperationCanceledException
-            await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await postTask);
-
-            // Wait for server's independent execution to finish (~400ms)
-            var completed = false;
-            for (int i = 0; i < 20; i++)
-            {
-                if (File.Exists(tempFile))
-                {
-                    completed = true;
-                    break;
-                }
-                await Task.Delay(50);
-            }
-
-            // Assert: Server command was NOT aborted by RequestAborted and successfully completed!
-            Assert.True(completed, "Server execution MUST survive client HTTP disconnection (RISK-01).");
+            blocked.TrySetResult();
+            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
         }
-        finally
-        {
-            if (File.Exists(tempFile)) File.Delete(tempFile);
-        }
-    }
-    [Fact]
-    public async Task CrossPluginCommandInvocation_RoutesCorrectlyThroughHostBus()
-    {
-        // D-001, D-004, HOST-09: hostContext.InvokeCommandAsync calls other plugin via host
-        using var fixture = CreateFixtureWithTestPlugins();
-        using var client = fixture.CreateLoopbackClient();
-
-        // PluginA 'call_plugin_b' invokes PluginB 'add' with a=15, b=27
-        var payload = new { a = 15, b = 27 };
-        var content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json");
-
-        var res = await client.PostAsync("/api/v3/commands/test.plugin-a/call_plugin_b", content);
-        Assert.Equal(HttpStatusCode.OK, res.StatusCode);
-
-        var json = JsonNode.Parse(await res.Content.ReadAsStringAsync())!;
-        Assert.True(json["success"]?.GetValue<bool>());
-
-        var sum = json["data"]?["sum"]?.GetValue<double>();
-        Assert.Equal(42.0, sum);
     }
 }

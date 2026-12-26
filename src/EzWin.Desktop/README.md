@@ -2,6 +2,10 @@
 
 EzWinCommand 桌面管理端。
 
+在项目根目录运行 `pwsh -File ./publish.ps1`，从生成目录双击 `artifacts/EzWinCommand/EzWinCommand.exe`。移动程序时保留整个目录，包含 `host`、`desktop` 和内置插件。需要便携模式时加 `-Portable`；已有发布目录请用 `-Output` 指定新的空目录，避免覆盖数据。
+
+手机与电脑接入同一局域网，在手机选择发现的电脑或手填电脑地址和端口，然后输入桌面“设备配对”页显示的 4 位码。已配对设备可互相撤销授权。只在可信网络中使用，勿将后台端口开放至公网。
+
 ## 架构定位与设计考量
 
 - **基于纯 CLI .NET 8 SDK 的 WinUI 3（Microsoft.WindowsAppSDK 非打包自包含模式）桌面宿主**：
@@ -10,8 +14,7 @@ EzWinCommand 桌面管理端。
   与后台 `EzWin.Host` 常驻进程分离。用户双击打开管理窗口时启动，关闭窗口右上角 `×` 即完全退出进程并释放全部 UI 内存；当后台宿主尚未启动时，由 `HostProcessSupervisor` 自动在后台静默拉起 `EzWin.Host`。
 - **与移动端 100% 对称的 11 声明式组件 WinUI 3 渲染引擎**：
   在 `DeclarativeUiEngine` 与 `DesktopUiControlFactory` 中将 3 种容器（`Section`, `Row`, `Column`）、3 种展示（`Text`, `Image`, `Progress`）、5 种交互组件（`Button`, `Input`, `Switch`, `Select`, `Slider`）原生映射为 WinUI 3 原生控件（如 `ToggleSwitch`、`ComboBox`、`Slider`、`ProgressBar`、`Expander` 等），直接消费各插件的 `UiDescriptor`，插件无需为桌面端和移动端维护两套 UI。
-- **双模组件映射与单元测试保障**：
-  `DesktopUiControlFactory` 提供强类型的 `DesktopUiControlDescriptor` 映射，既保障在无 XAML 激活上下文的纯 CLI xUnit 测试中 100% 验证控件体系，又在真实桌面运行期构造完整的 WinUI 3 交互控件树。
+- **测试边界**：自动化测试通过桌面操作入口验证可见状态与发给宿主的请求；WinUI 3 的实际控件、布局与交互在 Windows 桌面验收。
 - **四大管理模块 ViewModel**：
   1. `ControlDashboardViewModel`：桌面插件控制卡片面板与状态实时响应。
   2. `PluginManagementViewModel`：插件包导入、启用/禁用、卸载、打开插件目录与配置编辑。

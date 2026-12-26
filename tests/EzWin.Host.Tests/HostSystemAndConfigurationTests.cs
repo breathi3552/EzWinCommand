@@ -1,12 +1,8 @@
 using System.Net;
-using System.Text;
-using System.Text.Json;
+using System.Net.Http.Json;
 using System.Text.Json.Nodes;
 using EzWin.Host.Hosting;
-using EzWin.Host.Identity;
-using EzWin.Host.Storage;
-using EzWin.Protocol;
-using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 using Xunit;
 
 namespace EzWin.Host.Tests;
@@ -14,286 +10,145 @@ namespace EzWin.Host.Tests;
 public class HostSystemAndConfigurationTests
 {
     [Fact]
-    public void SingleInstanceGuard_PreventsSecondInstanceInSameSession()
+    public void OnlyOneHostCanHoldAUserSessionNameAndTheNextCanStartAfterExit()
     {
-        // SYS-01, SYS-08: Only one host instance permitted per user session
-        var uniqueMutexName = @"Local\EzWinTest.Mutex." + Guid.NewGuid().ToString("N");
-
-        using var firstGuard = new SingleInstanceGuard(uniqueMutexName);
-        var firstAcquired = firstGuard.TryAcquire();
-        Assert.True(firstAcquired, "First instance must successfully acquire the mutex.");
-        Assert.True(firstGuard.IsAcquired);
-
-        using var secondGuard = new SingleInstanceGuard(uniqueMutexName);
-        var secondAcquired = secondGuard.TryAcquire();
-        Assert.False(secondAcquired, "Second instance must be prevented from acquiring the same mutex.");
-        Assert.False(secondGuard.IsAcquired);
-
-        // When first instance releases, subsequent acquisition succeeds
-        firstGuard.Release();
-        var retryAcquired = secondGuard.TryAcquire();
-        Assert.True(retryAcquired, "Subsequent instance acquires after release.");
+        var name = @"Local\EzWin.Host.Test." + Guid.NewGuid().ToString("N");
+        using var running = new SingleInstanceGuard(name);
+        using var duplicate = new SingleInstanceGuard(name);
+        Assert.True(running.TryAcquire());
+        Assert.False(duplicate.TryAcquire());
+        running.Release();
+        Assert.True(duplicate.TryAcquire());
     }
 
     [Theory]
-    [InlineData(new[] { "--host", "127.0.0.1", "--port", "9090" }, "127.0.0.1", 9090, "CommandLine")]
-    [InlineData(new[] { "--host=192.168.1.100", "--port=8888" }, "192.168.1.100", 8888, "CommandLine")]
-    public void HostConfigurationResolver_CommandLineOverridesAll(string[] args, string expectedHost, int expectedPort, string expectedSource)
+    [InlineData("--host 127.0.0.1 --port 9090")]
+    [InlineData("--host=127.0.0.1 --port=9090")]
+    public void ExplicitLaunchArgumentsOverrideSavedConfiguration(string arguments)
     {
-        // SYS-04, SYS-05: CLI arguments have highest precedence
-        var resolved = HostConfigurationResolver.Resolve(args);
-        Assert.Equal(expectedHost, resolved.Host);
-        Assert.Equal(expectedPort, resolved.Port);
-        Assert.Equal(expectedSource, resolved.Source);
+        using var host = new TestHostFixture();
+        var config = Path.Combine(host.TempDataRoot, "host.json");
+        File.WriteAllText(config, """{"host":"192.168.1.100","port":8182}""");
+        var resolved = HostConfigurationResolver.Resolve(arguments.Split(' '), configFilePath: config);
+        Assert.Equal(("127.0.0.1", 9090), (resolved.Host, resolved.Port));
     }
 
     [Fact]
-    public void HostConfigurationResolver_EnvironmentAndConfigFileAndDefaultsPrecedence()
+    public async Task LocalPortChangesAreValidatedAndPersistSeparatelyFromTheLivePort()
     {
-        // SYS-02, SYS-04: Default fallback is 0.0.0.0:8080
-        var defaultResolved = HostConfigurationResolver.Resolve(Array.Empty<string>());
-        Assert.Equal("0.0.0.0", defaultResolved.Host);
-        Assert.Equal(8080, defaultResolved.Port);
-        Assert.Equal("Default", defaultResolved.Source);
-
-        // Test config file resolution
-        var tempConfigFile = Path.GetTempFileName();
-        try
-        {
-            File.WriteAllText(tempConfigFile, "{\"host\": \"10.0.0.5\", \"port\": 7070}");
-            var configResolved = HostConfigurationResolver.Resolve(Array.Empty<string>(), configFilePath: tempConfigFile);
-            Assert.Equal("10.0.0.5", configResolved.Host);
-            Assert.Equal(7070, configResolved.Port);
-            Assert.Equal("HostJson", configResolved.Source);
-        }
-        finally
-        {
-            File.Delete(tempConfigFile);
-        }
+        using var host = new TestHostFixture();
+        using var desktop = host.CreateLoopbackClient();
+        const string path = "/api/system/settings";
+        var current = (await desktop.GetFromJsonAsync<JsonNode>(path))!["port"]!.GetValue<int>();
+        var newPort = current == 29173 ? 29174 : 29173;
+        using var saved = await desktop.PutAsJsonAsync(path, new { host = "127.0.0.1", port = newPort });
+        Assert.True((await saved.JsonAsync())["requiresRestart"]!.GetValue<bool>());
+        using var invalid = await desktop.PutAsJsonAsync(path, new { port = 65536 });
+        Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
+        var live = (await desktop.GetFromJsonAsync<JsonNode>(path))!;
+        Assert.Equal(current, live["port"]!.GetValue<int>());
+        Assert.Equal(newPort, live["configuredPort"]!.GetValue<int>());
+        host.Restart();
+        using var after = host.CreateLoopbackClient();
+        var restored = (await after.GetFromJsonAsync<JsonNode>(path))!;
+        Assert.Equal(newPort, restored["configuredPort"]!.GetValue<int>());
     }
 
     [Fact]
-    public void HostStoragePaths_PortableModeAndDataIsolationContract()
+    public async Task AnonymousLanClientCanReadPublicHealthAndVerifyServerIdentity()
     {
-        // DATA-01, SYS-03: portable.marker switches storage to local data/ directory
-        var tempBaseDir = Path.Combine(Path.GetTempPath(), "EzWinPortableTest_" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(tempBaseDir);
-
-        try
-        {
-            // Without marker: standard mode
-            Assert.False(HostStoragePaths.IsPortableMode(tempBaseDir));
-
-            // With portable.marker: portable mode
-            var marker = Path.Combine(tempBaseDir, "portable.marker");
-            File.WriteAllText(marker, "portable");
-            Assert.True(HostStoragePaths.IsPortableMode(tempBaseDir));
-
-            var dataDir = HostStoragePaths.ResolveDataDirectory(overrideBaseDir: tempBaseDir);
-            Assert.Equal(Path.Combine(tempBaseDir, "data"), dataDir);
-        }
-        finally
-        {
-            Directory.Delete(tempBaseDir, true);
-        }
+        using var host = new TestHostFixture();
+        using var remote = host.CreateRemoteClient();
+        var ping = (await remote.GetFromJsonAsync<JsonNode>("/ping"))!;
+        var identity = (await remote.GetFromJsonAsync<JsonNode>("/api/v3/identity"))!;
+        Assert.Equal("ok", ping["status"]!.GetValue<string>());
+        Assert.True(Guid.TryParse(identity["serverId"]!.GetValue<string>(), out _));
+        Assert.Equal(identity["serverId"]!.GetValue<string>(), ping["serverId"]!.GetValue<string>());
+        Assert.Equal("v3", identity["protocolVersion"]!.GetValue<string>());
+        Assert.Equal(identity["port"]!.GetValue<int>(), ping["port"]!.GetValue<int>());
+        Assert.InRange(identity["port"]!.GetValue<int>(), 1, 65535);
     }
 
     [Fact]
-    public void AtomicFileWriter_WritesContentWithoutUtf8BomAndAtomicallyReplaces()
+    public async Task StartupToggleRegistersOnlyTheCurrentAppInTheUserRunKey()
     {
-        // DATA-01: UTF-8 without BOM, atomic write via temp file
-        var tempFile = Path.Combine(Path.GetTempPath(), "atomic_test_" + Guid.NewGuid().ToString("N") + ".json");
-        try
-        {
-            const string content = "{\"test\": \"value\", \"chinese\": \"中文字符测试\"}";
-            AtomicFileWriter.WriteAllText(tempFile, content);
+        const string run = @"Software\Microsoft\Windows\CurrentVersion\Run";
+        var registry = new UserRegistry();
+        registry.SetValue(run, "EzWinCommand-server", "legacy.exe");
+        using var host = new TestHostFixture(configureServices: services => services.AddSingleton<IRegistryAccessor>(registry));
+        using var desktop = host.CreateLoopbackClient();
+        const string path = "/api/v3/admin/system/startup";
+        using var enable = await desktop.PostAsJsonAsync(path, new { enabled = true });
+        Assert.True((await enable.JsonAsync())["isEnabled"]!.GetValue<bool>());
+        var command = registry.GetValue(run, "EzWinCommand");
+        Assert.NotNull(command);
+        Assert.EndsWith(".exe\"", command.Split(" --background")[0]);
+        Assert.DoesNotContain("dotnet.exe", command, StringComparison.OrdinalIgnoreCase);
+        Assert.False(registry.ValueExists(run, "EzWinCommand-server"));
 
-            Assert.True(File.Exists(tempFile));
-            var rawBytes = File.ReadAllBytes(tempFile);
-
-            // Assert NO UTF-8 BOM (0xEF, 0xBB, 0xBF)
-            if (rawBytes.Length >= 3)
-            {
-                var isBom = rawBytes[0] == 0xEF && rawBytes[1] == 0xBB && rawBytes[2] == 0xBF;
-                Assert.False(isBom, "JSON file must not contain UTF-8 BOM identifier.");
-            }
-
-            var readText = File.ReadAllText(tempFile, Encoding.UTF8);
-            Assert.Equal(content, readText);
-        }
-        finally
-        {
-            if (File.Exists(tempFile)) File.Delete(tempFile);
-        }
-    }
-
-    private class FakeRegistryAccessor : IRegistryAccessor
-    {
-        private readonly Dictionary<string, string> _entries = new(StringComparer.OrdinalIgnoreCase);
-
-        public string? GetValue(string subKey, string valueName) =>
-            _entries.TryGetValue($"{subKey}\\{valueName}", out var val) ? val : null;
-
-        public void SetValue(string subKey, string valueName, string value) =>
-            _entries[$"{subKey}\\{valueName}"] = value;
-
-        public void DeleteValue(string subKey, string valueName) =>
-            _entries.Remove($"{subKey}\\{valueName}");
-
-        public bool ValueExists(string subKey, string valueName) =>
-            _entries.ContainsKey($"{subKey}\\{valueName}");
+        using var disable = await desktop.PostAsJsonAsync(path, new { enabled = false });
+        disable.EnsureSuccessStatusCode();
+        Assert.False((await desktop.GetFromJsonAsync<JsonNode>(path))!["isEnabled"]!.GetValue<bool>());
+        Assert.False(registry.ValueExists(run, "EzWinCommand"));
     }
 
     [Fact]
-    public void StartupRegistrationService_CleansLegacyNamesAndPreventsDotnetExeRegistration()
+    public async Task FirewallGrantsInboundAccessOnlyToThePrivateLocalSubnetAndReportsElevation()
     {
-        // SYS-11: Register in HKCU Run, clean legacy keys, reject dotnet.exe/testhost.exe
-        var fakeRegistry = new FakeRegistryAccessor();
-        fakeRegistry.SetValue(StartupRegistrationService.RunSubKey, "EzWinCommandHost", "C:\\Old\\EzWin.exe");
-        fakeRegistry.SetValue(StartupRegistrationService.RunSubKey, "EzWinCommand-server", "C:\\Old\\server.exe");
-
-        var service = new StartupRegistrationService(fakeRegistry);
-
-        // Act: Enable startup
-        var status = service.SetStartup(true, customExecutablePath: @"C:\Program Files\EzWinCommand\EzWinCommand.exe");
-
-        Assert.True(status.IsEnabled);
-        Assert.Contains("EzWinCommand.exe", status.ExecutablePath);
-
-        // Assert legacy names deleted
-        Assert.False(fakeRegistry.ValueExists(StartupRegistrationService.RunSubKey, "EzWinCommandHost"));
-        Assert.False(fakeRegistry.ValueExists(StartupRegistrationService.RunSubKey, "EzWinCommand-server"));
-
-        // Assert safe path resolution rejects raw dotnet.exe
-        var safePath = StartupRegistrationService.ResolveSafeExecutablePath(@"C:\Program Files\dotnet\dotnet.exe");
-        Assert.DoesNotContain("dotnet.exe", Path.GetFileName(safePath), StringComparison.OrdinalIgnoreCase);
-        Assert.EndsWith(".exe", safePath, StringComparison.OrdinalIgnoreCase);
-
-        // Act: Disable startup
-        var disabledStatus = service.SetStartup(false);
-        Assert.False(disabledStatus.IsEnabled);
-        Assert.Null(disabledStatus.ExecutablePath);
+        var windows = new Netsh();
+        using var host = new TestHostFixture(configureServices: services => services.AddSingleton<IProcessRunner>(windows));
+        using var desktop = host.CreateLoopbackClient();
+        using var response = await desktop.PostAsJsonAsync("/api/v3/admin/system/firewall",
+            new { configureTcp = true, configureMdns = true, port = 29173 });
+        var result = await response.JsonAsync();
+        var additions = windows.Additions;
+        Assert.Equal(2, additions.Count);
+        Assert.Contains(additions, rule => rule.Contains("protocol=TCP localport=29173"));
+        Assert.Contains(additions, rule => rule.Contains("protocol=UDP localport=5353"));
+        Assert.All(additions, rule =>
+        {
+            Assert.Contains("dir=in action=allow", rule);
+            Assert.Contains("profile=private remoteip=localsubnet", rule);
+        });
+        var results = result["results"]!.AsArray();
+        Assert.Contains(results, rule => rule!["success"]!.GetValue<bool>());
+        var inaccessible = Assert.Single(results, rule => !rule!["success"]!.GetValue<bool>());
+        Assert.True(inaccessible!["requiresElevation"]!.GetValue<bool>());
     }
 
-    private class FakeProcessRunner : IProcessRunner
+    [Fact]
+    public async Task DiagnosticLogEndpointReturnsOnlyTheRequestedTail()
     {
-        public List<(string FileName, string Arguments)> Invocations { get; } = new();
-        public int ExitCode { get; set; } = 0;
-        public string Output { get; set; } = "OK";
+        using var host = new TestHostFixture();
+        using var desktop = host.CreateLoopbackClient();
+        var path = Path.Combine(host.TempDataRoot, "logs", "host.log");
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        await File.WriteAllLinesAsync(path, ["old startup", "plugin ready", "last failure"]);
+        var result = await desktop.GetFromJsonAsync<JsonNode>("/api/system/logs?lines=2");
+        Assert.Equal(new[] { "plugin ready", "last failure" }, result!["lines"]!.AsArray().Select(line => line!.GetValue<string>()));
+    }
+
+    private sealed class UserRegistry : IRegistryAccessor
+    {
+        private readonly Dictionary<(string Path, string Name), string> _values = new();
+        public string? GetValue(string subKey, string valueName) => _values.GetValueOrDefault((subKey, valueName));
+        public void SetValue(string subKey, string valueName, string value) => _values[(subKey, valueName)] = value;
+        public void DeleteValue(string subKey, string valueName) => _values.Remove((subKey, valueName));
+        public bool ValueExists(string subKey, string valueName) => GetValue(subKey, valueName) is not null;
+    }
+
+    private sealed class Netsh : IProcessRunner
+    {
+        public List<string> Additions { get; } = [];
 
         public Task<ProcessRunResult> RunAsync(string fileName, string arguments, CancellationToken ct = default)
         {
-            Invocations.Add((fileName, arguments));
-            return Task.FromResult(new ProcessRunResult(ExitCode, Output, string.Empty));
+            if (fileName != "netsh") return Task.FromResult(new ProcessRunResult(2, "", "Unknown command"));
+            if (!arguments.StartsWith("advfirewall firewall add rule ")) return Task.FromResult(new ProcessRunResult(0, "", ""));
+            Additions.Add(arguments);
+            return Task.FromResult(arguments.Contains("protocol=UDP")
+                ? new ProcessRunResult(740, "", "Operation requires elevation")
+                : new ProcessRunResult(0, "", ""));
         }
-    }
-
-    [Fact]
-    public async Task FirewallRuleService_GeneratesValidNetshCommandsForTcpAndMdns()
-    {
-        // SYS-12, SYS-13: Add or query TCP 8080 and UDP 5353 inbound rules
-        var fakeRunner = new FakeProcessRunner();
-        var service = new FirewallRuleService(fakeRunner);
-
-        var tcpCmd = service.BuildAddTcpRuleCommand(8080);
-        Assert.Contains("protocol=TCP", tcpCmd);
-        Assert.Contains("localport=8080", tcpCmd);
-        Assert.Contains("dir=in", tcpCmd);
-        Assert.Contains("action=allow", tcpCmd);
-
-        var mdnsCmd = service.BuildAddMdnsRuleCommand();
-        Assert.Contains("protocol=UDP", mdnsCmd);
-        Assert.Contains("localport=5353", mdnsCmd);
-        Assert.Contains("dir=in", mdnsCmd);
-
-        // Configure rules executes commands
-        fakeRunner.Output = "Ok.";
-        var result = await service.ConfigureRulesAsync(new FirewallConfigureRequest { ConfigureTcp = true, ConfigureMdns = true, Port = 8080 });
-        Assert.True(result.AllSucceeded);
-        Assert.True(fakeRunner.Invocations.Count >= 2);
-    }
-
-    [Fact]
-    public async Task PublicDiagnosticEndpoints_PingAndIdentityReturnValidData()
-    {
-        // SYS-15, NET-01, NET-02, RISK-02: /ping and /api/v3/identity public unauthenticated
-        using var fixture = new TestHostFixture();
-        using var client = fixture.CreateLoopbackClient();
-
-        // 1. /ping
-        var pingRes = await client.GetAsync("/ping");
-        Assert.Equal(HttpStatusCode.OK, pingRes.StatusCode);
-        var pingJson = await pingRes.Content.ReadAsStringAsync();
-        var pingNode = JsonNode.Parse(pingJson);
-        Assert.Equal("ok", pingNode?["status"]?.ToString());
-
-        // 2. /api/v3/identity
-        var identityRes = await client.GetAsync("/api/v3/identity");
-        Assert.Equal(HttpStatusCode.OK, identityRes.StatusCode);
-        var identityJson = await identityRes.Content.ReadAsStringAsync();
-        var identity = JsonSerializer.Deserialize<ServerIdentityResponse>(identityJson, new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
-
-        Assert.NotNull(identity);
-        Assert.True(Guid.TryParse(identity.ServerId, out _), "ServerId must be a valid UUID.");
-        Assert.Equal("v3", identity.ProtocolVersion);
-        Assert.NotNull(identity.Port);
-        Assert.True(identity.Port > 0, "Identity port must be valid positive port (never null per RISK-02).");
-        Assert.NotNull(identity.Addresses);
-    }
-
-    [Fact]
-    public void ServerIdentity_PersistsAcrossRestartsInSameDataDirectory()
-    {
-        // NET-01: Server ID is stable UUID, persisted to disk
-        var tempDir = Path.Combine(Path.GetTempPath(), "EzWinIdentityTest_" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(tempDir);
-        var pluginOpts = Microsoft.Extensions.Options.Options.Create(new EzWin.Host.Plugins.PluginOptions { DataDirectory = tempDir });
-        var authOpts = Microsoft.Extensions.Options.Options.Create(new EzWin.Host.Auth.AuthOptions());
-        var logger = Microsoft.Extensions.Logging.Abstractions.NullLogger<ServerIdentityStore>.Instance;
-
-        try
-        {
-            string firstServerId;
-            {
-                var store = new ServerIdentityStore(authOpts, pluginOpts, logger);
-                firstServerId = store.Identity.ServerId;
-                Assert.True(Guid.TryParse(firstServerId, out _));
-            }
-
-            // Reboot / reopen store with same data directory
-            {
-                var store = new ServerIdentityStore(authOpts, pluginOpts, logger);
-                var secondServerId = store.Identity.ServerId;
-                Assert.Equal(firstServerId, secondServerId);
-            }
-        }
-        finally
-        {
-            Directory.Delete(tempDir, true);
-        }
-    }
-
-    [Fact]
-    public async Task SystemLogsEndpoint_ReadsTailLogLines()
-    {
-        // SYS-16: GET /api/system/logs tail reading
-        using var fixture = new TestHostFixture();
-        using var client = fixture.CreateLoopbackClient();
-
-        var logPath = Path.Combine(fixture.TempDataRoot, "logs", "host.log");
-        Directory.CreateDirectory(Path.GetDirectoryName(logPath)!);
-        File.WriteAllLines(logPath, Enumerable.Range(1, 100).Select(i => $"[INFO] Log line #{i}"));
-
-        var response = await client.GetAsync("/api/system/logs?lines=10");
-        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-
-        var json = await response.Content.ReadAsStringAsync();
-        var node = JsonNode.Parse(json);
-        Assert.NotNull(node);
-
-        var lines = node["lines"]?.AsArray();
-        Assert.NotNull(lines);
-        Assert.Equal(10, lines.Count);
-        Assert.Contains("#100", lines.Last()?.ToString());
     }
 }

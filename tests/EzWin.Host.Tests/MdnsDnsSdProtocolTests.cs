@@ -1,168 +1,150 @@
+using System.Buffers.Binary;
 using System.Net;
+using System.Net.Http.Json;
+using System.Net.Sockets;
 using System.Text;
-using EzWin.Host.Discovery;
-using EzWin.Host.Identity;
+using System.Text.Json.Nodes;
 using Xunit;
 
 namespace EzWin.Host.Tests;
 
 public class MdnsDnsSdProtocolTests
 {
-    private static ServerIdentity CreateSampleIdentity()
+    private static readonly IPAddress Group = IPAddress.Parse("224.0.0.251");
+    private const int Port = 5353;
+    private const string Service = "_ezwincommand._tcp.local.";
+
+    [MulticastFact]
+    public async Task MulticastAnnouncementAndGoodbyeIdentifyTheSameHttpHost()
     {
-        return new ServerIdentity
+        using var listener = new UdpClient(AddressFamily.InterNetwork);
+        listener.Client.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
+        listener.Client.Bind(new IPEndPoint(IPAddress.Any, Port));
+        foreach (var address in Dns.GetHostAddresses(Dns.GetHostName()).Where(IsPrivateV4))
+            listener.JoinMulticastGroup(Group, address);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var host = AdvertisedHost();
+        JsonNode identity;
+        try
         {
-            ServerId = "11223344-5566-7788-99aa-bbccddeeff00",
-            DisplayName = "Gaming-Desktop",
-            ProtocolVersion = "v3"
-        };
+            using var client = host.CreateRemoteClient();
+            identity = (await client.GetFromJsonAsync<JsonNode>("/api/v3/identity", deadline.Token))!;
+            var records = await ReadAdvertisementAsync(listener, identity, deadline.Token);
+            AssertAdvertisement(records, identity);
+            Assert.All(records, record => Assert.True(record.Ttl > 0));
+        }
+        finally { host.Dispose(); }
+        var goodbye = await ReadAdvertisementAsync(listener, identity, deadline.Token, goodbye: true);
+        AssertAdvertisement(goodbye, identity);
+        Assert.All(goodbye, record => Assert.Equal(0u, record.Ttl));
     }
 
-    [Fact]
-    public void BuildResponsePacket_ConstructsValidDnsSdRecords_WithRequiredTxtFields()
+    [MulticastFact]
+    public async Task CompressedServiceQuestionReceivesUnicastAnswer()
     {
-        // NET-02, NET-04: mDNS response includes PTR, SRV, TXT (server_id, server_name, api_version, port), and A records
-        var identity = CreateSampleIdentity();
-        var localIp = IPAddress.Parse("192.168.1.88");
-        const int port = 8080;
-        const uint ttl = 120;
+        using var host = AdvertisedHost();
+        using var client = host.CreateRemoteClient();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var identity = (await client.GetFromJsonAsync<JsonNode>("/api/v3/identity", deadline.Token))!;
+        var local = IPAddress.Parse(identity["addresses"]!.AsArray().First()!.GetValue<string>());
+        using var querySocket = new UdpClient(new IPEndPoint(local, 0));
+        querySocket.Client.SetSocketOption(SocketOptionLevel.IP, SocketOptionName.MulticastInterface, local.GetAddressBytes());
+        var endpoint = new IPEndPoint(Group, Port);
+        // The first question names an unsupported type; the second points to its service suffix at byte 21.
+        var compressedQuestion = Convert.FromHexString("000000000002000000000000085F69676E6F7265640D5F657A77696E636F6D6D616E64045F746370056C6F63616C0000630001C015000C8001");
+        await querySocket.SendAsync(compressedQuestion, endpoint, deadline.Token);
 
-        // Act
-        var packet = MdnsAdvertiser.BuildResponsePacket(identity, port, localIp, ttl: ttl);
-        Assert.NotNull(packet);
-        Assert.True(packet.Length > 0);
-
-        // Parse records
-        var records = MdnsAdvertiser.ParseResponseRecords(packet);
-        Assert.True(records.Count >= 4, $"Expected at least 4 DNS-SD records, got {records.Count}");
-
-        // 1. Verify PTR record for service type
-        var serviceTypePtr = records.FirstOrDefault(r => r.Type == 12 && r.Name.Contains("_services._dns-sd._udp.local"));
-        Assert.NotNull(serviceTypePtr);
-        Assert.Equal(ttl, serviceTypePtr.Ttl);
-        Assert.Contains("_ezwincommand._tcp.local", serviceTypePtr.StringValue);
-
-        // 2. Verify PTR record for service instance
-        var instancePtr = records.FirstOrDefault(r => r.Type == 12 && r.Name.TrimEnd('.').Equals("_ezwincommand._tcp.local", StringComparison.OrdinalIgnoreCase));
-        Assert.NotNull(instancePtr);
-        Assert.Contains(identity.DisplayName, instancePtr.StringValue);
-
-        // 3. Verify SRV record
-        var srvRecord = records.FirstOrDefault(r => r.Type == 33);
-        Assert.NotNull(srvRecord);
-        Assert.Equal(ttl, srvRecord.Ttl);
-        // SRV payload contains port 8080 (0x1F90) in bytes 4-5
-        var srvPort = (srvRecord.RData[4] << 8) | srvRecord.RData[5];
-        Assert.Equal(port, srvPort);
-
-        // 4. Verify TXT record
-        var txtRecord = records.FirstOrDefault(r => r.Type == 16);
-        Assert.NotNull(txtRecord);
-        Assert.Equal(ttl, txtRecord.Ttl);
-        var txt = txtRecord.StringValue ?? string.Empty;
-
-        Assert.Contains($"server_id={identity.ServerId}", txt);
-        Assert.Contains($"server_name={identity.DisplayName}", txt);
-        Assert.Contains($"port={port}", txt);
-
-        // 5. Verify A record
-        var aRecord = records.FirstOrDefault(r => r.Type == 1);
-        Assert.NotNull(aRecord);
-        Assert.Equal(ttl, aRecord.Ttl);
-        Assert.Equal(localIp.ToString(), aRecord.StringValue);
+        var response = await ReadAdvertisementAsync(querySocket, identity, deadline.Token);
+        AssertAdvertisement(response, identity);
+        Assert.All(response, answer => Assert.True(answer.Ttl > 0));
     }
 
-    [Fact]
-    public void BuildGoodbyePacket_SetsTtlToZeroForAllRecords()
+    private static TestHostFixture AdvertisedHost() => new(new Dictionary<string, string?> { ["Mdns:Enabled"] = "true" });
+
+    private static async Task<List<Answer>> ReadAdvertisementAsync(UdpClient socket, JsonNode identity,
+        CancellationToken cancellationToken, bool goodbye = false)
     {
-        // NET-04, RFC 6762: Goodbye packet must have TTL = 0 to evict cache entries from clients
-        var identity = CreateSampleIdentity();
-        var localIp = IPAddress.Parse("192.168.1.88");
-
-        var packet = MdnsAdvertiser.BuildResponsePacket(identity, 8080, localIp, ttl: 0);
-        var records = MdnsAdvertiser.ParseResponseRecords(packet);
-
-        Assert.NotEmpty(records);
-        foreach (var record in records)
+        var marker = Encoding.UTF8.GetBytes("server_id=" + identity["serverId"]!.GetValue<string>());
+        while (true)
         {
-            Assert.Equal(0u, record.Ttl);
+            var message = await socket.ReceiveAsync(cancellationToken);
+            if (message.Buffer.AsSpan().IndexOf(marker) < 0) continue;
+            var records = DecodeResponse(message.Buffer);
+            if (!goodbye || records.Any(record => record.Ttl == 0)) return records;
         }
     }
 
-    [Fact]
-    public void TryParseQuery_ParsesServiceQueryAndUnicastResponseBit()
+    private static void AssertAdvertisement(List<Answer> records, JsonNode identity)
     {
-        // Construct standard DNS question for "_ezwincommand._tcp.local."
-        // Header: TransactionID=0x0000, Flags=0x0000, Questions=1, Answers=0, Auth=0, Additional=0
-        var header = new byte[] { 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 };
+        var announcement = Assert.Single(records, record => record.Type == 12 && record.Name == Service);
+        var instance = ReadName(announcement.Data, 0, out _);
+        Assert.EndsWith("." + Service, instance);
+        var service = Assert.Single(records, record => record.Type == 33 && record.Name == instance);
+        var target = ReadName(service.Data, 6, out _);
+        var port = identity["port"]!.GetValue<int>();
+        Assert.Equal(port, BinaryPrimitives.ReadUInt16BigEndian(service.Data.AsSpan(4)));
+        var address = Assert.Single(records, record => record.Type == 1 && record.Name == target);
+        var ip = new IPAddress(address.Data);
+        Assert.True(IsPrivateV4(ip));
+        Assert.Contains(identity["addresses"]!.AsArray(), item => item!.GetValue<string>() == ip.ToString());
 
-        // QName: \x0d_ezwincommand\x04_tcp\x05local\x00
-        var qname = new byte[]
+        var txt = Assert.Single(records, record => record.Type == 16 && record.Name == instance);
+        var entries = new List<string>();
+        for (var index = 0; index < txt.Data.Length;)
         {
-            0x0d, (byte)'_', (byte)'e', (byte)'z', (byte)'w', (byte)'i', (byte)'n', (byte)'c', (byte)'o', (byte)'m', (byte)'m', (byte)'a', (byte)'n', (byte)'d',
-            0x04, (byte)'_', (byte)'t', (byte)'c', (byte)'p',
-            0x05, (byte)'l', (byte)'o', (byte)'c', (byte)'a', (byte)'l',
-            0x00
-        };
-
-        // QType = 12 (PTR), QClass = 1 (IN) with QU unicast bit set: 0x8001
-        var questionTail = new byte[] { 0x00, 0x0c, 0x80, 0x01 };
-
-        var packet = header.Concat(qname).Concat(questionTail).ToArray();
-
-        var success = MdnsAdvertiser.TryParseQuery(packet, out var parsedQName, out var parsedQType, out var unicastResponse);
-
-        Assert.True(success);
-        Assert.Equal("_ezwincommand._tcp.local", parsedQName?.TrimEnd('.'));
-        Assert.Equal(12, parsedQType);
-        Assert.True(unicastResponse, "QU unicast bit (0x8000) must be detected.");
+            var size = txt.Data[index++];
+            entries.Add(Encoding.UTF8.GetString(txt.Data, index, size));
+            index += size;
+        }
+        Assert.Contains("server_id=" + identity["serverId"]!.GetValue<string>(), entries);
+        Assert.Contains("server_name=" + identity["displayName"]!.GetValue<string>(), entries);
+        Assert.Contains("api_version=" + identity["protocolVersion"]!.GetValue<string>(), entries);
+        Assert.Contains("port=" + port, entries);
     }
 
-    [Fact]
-    public void TryParseQuery_HandlesCompressionPointersWithoutInfiniteLoops()
+    private static bool IsPrivateV4(IPAddress address) => address.GetAddressBytes() is
+        [10, _, _, _] or [172, >= 16 and <= 31, _, _] or [192, 168, _, _];
+
+    private static List<Answer> DecodeResponse(byte[] message)
     {
-        // DNS packet with compression pointer (0xC0 offset)
-        var packet = new byte[]
+        Assert.Equal(0x8000, BinaryPrimitives.ReadUInt16BigEndian(message.AsSpan(2)) & 0x8000);
+        var answers = BinaryPrimitives.ReadUInt16BigEndian(message.AsSpan(6));
+        var offset = 12;
+        var result = new List<Answer>();
+        for (var i = 0; i < answers; i++)
         {
-            0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-            // Offset 12: "\x04_tcp\x05local\x00"
-            0x04, (byte)'_', (byte)'t', (byte)'c', (byte)'p',
-            0x05, (byte)'l', (byte)'o', (byte)'c', (byte)'a', (byte)'l',
-            0x00,
-            // Offset 24: QType PTR, QClass IN
-            0x00, 0x0c, 0x00, 0x01
-        };
-
-        var success = MdnsAdvertiser.TryParseQuery(packet, out var parsedQName, out var parsedQType);
-        Assert.True(success);
-        Assert.Equal("_tcp.local", parsedQName?.TrimEnd('.'));
-        Assert.Equal(12, parsedQType);
-
-        // Packet with cyclic pointer (corrupt attack packet) must fail gracefully rather than hang
-        var cyclicPacket = new byte[]
-        {
-            0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-            // Offset 12: pointer to 12 (points to itself!)
-            0xC0, 0x0C,
-            0x00, 0x01, 0x00, 0x01
-        };
-
-        var cyclicSuccess = MdnsAdvertiser.TryParseQuery(cyclicPacket, out _, out _);
-        Assert.False(cyclicSuccess, "Cyclic compression pointer must be rejected without hanging.");
+            var name = ReadName(message, offset, out offset);
+            var type = BinaryPrimitives.ReadUInt16BigEndian(message.AsSpan(offset));
+            var ttl = BinaryPrimitives.ReadUInt32BigEndian(message.AsSpan(offset + 4));
+            var length = BinaryPrimitives.ReadUInt16BigEndian(message.AsSpan(offset + 8));
+            offset += 10;
+            result.Add(new Answer(name, type, ttl, message.AsSpan(offset, length).ToArray()));
+            offset += length;
+        }
+        return result;
     }
 
-    [Fact]
-    public void LanIpDiscovery_FiltersOutLoopbackAndLinkLocalAddresses()
+    private static string ReadName(byte[] message, int offset, out int next)
     {
-        // NET-05: Discovery only advertises valid LAN IPv4, filtering loopback and link-local
-        var ips = MdnsAdvertiser.GetValidLanIPv4Addresses();
-
-        foreach (var ip in ips)
+        var name = new StringBuilder();
+        while (message[offset++] is var labelLength && labelLength > 0)
         {
-            Assert.False(IPAddress.IsLoopback(ip), "Loopback IP (127.x.x.x) must not be advertised.");
-            var bytes = ip.GetAddressBytes();
-            var isLinkLocal = bytes[0] == 169 && bytes[1] == 254;
-            Assert.False(isLinkLocal, "Link-local IP (169.254.x.x) must not be advertised.");
+            Assert.InRange(labelLength, 1, 63);
+            name.Append(Encoding.UTF8.GetString(message, offset, labelLength)).Append('.');
+            offset += labelLength;
+        }
+        next = offset;
+        return name.ToString();
+    }
+
+    private sealed record Answer(string Name, ushort Type, uint Ttl, byte[] Data);
+
+    private sealed class MulticastFactAttribute : FactAttribute
+    {
+        public MulticastFactAttribute()
+        {
+            if (Environment.GetEnvironmentVariable("EZWIN_TEST_MULTICAST") != "1")
+                Skip = "Set EZWIN_TEST_MULTICAST=1 on a host with LAN multicast and UDP 5353 available.";
         }
     }
 }

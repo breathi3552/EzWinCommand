@@ -104,6 +104,12 @@ public class PluginUninstallResponse
 
 public class HostConfigDto
 {
+    [JsonPropertyName("host")]
+    public string Host { get; set; } = "0.0.0.0";
+
+    [JsonPropertyName("port")]
+    public int Port { get; set; } = 8080;
+
     [JsonPropertyName("disabledPlugins")]
     public List<string> DisabledPlugins { get; set; } = new();
 }

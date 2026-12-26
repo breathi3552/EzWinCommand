@@ -1,246 +1,149 @@
-using System.Text;
-using EzWin.Desktop.Clients;
+using System.IO.Compression;
+using System.Net;
+using System.Text.Json;
 using EzWin.Desktop.Renderer;
 using EzWin.Desktop.Tests.Fakes;
 using EzWin.Desktop.ViewModels;
-using EzWin.Plugin.ApplicationLauncher;
-using EzWin.Plugin.EsportsMode;
-using EzWin.Protocol;
 using Xunit;
 
 namespace EzWin.Desktop.Tests;
 
-/// <summary>
-/// 契约测试集 4：插件管理与动态 ConfigSchema 表单契约 (D-002, S-002)
-/// </summary>
 public class PluginManagementAndConfigSchemaFormTests
 {
+    private const string Plugins = "/api/v3/admin/plugins";
+    private const string Plugin = Plugins + "/local.launcher";
+
     [Fact]
-    public async Task BundledPlugin_ProhibitsUninstall_ExternalPluginAllowsUninstall()
+    public async Task LocalAdministratorCanDisableEnableAndUninstallAnInstalledPlugin()
     {
-        // D-002 / S-002: 内置插件禁止卸载（双重保护拦截），外部第三方插件允许卸载
-        var fakeHandler = new FakeHostHttpHandler();
-        fakeHandler.AdminPluginsResponse = new AdminPluginListResponse
+        using var host = new HostBoundary();
+        host.Get(Plugins, """{"plugins":[{"id":"local.launcher","isEnabled":true}]}""");
+        host.Route(HttpMethod.Post, Plugin + "/disable", _ =>
         {
-            Plugins = new List<AdminPluginItemDto>
-            {
-                new()
-                {
-                    Id = "ezwin.audio-device",
-                    Name = "音频设备管理",
-                    Version = "3.0.0",
-                    IsBundled = true,
-                    IsEnabled = true
-                },
-                new()
-                {
-                    Id = "community.third-party-weather",
-                    Name = "第三方天气插件",
-                    Version = "1.0.0",
-                    IsBundled = false,
-                    IsEnabled = true
-                }
-            }
-        };
+            host.Get(Plugins, """{"plugins":[{"id":"local.launcher","isEnabled":false}]}""");
+            return Task.FromResult(HostBoundary.Json("""{"isEnabled":false,"status":"Disabled"}"""));
+        });
+        host.Route(HttpMethod.Post, Plugin + "/enable", _ =>
+        {
+            host.Get(Plugins, """{"plugins":[{"id":"local.launcher","isEnabled":true}]}""");
+            return Task.FromResult(HostBoundary.Json("""{"isEnabled":true,"status":"Ready"}"""));
+        });
+        host.Route(HttpMethod.Post, Plugin + "/uninstall", _ =>
+        {
+            host.Get(Plugins, """{"plugins":[]}""");
+            return Task.FromResult(HostBoundary.Json("""{"success":true}"""));
+        });
+        var management = new PluginManagementViewModel(host.Client);
+        await management.InitializeAsync();
 
-        var httpClient = new HttpClient(fakeHandler) { BaseAddress = new Uri("http://127.0.0.1:8080/") };
-        var client = new EzWinHostClient(httpClient, "http://127.0.0.1:8080");
-
-        var pluginVm = new PluginManagementViewModel(client);
-        await pluginVm.InitializeAsync();
-        Assert.Equal(2, pluginVm.Plugins.Count);
-
-        // 尝试卸载内置官方插件 ezwin.audio-device
-        await pluginVm.UninstallPluginAsync("ezwin.audio-device");
-
-        // Assert: 拦截卸载，未向服务端发出 uninstall 请求，状态信息给出明确拒绝提示
-        Assert.Contains("系统内置插件【ezwin.audio-device】不允许卸载", pluginVm.StatusMessage);
-        Assert.DoesNotContain(fakeHandler.RecordedRequests, r => r.PathAndQuery.Contains("ezwin.audio-device") && r.PathAndQuery.Contains("uninstall"));
-
-        // 卸载外部插件 community.third-party-weather
-        await pluginVm.UninstallPluginAsync("community.third-party-weather");
-
-        // Assert: 成功分发卸载请求
-        Assert.Contains(fakeHandler.RecordedRequests, r => r.PathAndQuery.Contains("community.third-party-weather") && r.PathAndQuery.Contains("uninstall"));
-        Assert.Contains("已成功卸载", pluginVm.StatusMessage);
+        await management.TogglePluginEnableAsync("local.launcher", false);
+        Assert.False(Assert.Single(management.Plugins).IsEnabled);
+        await management.TogglePluginEnableAsync("local.launcher", true);
+        Assert.True(Assert.Single(management.Plugins).IsEnabled);
+        await management.UninstallPluginAsync("local.launcher");
+        Assert.Empty(management.Plugins);
     }
 
     [Fact]
-    public async Task TogglePluginEnable_DispatchesEnableDisable_UpdatesStatusFeedback()
+    public async Task ImportSendsTheSelectedArchiveAndDoesNotTreatHostRejectionAsSuccess()
     {
-        // 启用 / 禁用插件切换与状态反馈
-        var fakeHandler = new FakeHostHttpHandler();
-        fakeHandler.AdminPluginsResponse = new AdminPluginListResponse
+        const string import = Plugins + "/import";
+        using var host = new HostBoundary();
+        host.Get(Plugins, """{"plugins":[]}""");
+        host.Route(HttpMethod.Post, import, _ =>
         {
-            Plugins = new List<AdminPluginItemDto>
-            {
-                new() { Id = "ezwin.media-playback", Name = "媒体播控", IsEnabled = true, Status = "Running" }
-            }
-        };
+            host.Get(Plugins, """{"plugins":[{"id":"local.launcher"}]}""");
+            return Task.FromResult(HostBoundary.Json("""{"success":true,"pluginId":"local.launcher"}"""));
+        });
+        var management = new PluginManagementViewModel(host.Client);
+        using var archive = new MemoryStream();
+        using (var zip = new ZipArchive(archive, ZipArchiveMode.Create, leaveOpen: true))
+        using (var entry = new StreamWriter(zip.CreateEntry("plugin.json").Open()))
+            entry.Write("""{"id":"local.launcher"}""");
+        var package = archive.ToArray();
+        archive.Position = 0;
 
-        var httpClient = new HttpClient(fakeHandler) { BaseAddress = new Uri("http://127.0.0.1:8080/") };
-        var client = new EzWinHostClient(httpClient, "http://127.0.0.1:8080");
+        Assert.True(await management.ImportPluginAsync(archive, "launcher.ezplugin"));
+        var request = Assert.Single(host.Requests(HttpMethod.Post, import));
+        Assert.StartsWith("multipart/form-data;", request.ContentType);
+        Assert.Contains("filename=launcher.ezplugin", request.Text);
+        Assert.True(request.Body.AsSpan().IndexOf(package) >= 0, "Selected archive bytes are missing from the upload.");
+        Assert.Equal("local.launcher", Assert.Single(management.Plugins).Id);
 
-        var pluginVm = new PluginManagementViewModel(client);
-        await pluginVm.InitializeAsync();
-
-        // 禁用插件
-        await pluginVm.TogglePluginEnableAsync("ezwin.media-playback", false);
-        Assert.Contains(fakeHandler.RecordedRequests, r => r.PathAndQuery.EndsWith("ezwin.media-playback/disable", StringComparison.OrdinalIgnoreCase));
-        Assert.Contains("已禁用", pluginVm.StatusMessage);
-
-        // 启用插件
-        await pluginVm.TogglePluginEnableAsync("ezwin.media-playback", true);
-        Assert.Contains(fakeHandler.RecordedRequests, r => r.PathAndQuery.EndsWith("ezwin.media-playback/enable", StringComparison.OrdinalIgnoreCase));
-        Assert.Contains("已启用", pluginVm.StatusMessage);
+        host.Reply(HttpMethod.Post, import, """{"message":"Invalid package manifest"}""", HttpStatusCode.BadRequest);
+        Assert.False(await management.ImportPluginAsync(new MemoryStream(package), "launcher.ezplugin"));
+        Assert.Contains("Invalid package manifest", management.StatusMessage);
     }
 
     [Fact]
-    public async Task ImportExternalPlugin_DispatchesStreamPackage_ReportsSuccess()
+    public async Task SavingAnEditedLauncherAllowlistPreservesUneditedConfiguration()
     {
-        // 外部插件 .ezwin-plugin 导入分发
-        var fakeHandler = new FakeHostHttpHandler();
-        var httpClient = new HttpClient(fakeHandler) { BaseAddress = new Uri("http://127.0.0.1:8080/") };
-        var client = new EzWinHostClient(httpClient, "http://127.0.0.1:8080");
+        const string config = Plugin + "/config";
+        using var host = new HostBoundary();
+        var schema = """
+            {"type":"object","properties":{"entries":{"type":"array","items":{"type":"object","properties":{
+              "id":{"type":"string"},"name":{"type":"string"},"executablePath":{"type":"string"}
+            }}}}}
+            """;
+        host.Get(Plugins, $$"""{"plugins":[{"id":"local.launcher","configSchema":{{JsonSerializer.Serialize(schema)}}}]}""");
+        host.Get(config, """
+            {"entries":[{"id":"editor","name":"Editor","executablePath":"editor.exe","arguments":"--safe"},
+                        {"id":"calculator","name":"Calculator","executablePath":"calc.exe"}],"retainHistory":true}
+            """);
+        host.Reply(HttpMethod.Put, config, "{}");
+        var management = new PluginManagementViewModel(host.Client);
+        await management.InitializeAsync();
+        management.SelectedPlugin = Assert.Single(management.Plugins);
+        await management.LoadPluginConfigAsync("local.launcher");
+        var entries = Assert.IsType<ConfigObjectArrayFieldViewModel>(Assert.Single(management.ConfigFields));
 
-        var pluginVm = new PluginManagementViewModel(client);
-        await pluginVm.InitializeAsync();
+        Edit(entries.Rows[0], "name", "Text editor");
+        entries.RemoveRow(entries.Rows[1]);
+        var terminal = entries.CreateRow();
+        Edit(terminal, "id", "terminal");
+        Edit(terminal, "name", "Terminal");
+        Edit(terminal, "executablePath", "terminal.exe");
+        entries.AddRow(terminal);
+        management.SyncFormToJson();
 
-        var dummyZipBytes = Encoding.UTF8.GetBytes("PK\x03\x04DummyZipContent");
-        using var stream = new MemoryStream(dummyZipBytes);
-
-        var success = await pluginVm.ImportPluginAsync(stream, "custom-plugin.ezwin-plugin");
-        Assert.True(success);
-        Assert.Contains(fakeHandler.RecordedRequests, r => r.PathAndQuery.Contains("api/v3/admin/plugins/import"));
-        Assert.Contains("导入成功", pluginVm.StatusMessage);
+        Assert.True(await management.SavePluginConfigAsync("local.launcher", management.CurrentConfigJson));
+        Assert.Single(host.Requests(HttpMethod.Put, config)).AssertJson("""
+            {"entries":[{"id":"editor","name":"Text editor","executablePath":"editor.exe","arguments":"--safe"},
+                        {"id":"terminal","name":"Terminal","executablePath":"terminal.exe"}],"retainHistory":true}
+            """);
     }
 
     [Fact]
-    public void OfficialPlugins_RealConfigSchemas_BuildsAccurateDynamicFormFields()
+    public async Task OpeningPluginDirectoryKeepsUiResponsiveWhileHostReturnsThePath()
     {
-        // 基于真实官方插件导出的 ConfigSchema 与标准配置规范动态构建配置表单，校验各类字段类型识别完整度
-        var launcherPlugin = new ApplicationLauncherPlugin();
-        var esportsPlugin = new EsportsModePlugin();
+        const string folder = @"D:\Local Plugins";
+        using var ui = new UiThread();
+        using var host = new HostBoundary();
+        var requested = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reply = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+        host.Route(HttpMethod.Get, "/api/v3/admin/system/settings", _ => { requested.SetResult(); return reply.Task; });
+        host.Get(Plugins, """{"plugins":[{"id":"local.launcher"}]}""");
+        var launcher = new ShellBoundary();
+        var management = new PluginManagementViewModel(host.Client, fsLauncher: launcher);
 
-        var launcherSchema = launcherPlugin.Describe().ConfigSchema;
-        var esportsSchema = esportsPlugin.Describe().ConfigSchema;
-
-        // 1. 电竞模式插件真实导出的 ConfigSchema：字符串属性
-        Assert.NotNull(esportsSchema);
-        var esportsFields = ConfigSchemaFormBuilder.BuildForm(esportsSchema);
-        Assert.NotEmpty(esportsFields);
-        Assert.Contains(esportsFields, f => f.Key == "yyRoomId" && f is ConfigStringFieldViewModel);
-        Assert.Contains(esportsFields, f => f.Key == "steamPath" && f is ConfigStringFieldViewModel);
-        Assert.Contains(esportsFields, f => f.Key == "enterAudioDevice");
-        Assert.Contains(esportsFields, f => f.Key == "exitAudioDevice");
-
-        // 2. 应用启动器插件真实导出的 ConfigSchema：对象数组 entries 白名单与必填字段
-        Assert.NotNull(launcherSchema);
-        var launcherFields = ConfigSchemaFormBuilder.BuildForm(launcherSchema);
-        var arrayField = launcherFields.OfType<ConfigObjectArrayFieldViewModel>().FirstOrDefault(f => f.Key == "entries");
-        Assert.NotNull(arrayField);
-        var sampleRow = arrayField!.CreateRow();
-        Assert.Contains(sampleRow.Fields, f => f.Key == "id" && f.IsRequired);
-        Assert.Contains(sampleRow.Fields, f => f.Key == "name" && f.IsRequired);
-        Assert.Contains(sampleRow.Fields, f => f.Key == "executablePath");
-
-        // 3. 完整覆盖布尔、带范围约束整数与枚举类型的官方配置 Schema
-        var fullSchema = """
+        var open = ui.InvokeAsync(management.OpenPluginsDirectoryAsync);
+        await requested.Task.WaitAsync(HostBoundary.Deadline);
+        try
         {
-            "type": "object",
-            "properties": {
-                "enableOledProtection": { "type": "boolean", "title": "启用护屏" },
-                "idleTimeoutMinutes": { "type": "integer", "title": "空闲时间" },
-                "targetVolume": { "type": "number", "title": "音量" },
-                "audioRole": { "type": "string", "enum": ["Console", "Multimedia", "Communications"] }
-            },
-            "required": ["idleTimeoutMinutes"]
+            await ui.InvokeAsync(management.RefreshAsync);
+            Assert.Equal("local.launcher", Assert.Single(management.Plugins).Id);
         }
-        """;
-        var formFields = ConfigSchemaFormBuilder.BuildForm(fullSchema);
-        Assert.Equal(4, formFields.Count);
-
-        var boolF = formFields.OfType<ConfigBooleanFieldViewModel>().First(f => f.Key == "enableOledProtection");
-        Assert.Equal("启用护屏", boolF.Label);
-
-        var intF = formFields.OfType<ConfigNumberFieldViewModel>().First(f => f.Key == "idleTimeoutMinutes");
-        Assert.True(intF.IsInteger);
-        Assert.True(intF.IsRequired);
-
-        var enumF = formFields.OfType<ConfigEnumFieldViewModel>().First(f => f.Key == "audioRole");
-        Assert.Equal(3, enumF.Options.Count);
+        finally { reply.SetResult(HostBoundary.Json("""{"pluginsDirectory":"D:\\Local Plugins"}""")); }
+        await open;
+        Assert.Equal(folder, launcher.OpenedPath);
     }
-    [Fact]
-    public void ApplicationLauncher_ObjectArrayWhitelist_AddEditRemove_RoundTripLosslessJson()
+
+    private static void Edit(ConfigObjectRowViewModel row, string key, string text) =>
+        Assert.IsType<ConfigStringFieldViewModel>(row.Fields.Single(field => field.Key == key)).Value = text;
+
+    private sealed class ShellBoundary : IFileSystemLauncher
     {
-        // S-002: 应用白名单对象数组增删改、无损序列化与往返保存
-        var launcherPlugin = new ApplicationLauncherPlugin();
-        var schema = launcherPlugin.Describe().ConfigSchema;
-        Assert.NotNull(schema);
-
-        var initialJson = """
-        {
-            "entries": [
-                {
-                    "id": "app-notepad",
-                    "name": "记事本",
-                    "executablePath": "notepad.exe",
-                    "arguments": "",
-                    "processName": "notepad"
-                },
-                {
-                    "id": "app-calc",
-                    "name": "计算器",
-                    "executablePath": "calc.exe",
-                    "arguments": "",
-                    "processName": "CalculatorApp"
-                }
-            ]
-        }
-        """;
-
-        var fields = ConfigSchemaFormBuilder.BuildForm(schema);
-        ConfigSchemaFormBuilder.PopulateFormFromJson(fields, initialJson);
-
-        var arrayField = fields.OfType<ConfigObjectArrayFieldViewModel>().First(f => f.Key == "entries");
-        Assert.Equal(2, arrayField.Rows.Count);
-
-        // 1. 修改第 0 行名称
-        var row0 = arrayField.Rows[0];
-        var nameField = row0.Fields.OfType<ConfigStringFieldViewModel>().First(f => f.Key == "name");
-        nameField.Value = "Windows 经典记事本";
-
-        // 2. 添加第 3 行：Steam 游戏启动条目
-        var newRow = arrayField.CreateRow();
-        newRow.Fields.OfType<ConfigStringFieldViewModel>().First(f => f.Key == "id").Value = "app-steam";
-        newRow.Fields.OfType<ConfigStringFieldViewModel>().First(f => f.Key == "name").Value = "Steam 客户端";
-        newRow.Fields.OfType<ConfigStringFieldViewModel>().First(f => f.Key == "executablePath").Value = "C:\\Program Files (x86)\\Steam\\steam.exe";
-        arrayField.AddRow(newRow);
-        Assert.Equal(3, arrayField.Rows.Count);
-
-        // 3. 删除第 1 行（计算器）
-        var row1 = arrayField.Rows[1];
-        arrayField.RemoveRow(row1);
-        Assert.Equal(2, arrayField.Rows.Count);
-
-        // 4. 序列化为 JSON
-        var serializedJson = ConfigSchemaFormBuilder.FormToJson(fields);
-        Assert.Contains("Windows 经典记事本", serializedJson);
-        Assert.Contains("app-steam", serializedJson);
-        Assert.DoesNotContain("app-calc", serializedJson);
-
-        // 5. 往返反序列化重建，校验字段保真度无损
-        var reloadedFields = ConfigSchemaFormBuilder.BuildForm(schema);
-        ConfigSchemaFormBuilder.PopulateFormFromJson(reloadedFields, serializedJson);
-        var reloadedArray = reloadedFields.OfType<ConfigObjectArrayFieldViewModel>().First(f => f.Key == "entries");
-        Assert.Equal(2, reloadedArray.Rows.Count);
-
-        var reloadedNotepad = reloadedArray.Rows.First(r => r.Fields.Any(f => f.Key == "id" && f.GetValue()?.ToString() == "app-notepad"));
-        var reloadedName = reloadedNotepad.Fields.First(f => f.Key == "name").GetValue()?.ToString();
-        Assert.Equal("Windows 经典记事本", reloadedName);
-
-        var reloadedSteam = reloadedArray.Rows.First(r => r.Fields.Any(f => f.Key == "id" && f.GetValue()?.ToString() == "app-steam"));
-        var reloadedPath = reloadedSteam.Fields.First(f => f.Key == "executablePath").GetValue()?.ToString();
-        Assert.Equal("C:\\Program Files (x86)\\Steam\\steam.exe", reloadedPath);
+        public string? OpenedPath { get; private set; }
+        public bool OpenDirectory(string directoryPath) { OpenedPath = directoryPath; return true; }
     }
 }

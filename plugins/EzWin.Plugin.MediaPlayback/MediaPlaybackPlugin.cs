@@ -1,4 +1,3 @@
-using System.Runtime.InteropServices;
 using EzWin.Plugin.MediaPlayback.Internal;
 using EzWin.PluginAbstractions;
 using EzWin.PluginAbstractions.Ui;
@@ -7,38 +6,19 @@ namespace EzWin.Plugin.MediaPlayback;
 
 public class MediaPlaybackPlugin : IPlugin
 {
-    private const int MaxArtworkBytes = 5 * 1024 * 1024; // 5 MiB
-
+    private const int MaxArtworkBytes = 5 * 1024 * 1024;
     private readonly IMediaSessionBackend _backend;
-    private readonly object _lock = new();
-
+    private readonly object _gate = new();
     private IPluginHostContext? _hostContext;
-    private string? _selectedSessionId;
-    private string? _currentTrackKey;
-    private string? _currentCoverHash;
-    private long _artworkGeneration = 0;
-    private bool _isStopped;
-    private MediaPlaybackPluginState? _lastPublishedState;
-    private string? _lastPublishedArtworkHash;
+    private CancellationTokenSource? _lifetime;
+    private CancellationTokenSource? _artwork;
+    private MediaSessionInfo? _selected;
+    private MediaPlaybackPluginState? _lastState;
+    private int? _lastFailure;
 
-    public MediaPlaybackPlugin() : this(CreateDefaultBackend())
+    public MediaPlaybackPlugin() : this(OperatingSystem.IsWindowsVersionAtLeast(10, 0, 17763)
+        ? new WindowsMediaSessionBackend() : new FallbackMediaSessionBackend())
     {
-    }
-
-    private static IMediaSessionBackend CreateDefaultBackend()
-    {
-        if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
-        {
-            try
-            {
-                return new WindowsMediaSessionBackend();
-            }
-            catch
-            {
-                return new FallbackMediaSessionBackend();
-            }
-        }
-        return new FallbackMediaSessionBackend();
     }
 
     public MediaPlaybackPlugin(IMediaSessionBackend backend)
@@ -46,417 +26,274 @@ public class MediaPlaybackPlugin : IPlugin
         _backend = backend ?? throw new ArgumentNullException(nameof(backend));
     }
 
-    public PluginDescriptor Describe()
+    public PluginDescriptor Describe() => new()
     {
-        return new PluginDescriptor
+        Commands =
+        [
+            new() { Id = "play_pause", Title = "播放/暂停", Description = "切换当前媒体播放/暂停状态" },
+            new() { Id = "previous", Title = "上一首", Description = "切换到上一首曲目" },
+            new() { Id = "next", Title = "下一首", Description = "切换到下一首曲目" },
+            new() { Id = "refresh", Title = "刷新", Description = "重新读取当前系统媒体播放会话与曲目状态" }
+        ],
+        Ui = new UiDescriptor
         {
-            Commands = new List<CommandDescriptor>
+            Root = new ColumnNode
             {
-                new()
-                {
-                    Id = "play_pause",
-                    Title = "播放/暂停",
-                    Description = "切换当前媒体播放/暂停状态"
-                },
-                new()
-                {
-                    Id = "previous",
-                    Title = "上一首",
-                    Description = "切换到上一首曲目"
-                },
-                new()
-                {
-                    Id = "next",
-                    Title = "下一首",
-                    Description = "切换到下一首曲目"
-                },
-                new()
-                {
-                    Id = "refresh",
-                    Title = "刷新",
-                    Description = "重新读取当前系统媒体播放会话与曲目状态"
-                }
-            },
-            Ui = new UiDescriptor
-            {
-                Root = new ColumnNode
-                {
-                    Children = new List<UiNode>
+                Children =
+                [
+                    new RowNode
                     {
-                        new RowNode
-                        {
-                            Children = new List<UiNode>
+                        Children =
+                        [
+                            new ImageNode { Source = "$state.coverHash", Icon = "music", Size = "md" },
+                            new ColumnNode
                             {
-                                new ImageNode
-                                {
-                                    Source = "$state.coverHash",
-                                    Icon = "music",
-                                    Size = "md"
-                                },
-                                new ColumnNode
-                                {
-                                    Children = new List<UiNode>
-                                    {
-                                        new TextNode
-                                        {
-                                            Value = "$state.title",
-                                            Variant = "title"
-                                        },
-                                        new TextNode
-                                        {
-                                            Value = "$state.artist",
-                                            Variant = "caption"
-                                        }
-                                    }
-                                }
+                                Children =
+                                [
+                                    new TextNode { Value = "$state.title", Variant = "title" },
+                                    new TextNode { Value = "$state.artist", Variant = "caption" },
+                                    new TextNode { Value = "$state.statusText", Variant = "badge" }
+                                ]
                             }
-                        },
-                        new RowNode
-                        {
-                            Justify = "space-around",
-                            Children = new List<UiNode>
-                            {
-                                new ButtonNode
-                                {
-                                    Icon = "skip-prev",
-                                    Command = "previous"
-                                },
-                                new ButtonNode
-                                {
-                                    Icon = "$state.playPauseIcon",
-                                    Command = "play_pause",
-                                    Variant = "primary"
-                                },
-                                new ButtonNode
-                                {
-                                    Icon = "skip-next",
-                                    Command = "next"
-                                }
-                            }
-                        }
-                    }
-                }
+                        ]
+                    },
+                    new RowNode
+                    {
+                        Justify = "space-around",
+                        Children =
+                        [
+                            new ButtonNode { Icon = "skip-prev", Command = "previous", EnabledWhen = "$state.canGoPrevious" },
+                            new ButtonNode { Icon = "$state.playPauseIcon", Command = "play_pause", Variant = "primary", EnabledWhen = "$state.canTogglePlayPause" },
+                            new ButtonNode { Icon = "skip-next", Command = "next", EnabledWhen = "$state.canGoNext" }
+                        ]
+                    },
+                    new ButtonNode { Label = "刷新媒体", Command = "refresh", Variant = "secondary" }
+                ]
             }
-        };
-    }
+        }
+    };
 
     public Task InitializeAsync(IPluginHostContext hostContext, CancellationToken cancellationToken)
     {
-        lock (_lock)
+        lock (_gate)
         {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (_lifetime is not null) return Task.CompletedTask;
             _hostContext = hostContext;
-            _isStopped = false;
-            _backend.SessionsChanged -= OnSessionsChanged;
+            _lifetime = new CancellationTokenSource();
             _backend.SessionsChanged += OnSessionsChanged;
             _backend.Start();
+            ReadSnapshot();
         }
-
-        UpdateAndPublishState(forcePublish: true);
-
         return Task.CompletedTask;
     }
 
-    public Task OnConfigChangedAsync(string configJson, CancellationToken cancellationToken)
-    {
-        return Task.CompletedTask;
-    }
+    public Task OnConfigChangedAsync(string configJson, CancellationToken cancellationToken) => Task.CompletedTask;
 
     public async Task<CommandResult> ExecuteAsync(string commandId, string? argsJson, CancellationToken cancellationToken)
     {
-        if (commandId == "refresh")
+        if (commandId is not ("refresh" or "play_pause" or "previous" or "next"))
+            return CommandResult.Fail($"未知命令：{commandId}", "COMMAND_NOT_FOUND");
+
+        string? sessionId;
+        CancellationTokenSource command;
+        lock (_gate)
         {
-            UpdateAndPublishState(forcePublish: true);
-            return CommandResult.Ok("媒体播放状态已刷新。");
+            if (_lifetime is not { } lifetime)
+                return CommandResult.Fail("媒体插件未运行。", "MEDIA_UNAVAILABLE");
+            sessionId = _selected?.SessionId;
+            command = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, lifetime.Token);
         }
 
-        string? targetSessionId;
-        lock (_lock)
+        using (command)
         {
-            targetSessionId = _selectedSessionId;
-        }
-
-        if (commandId is "play_pause" or "previous" or "next")
-        {
-            if (string.IsNullOrEmpty(targetSessionId))
+            try
             {
-                return CommandResult.Fail("当前无活跃的媒体会话。", "NO_ACTIVE_SESSION");
-            }
-
-            bool success = commandId switch
-            {
-                "play_pause" => await _backend.TryPlayPauseAsync(targetSessionId, cancellationToken),
-                "previous" => await _backend.TrySkipPreviousAsync(targetSessionId, cancellationToken),
-                "next" => await _backend.TrySkipNextAsync(targetSessionId, cancellationToken),
-                _ => false
-            };
-
-            if (!success)
-            {
-                return CommandResult.Fail("播放器拒绝了该操作。", "OPERATION_FAILED");
-            }
-
-            return CommandResult.Ok("媒体播放操作执行成功。");
-        }
-
-        return CommandResult.Fail($"未知命令：{commandId}", "COMMAND_NOT_FOUND");
-    }
-
-    public Task StopAsync(CancellationToken cancellationToken)
-    {
-        lock (_lock)
-        {
-            _isStopped = true;
-            _backend.SessionsChanged -= OnSessionsChanged;
-            _backend.Stop();
-        }
-        return Task.CompletedTask;
-    }
-
-
-    private void OnSessionsChanged(object? sender, EventArgs e)
-    {
-        UpdateAndPublishState();
-    }
-
-    private void UpdateAndPublishState(bool forcePublish = false)
-    {
-        MediaSessionInfo? selectedSession;
-        long generation;
-        bool trackChanged = false;
-        string? sessionIdForArtwork = null;
-
-        lock (_lock)
-        {
-            if (_isStopped || _hostContext == null) return;
-
-            var sessions = _backend.GetSessions();
-            var currentSessionId = _backend.GetCurrentSessionId();
-
-            selectedSession = SelectSession(sessions, currentSessionId, _selectedSessionId);
-            _selectedSessionId = selectedSession?.SessionId;
-
-            if (selectedSession == null)
-            {
-                _currentTrackKey = null;
-                _currentCoverHash = null;
-                _lastPublishedArtworkHash = null;
-                generation = Interlocked.Increment(ref _artworkGeneration);
-
-                var emptyState = new MediaPlaybackPluginState
+                if (commandId == "refresh")
                 {
-                    HasActiveSession = false,
-                    SourceAppId = null,
-                    Title = "当前无媒体播放",
-                    Artist = "打开音乐或视频应用后将在此同步",
-                    Album = string.Empty,
-                    PlaybackStatus = "Stopped",
-                    PlayPauseIcon = "play",
-                    IsPlaying = false,
-                    CanPlay = false,
-                    CanPause = false,
-                    CanGoNext = false,
-                    CanGoPrevious = false,
-                    CoverHash = null
-                };
-
-                if (forcePublish || !AreStatesEqual(_lastPublishedState, emptyState))
-                {
-                    _lastPublishedState = emptyState;
-                    _hostContext.PublishState(emptyState);
+                    if (!await _backend.RefreshAsync(command.Token).ConfigureAwait(false))
+                        return CommandResult.Fail("暂时无法刷新 Windows 媒体状态。", "MEDIA_UNAVAILABLE");
+                    lock (_gate)
+                    {
+                        command.Token.ThrowIfCancellationRequested();
+                        ReadSnapshot();
+                    }
+                    return CommandResult.Ok("媒体播放状态已刷新。");
                 }
-                return;
-            }
+                if (sessionId is null)
+                    return CommandResult.Fail("当前无活跃的媒体会话。", "NO_ACTIVE_SESSION");
 
-            var effectiveTitle = string.IsNullOrWhiteSpace(selectedSession.Title) ? "未知曲目" : selectedSession.Title;
-            var newTrackKey = $"{selectedSession.SessionId}:{effectiveTitle}:{selectedSession.Artist}";
-            if (newTrackKey != _currentTrackKey)
-            {
-                _currentTrackKey = newTrackKey;
-                _currentCoverHash = null;
-                _lastPublishedArtworkHash = null;
-                trackChanged = true;
-                generation = Interlocked.Increment(ref _artworkGeneration);
-                sessionIdForArtwork = selectedSession.SessionId;
+                bool accepted = await (commandId switch
+                {
+                    "play_pause" => _backend.TryPlayPauseAsync(sessionId, command.Token),
+                    "previous" => _backend.TrySkipPreviousAsync(sessionId, command.Token),
+                    _ => _backend.TrySkipNextAsync(sessionId, command.Token)
+                }).ConfigureAwait(false);
+                return accepted ? CommandResult.Ok("播放器已接受操作。") :
+                    CommandResult.Fail("播放器拒绝了该操作。", "OPERATION_FAILED");
             }
-            else if (forcePublish && _currentCoverHash == null)
+            catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                trackChanged = true;
-                generation = Interlocked.Increment(ref _artworkGeneration);
-                sessionIdForArtwork = selectedSession.SessionId;
+                lock (_gate)
+                    _hostContext?.ReportFault("Windows 媒体操作失败。", ex);
+                return CommandResult.Fail("Windows 未能完成媒体操作。", "OPERATION_FAILED");
             }
-            else
-            {
-                generation = _artworkGeneration;
-            }
-
-            var statusStr = selectedSession.Status switch
-            {
-                MediaPlaybackStatus.Playing => "Playing",
-                MediaPlaybackStatus.Paused => "Paused",
-                MediaPlaybackStatus.Stopped => "Stopped",
-                _ => "None"
-            };
-
-            var newState = new MediaPlaybackPluginState
-            {
-                HasActiveSession = true,
-                SourceAppId = selectedSession.SourceAppId,
-                Title = effectiveTitle,
-                Artist = selectedSession.Artist,
-                Album = selectedSession.AlbumTitle ?? string.Empty,
-                PlaybackStatus = statusStr,
-                PlayPauseIcon = selectedSession.Status == MediaPlaybackStatus.Playing ? "pause" : "play",
-                IsPlaying = selectedSession.Status == MediaPlaybackStatus.Playing,
-                CanPlay = selectedSession.CanPlay,
-                CanPause = selectedSession.CanPause,
-                CanGoNext = selectedSession.CanGoNext,
-                CanGoPrevious = selectedSession.CanGoPrevious,
-                CoverHash = _currentCoverHash
-            };
-
-            if (forcePublish || !AreStatesEqual(_lastPublishedState, newState))
-            {
-                _lastPublishedState = newState;
-                _hostContext.PublishState(newState);
-            }
-        }
-
-        if (trackChanged && sessionIdForArtwork != null)
-        {
-            _ = FetchArtworkAsync(sessionIdForArtwork, generation);
         }
     }
 
-    private static bool AreStatesEqual(MediaPlaybackPluginState? a, MediaPlaybackPluginState b)
+    public async Task StopAsync(CancellationToken cancellationToken)
     {
-        if (a == null) return false;
-        return a.HasActiveSession == b.HasActiveSession &&
-               string.Equals(a.SourceAppId, b.SourceAppId, StringComparison.Ordinal) &&
-               string.Equals(a.Title, b.Title, StringComparison.Ordinal) &&
-               string.Equals(a.Artist, b.Artist, StringComparison.Ordinal) &&
-               string.Equals(a.Album, b.Album, StringComparison.Ordinal) &&
-               string.Equals(a.PlaybackStatus, b.PlaybackStatus, StringComparison.Ordinal) &&
-               string.Equals(a.PlayPauseIcon, b.PlayPauseIcon, StringComparison.Ordinal) &&
-               string.Equals(a.CoverHash, b.CoverHash, StringComparison.Ordinal) &&
-               a.IsPlaying == b.IsPlaying &&
-               a.CanPlay == b.CanPlay &&
-               a.CanPause == b.CanPause &&
-               a.CanGoNext == b.CanGoNext &&
-               a.CanGoPrevious == b.CanGoPrevious;
+        CancellationTokenSource? lifetime;
+        CancellationTokenSource? artwork;
+        lock (_gate)
+        {
+            lifetime = _lifetime;
+            if (lifetime is null) return;
+            _lifetime = null;
+            _backend.SessionsChanged -= OnSessionsChanged;
+            artwork = _artwork;
+            _artwork = null;
+            _hostContext = null;
+            _selected = null;
+            _lastState = null;
+            _lastFailure = null;
+        }
+
+        using (lifetime)
+        using (artwork)
+        {
+            await lifetime.CancelAsync().ConfigureAwait(false);
+            await _backend.StopAsync().ConfigureAwait(false);
+        }
     }
 
-    private static MediaSessionInfo? SelectSession(
-        IReadOnlyList<MediaSessionInfo> sessions,
-        string? currentSessionId,
-        string? previousSelectedId)
+    private void OnSessionsChanged(object? sender, EventArgs args)
     {
-        var playing = sessions.Where(s => s.Status == MediaPlaybackStatus.Playing).ToList();
-        var paused = sessions.Where(s => s.Status == MediaPlaybackStatus.Paused).ToList();
-        var stopped = sessions.Where(s => s.Status == MediaPlaybackStatus.Stopped).ToList();
-
-        var pool = playing.Count > 0 ? playing : (paused.Count > 0 ? paused : (stopped.Count > 0 ? stopped : null));
-        if (pool == null || pool.Count == 0)
+        lock (_gate)
         {
-            return null;
+            if (_lifetime is not null) ReadSnapshot();
         }
-
-        // 1. Anti-flapping: preserve previous selection if it is in the highest priority pool
-        if (previousSelectedId != null)
-        {
-            var match = pool.FirstOrDefault(s => s.SessionId == previousSelectedId);
-            if (match != null)
-            {
-                return match;
-            }
-        }
-
-        // 2. Select system Current session if it is in the pool
-        if (currentSessionId != null)
-        {
-            var match = pool.FirstOrDefault(s => s.SessionId == currentSessionId);
-            if (match != null)
-            {
-                return match;
-            }
-        }
-
-        // 3. Stable alphabetical ordering by SourceAppId (or SessionId)
-        return pool.OrderBy(s => s.SourceAppId ?? s.SessionId, StringComparer.Ordinal).First();
     }
 
-    private async Task FetchArtworkAsync(string sessionId, long generation)
+    private void ReadSnapshot()
+    {
+        var snapshot = _backend.GetSnapshot();
+        if (snapshot.Failure is { } failure && _lastFailure != failure.HResult)
+            _hostContext!.ReportFault("Windows 媒体会话暂不可用，正在重连。", failure);
+        _lastFailure = snapshot.Failure?.HResult;
+
+        var previous = _selected;
+        _selected = SelectSession(snapshot, previous?.SessionId);
+        if (_selected is not { } selected)
+        {
+            CancelArtwork();
+            PublishIfChanged(new MediaPlaybackPluginState
+            {
+                Title = "当前无媒体播放",
+                Artist = "打开音乐或视频应用后将在此同步",
+                Album = "",
+                StatusText = snapshot.Failure is not null ? "Windows 媒体暂不可用，正在重连" :
+                    snapshot.Sessions.Any(session => session.Status == MediaPlaybackStatus.Stopped) ? "已停止" : "无媒体会话",
+                CanPlay = false,
+                CanPause = false,
+                CanGoNext = false,
+                CanGoPrevious = false
+            });
+            return;
+        }
+
+        bool artworkChanged = previous is null || previous.SessionId != selected.SessionId || previous.Title != selected.Title ||
+            previous.Artist != selected.Artist || previous.AlbumTitle != selected.AlbumTitle || previous.ArtworkVersion != selected.ArtworkVersion;
+        bool playing = selected.Status == MediaPlaybackStatus.Playing;
+        PublishIfChanged(new MediaPlaybackPluginState
+        {
+            HasActiveSession = true,
+            SourceAppId = selected.SourceAppId,
+            Title = string.IsNullOrWhiteSpace(selected.Title) ? "未知曲目" : selected.Title,
+            Artist = selected.Artist,
+            Album = selected.AlbumTitle ?? "",
+            PlaybackStatus = selected.Status.ToString(),
+            StatusText = playing ? "播放中" : "已暂停",
+            PlayPauseIcon = playing ? "pause" : "play",
+            IsPlaying = playing,
+            CanPlay = selected.CanPlay,
+            CanPause = selected.CanPause,
+            CanGoNext = selected.CanGoNext,
+            CanGoPrevious = selected.CanGoPrevious,
+            CoverHash = artworkChanged ? null : _lastState?.CoverHash
+        });
+
+        if (!artworkChanged) return;
+        CancelArtwork();
+        _artwork = CancellationTokenSource.CreateLinkedTokenSource(_lifetime!.Token);
+        _ = FetchArtworkAsync(selected.SessionId, _artwork.Token);
+    }
+
+    private static MediaSessionInfo? SelectSession(MediaSessionSnapshot snapshot, string? previousId)
+    {
+        MediaSessionInfo? selected = null;
+        int best = 0;
+        foreach (var candidate in snapshot.Sessions)
+        {
+            var priority = candidate.Status switch
+            {
+                MediaPlaybackStatus.Playing => 2,
+                MediaPlaybackStatus.Paused => 1,
+                _ => 0
+            };
+            if (priority == 0) continue;
+            int score = priority * 3 + (candidate.SessionId == previousId ? 2 : candidate.SessionId == snapshot.CurrentSessionId ? 1 : 0);
+            if (score > best || score == best && Compare(candidate, selected!) < 0)
+            {
+                selected = candidate;
+                best = score;
+            }
+        }
+        return selected;
+
+        static int Compare(MediaSessionInfo a, MediaSessionInfo b)
+        {
+            int app = string.CompareOrdinal(a.SourceAppId, b.SourceAppId);
+            return app == 0 ? string.CompareOrdinal(a.SessionId, b.SessionId) : app;
+        }
+    }
+
+    private void PublishIfChanged(MediaPlaybackPluginState state)
+    {
+        if (_lastState == state) return;
+        _hostContext!.PublishState(state);
+        _lastState = state;
+    }
+
+    private void CancelArtwork()
+    {
+        if (_artwork is not { } artwork) return;
+        _artwork = null;
+        artwork.Cancel();
+        artwork.Dispose();
+    }
+
+    private async Task FetchArtworkAsync(string sessionId, CancellationToken cancellationToken)
     {
         try
         {
-            var artwork = await _backend.ReadArtworkAsync(sessionId);
-            if (artwork == null || artwork.Bytes == null || artwork.Bytes.Length == 0)
+            var artwork = await _backend.ReadArtworkAsync(sessionId, cancellationToken).ConfigureAwait(false);
+            if (artwork is null || artwork.Bytes.Length is 0 or > MaxArtworkBytes) return;
+            lock (_gate)
             {
-                return;
-            }
-
-            if (artwork.Bytes.Length > MaxArtworkBytes)
-            {
-                // Exceeds 5 MiB: ignore cover without error
-                return;
-            }
-
-            lock (_lock)
-            {
-                // Anti-late cover: ensure generation is still matching
-                if (_isStopped || _artworkGeneration != generation || _hostContext == null)
-                {
-                    return;
-                }
-
-                using var sha256 = System.Security.Cryptography.SHA256.Create();
-                var hash = Convert.ToHexString(sha256.ComputeHash(artwork.Bytes)).ToLowerInvariant();
-                if (_lastPublishedArtworkHash != hash)
-                {
-                    _currentCoverHash = _hostContext.RegisterResource(artwork.Bytes, artwork.ContentType);
-                    _lastPublishedArtworkHash = hash;
-                }
-
-                // Re-publish state with updated coverHash
-                var sessions = _backend.GetSessions();
-                var currentSession = sessions.FirstOrDefault(s => s.SessionId == _selectedSessionId);
-                if (currentSession != null)
-                {
-                    var statusStr = currentSession.Status switch
-                    {
-                        MediaPlaybackStatus.Playing => "Playing",
-                        MediaPlaybackStatus.Paused => "Paused",
-                        MediaPlaybackStatus.Stopped => "Stopped",
-                        _ => "None"
-                    };
-
-                    var newState = new MediaPlaybackPluginState
-                    {
-                        HasActiveSession = true,
-                        SourceAppId = currentSession.SourceAppId,
-                        Title = string.IsNullOrWhiteSpace(currentSession.Title) ? "未知曲目" : currentSession.Title,
-                        Artist = currentSession.Artist,
-                        Album = currentSession.AlbumTitle ?? string.Empty,
-                        PlaybackStatus = statusStr,
-                        PlayPauseIcon = currentSession.Status == MediaPlaybackStatus.Playing ? "pause" : "play",
-                        IsPlaying = currentSession.Status == MediaPlaybackStatus.Playing,
-                        CanPlay = currentSession.CanPlay,
-                        CanPause = currentSession.CanPause,
-                        CanGoNext = currentSession.CanGoNext,
-                        CanGoPrevious = currentSession.CanGoPrevious,
-                        CoverHash = _currentCoverHash
-                    };
-
-                    if (!AreStatesEqual(_lastPublishedState, newState))
-                    {
-                        _lastPublishedState = newState;
-                        _hostContext.PublishState(newState);
-                    }
-                }
+                if (cancellationToken.IsCancellationRequested || _hostContext is null || _lastState is not { } state) return;
+                var hash = _hostContext.RegisterResource(artwork.Bytes, artwork.ContentType);
+                PublishIfChanged(state with { CoverHash = hash });
             }
         }
-        catch
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
+        catch (Exception ex)
         {
-            // Ignore artwork fetch failures gracefully
+            lock (_gate)
+            {
+                if (!cancellationToken.IsCancellationRequested)
+                    _hostContext?.ReportFault("读取 Windows 媒体封面失败。", ex);
+            }
         }
     }
 }

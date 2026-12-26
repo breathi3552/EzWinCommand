@@ -1,3 +1,4 @@
+using EzWin.Protocol;
 using EzWin.Host.Auth;
 using EzWin.Host.Plugins;
 
@@ -5,74 +6,19 @@ namespace EzWin.Host.Storage;
 
 public static class HostStoragePaths
 {
-    private static readonly string DefaultLocalAppRoot =
-        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "EzWinCommand");
+    public static bool IsPortableMode() => InstallationPaths.IsPortable(AppContext.BaseDirectory);
 
-    public static bool IsPortableMode(string? overrideBaseDir = null)
-    {
-        var envDataDir = Environment.GetEnvironmentVariable("EZWIN_DATA_DIR");
-        if (!string.IsNullOrWhiteSpace(envDataDir))
-        {
-            return false;
-        }
+    public static string ResolveDataDirectory(PluginOptions? pluginOptions)
+        => InstallationPaths.Data(pluginOptions?.DataDirectory, AppContext.BaseDirectory);
 
-        var baseDir = overrideBaseDir ?? AppContext.BaseDirectory;
-        var markerPath = Path.Combine(baseDir, "portable.marker");
-        if (File.Exists(markerPath))
-        {
-            return true;
-        }
-
-        var localDataDir = Path.Combine(baseDir, "data");
-        var normalized = baseDir.Replace('\\', '/');
-        var isBinDir = normalized.Contains("/bin/", StringComparison.OrdinalIgnoreCase) ||
-                       normalized.EndsWith("/bin", StringComparison.OrdinalIgnoreCase);
-
-        return Directory.Exists(localDataDir) && !isBinDir;
-    }
-
-    public static string ResolveDataDirectory(PluginOptions? pluginOptions = null, string? overrideBaseDir = null)
-    {
-        if (!string.IsNullOrWhiteSpace(pluginOptions?.DataDirectory))
-        {
-            return pluginOptions.DataDirectory;
-        }
-
-        var envDataDir = Environment.GetEnvironmentVariable("EZWIN_DATA_DIR");
-        if (!string.IsNullOrWhiteSpace(envDataDir))
-        {
-            return envDataDir;
-        }
-
-        if (IsPortableMode(overrideBaseDir))
-        {
-            var baseDir = overrideBaseDir ?? AppContext.BaseDirectory;
-            return Path.Combine(baseDir, "data");
-        }
-
-        return Path.Combine(DefaultLocalAppRoot, "data");
-    }
-
-    public static string ResolvePluginsDirectory(PluginOptions? pluginOptions = null, string? overrideBaseDir = null)
+    public static string ResolvePluginsDirectory(PluginOptions? pluginOptions)
     {
         if (!string.IsNullOrWhiteSpace(pluginOptions?.Directory))
         {
             return pluginOptions.Directory;
         }
 
-        var envDataDir = Environment.GetEnvironmentVariable("EZWIN_DATA_DIR");
-        if (!string.IsNullOrWhiteSpace(envDataDir))
-        {
-            return Path.Combine(envDataDir, "plugins");
-        }
-
-        if (IsPortableMode(overrideBaseDir))
-        {
-            var baseDir = overrideBaseDir ?? AppContext.BaseDirectory;
-            return Path.Combine(baseDir, "data", "plugins");
-        }
-
-        return Path.Combine(DefaultLocalAppRoot, "plugins");
+        return InstallationPaths.Plugins(pluginOptions?.DataDirectory, AppContext.BaseDirectory);
     }
 
     public static string ResolveBundledPluginsDirectory(PluginOptions? pluginOptions)

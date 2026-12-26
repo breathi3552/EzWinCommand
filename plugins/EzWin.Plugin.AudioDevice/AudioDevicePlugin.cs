@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using System.Text.Json;
 using System.Text.Json.Serialization;
 using EzWin.Plugin.AudioDevice.Internal;
 using EzWin.PluginAbstractions;
@@ -25,6 +26,15 @@ public class AudioDevicePluginState
 
     [JsonPropertyName("defaultInputId")]
     public string? DefaultInputId { get; set; }
+
+    [JsonPropertyName("hasDefaultOutput")]
+    public bool HasDefaultOutput => DefaultOutputId is not (null or "none");
+
+    [JsonPropertyName("hasOutputDevices")]
+    public bool HasOutputDevices => OutputDevices.Count > 0 && OutputDevices[0].Id != "none";
+
+    [JsonPropertyName("hasInputDevices")]
+    public bool HasInputDevices => InputDevices.Count > 0 && InputDevices[0].Id != "none";
 }
 
 public class AudioDeviceDto
@@ -41,18 +51,21 @@ public class AudioDeviceDto
 
 public class AudioDevicePlugin : IPlugin
 {
-    private readonly IAudioDeviceBackend _backend;
+    private static readonly AudioRole[] DefaultRoles = [AudioRole.Console, AudioRole.Multimedia];
+    private static readonly AudioRole[] AllRoles = [AudioRole.Console, AudioRole.Multimedia, AudioRole.Communications];
+    private readonly IAudioDeviceBackend? _injectedBackend;
     private readonly object _lock = new();
+    private IAudioDeviceBackend? _backend;
     private IPluginHostContext? _hostContext;
-    private bool _isStopped;
-    private string? _lastPublishedStateJson;
-    public AudioDevicePlugin() : this(CreateDefaultBackend())
+    private AudioSystemState? _lastState;
+
+    public AudioDevicePlugin()
     {
     }
 
     private static IAudioDeviceBackend CreateDefaultBackend()
     {
-        if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
+        if (OperatingSystem.IsWindows())
         {
             return new WindowsCoreAudioBackend();
         }
@@ -61,7 +74,7 @@ public class AudioDevicePlugin : IPlugin
 
     public AudioDevicePlugin(IAudioDeviceBackend backend)
     {
-        _backend = backend ?? throw new ArgumentNullException(nameof(backend));
+        _injectedBackend = backend ?? throw new ArgumentNullException(nameof(backend));
     }
 
     public PluginDescriptor Describe()
@@ -153,6 +166,7 @@ public class AudioDevicePlugin : IPlugin
                             Max = 100,
                             Step = 1,
                             Unit = "%",
+                            EnabledWhen = "$state.hasDefaultOutput",
                             Command = "set_volume"
                         },
                         new SwitchNode
@@ -160,6 +174,7 @@ public class AudioDevicePlugin : IPlugin
                             Field = "isMuted",
                             Label = "系统静音",
                             Value = "$state.isMuted",
+                            EnabledWhen = "$state.hasDefaultOutput",
                             Command = "set_mute"
                         },
                         new SelectNode
@@ -168,6 +183,7 @@ public class AudioDevicePlugin : IPlugin
                             Label = "输出设备",
                             Value = "$state.defaultOutputId",
                             OptionsBinding = "$state.outputDevices",
+                            EnabledWhen = "$state.hasOutputDevices",
                             Command = "set_default_output"
                         },
                         new SelectNode
@@ -176,8 +192,10 @@ public class AudioDevicePlugin : IPlugin
                             Label = "输入设备",
                             Value = "$state.defaultInputId",
                             OptionsBinding = "$state.inputDevices",
+                            EnabledWhen = "$state.hasInputDevices",
                             Command = "set_default_input"
-                        }
+                        },
+                        new ButtonNode { Label = "刷新音频设备", Command = "refresh", Variant = "secondary" }
                     }
                 }
             }
@@ -188,13 +206,13 @@ public class AudioDevicePlugin : IPlugin
     {
         lock (_lock)
         {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (_backend is not null) return Task.CompletedTask;
             _hostContext = hostContext;
-            _isStopped = false;
-            _lastPublishedStateJson = null;
+            _backend = _injectedBackend ?? CreateDefaultBackend();
+            _backend.StateChanged += OnBackendStateChanged;
+            RefreshState(_backend);
         }
-        _backend.StateChanged += OnBackendStateChanged;
-
-        PublishCurrentState();
 
         return Task.CompletedTask;
     }
@@ -206,275 +224,168 @@ public class AudioDevicePlugin : IPlugin
 
     public Task<CommandResult> ExecuteAsync(string commandId, string? argsJson, CancellationToken cancellationToken)
     {
-        return commandId switch
+        lock (_lock)
         {
-            "set_volume" => Task.FromResult(HandleSetVolume(argsJson)),
-            "set_mute" => Task.FromResult(HandleSetMute(argsJson)),
-            "set_default_output" => Task.FromResult(HandleSetDefaultOutput(argsJson)),
-            "set_output_device" => Task.FromResult(HandleSetDefaultOutput(argsJson)),
-            "set_default_input" => Task.FromResult(HandleSetDefaultInput(argsJson)),
-            "refresh" => Task.FromResult(HandleRefresh()),
-            _ => Task.FromResult(CommandResult.Fail($"未知命令：{commandId}", "COMMAND_NOT_FOUND"))
-        };
-    }
+            cancellationToken.ThrowIfCancellationRequested();
+            if (_backend is not { } backend)
+                return Task.FromResult(CommandResult.Fail("音频插件未运行。", "AUDIO_UNAVAILABLE"));
 
-    private CommandResult HandleRefresh()
-    {
-        PublishCurrentState();
-        return CommandResult.Ok("音频设备状态已刷新。");
-    }
-
-    private CommandResult HandleSetMute(string? argsJson)
-    {
-        if (string.IsNullOrWhiteSpace(argsJson))
-        {
-            return CommandResult.Fail("缺少参数 JSON。", "INVALID_ARGUMENTS");
-        }
-
-        try
-        {
-            using var doc = System.Text.Json.JsonDocument.Parse(argsJson);
-            if (!doc.RootElement.TryGetProperty("isMuted", out var muteElement) ||
-                (muteElement.ValueKind != System.Text.Json.JsonValueKind.True &&
-                 muteElement.ValueKind != System.Text.Json.JsonValueKind.False))
+            try
             {
-                return CommandResult.Fail("isMuted 必须为布尔值。", "INVALID_ARGUMENTS");
-            }
-
-            var isMuted = muteElement.GetBoolean();
-            _backend.SetMute(isMuted);
-            PublishCurrentState();
-            return CommandResult.Ok(new { isMuted });
-        }
-        catch (System.Text.Json.JsonException)
-        {
-            return CommandResult.Fail("JSON 负载格式无效。", "INVALID_ARGUMENTS");
-        }
-    }
-
-    private CommandResult HandleSetDefaultOutput(string? argsJson)
-    {
-        if (string.IsNullOrWhiteSpace(argsJson))
-        {
-            return CommandResult.Fail("缺少参数 JSON。", "INVALID_ARGUMENTS");
-        }
-
-        try
-        {
-            using var doc = System.Text.Json.JsonDocument.Parse(argsJson);
-            if (!doc.RootElement.TryGetProperty("endpointId", out var endpointElem) ||
-                endpointElem.ValueKind != System.Text.Json.JsonValueKind.String)
-            {
-                return CommandResult.Fail("缺少 endpointId 参数。", "INVALID_ARGUMENTS");
-            }
-
-            var endpointId = endpointElem.GetString();
-            if (string.IsNullOrWhiteSpace(endpointId))
-            {
-                return CommandResult.Fail("endpointId 不能为空。", "INVALID_ARGUMENTS");
-            }
-
-            var roleScope = "default";
-            if (doc.RootElement.TryGetProperty("roleScope", out var roleScopeElem) &&
-                roleScopeElem.ValueKind == System.Text.Json.JsonValueKind.String)
-            {
-                roleScope = roleScopeElem.GetString() ?? "default";
-            }
-
-            var currentState = _backend.GetCurrentState();
-            var targetDevice = currentState.OutputDevices.FirstOrDefault(d =>
-                string.Equals(d.Id, endpointId, StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(d.Name, endpointId, StringComparison.OrdinalIgnoreCase));
-            if (targetDevice == null)
-            {
-                if (string.Equals(endpointId, "none", StringComparison.OrdinalIgnoreCase) && currentState.OutputDevices.Count == 0)
+                if (commandId == "refresh")
                 {
-                    PublishCurrentState();
-                    return CommandResult.Ok(new { endpointId = "none", roleScope });
+                    PublishState(backend.GetCurrentState());
+                    return Task.FromResult(CommandResult.Ok("音频设备状态已刷新。"));
                 }
-                return CommandResult.Fail($"未找到音频输出设备 '{endpointId}'。", "DEVICE_NOT_FOUND");
-            }
+                if (commandId is not ("set_volume" or "set_mute" or "set_default_output" or "set_output_device" or "set_default_input"))
+                    return Task.FromResult(CommandResult.Fail($"未知命令：{commandId}", "COMMAND_NOT_FOUND"));
+                if (string.IsNullOrWhiteSpace(argsJson))
+                    return Task.FromResult(CommandResult.Fail("缺少参数 JSON。", "INVALID_ARGUMENTS"));
 
-            AudioRole[] roles = roleScope.Equals("all", StringComparison.OrdinalIgnoreCase)
-                ? new[] { AudioRole.Console, AudioRole.Multimedia, AudioRole.Communications }
-                : new[] { AudioRole.Console, AudioRole.Multimedia };
+                using var args = JsonDocument.Parse(argsJson);
+                if (args.RootElement.ValueKind != JsonValueKind.Object)
+                    return Task.FromResult(CommandResult.Fail("参数必须为 JSON 对象。", "INVALID_ARGUMENTS"));
 
-            _backend.SetDefaultEndpoint(targetDevice.Id, roles);
-            PublishCurrentState();
-
-            return CommandResult.Ok(new { endpointId = targetDevice.Id, roleScope });
-        }
-        catch (System.Text.Json.JsonException)
-        {
-            return CommandResult.Fail("JSON 负载格式无效。", "INVALID_ARGUMENTS");
-        }
-    }
-
-    private CommandResult HandleSetDefaultInput(string? argsJson)
-    {
-        if (string.IsNullOrWhiteSpace(argsJson))
-        {
-            return CommandResult.Fail("缺少参数 JSON。", "INVALID_ARGUMENTS");
-        }
-
-        try
-        {
-            using var doc = System.Text.Json.JsonDocument.Parse(argsJson);
-            if (!doc.RootElement.TryGetProperty("endpointId", out var endpointElem) ||
-                endpointElem.ValueKind != System.Text.Json.JsonValueKind.String)
-            {
-                return CommandResult.Fail("缺少 endpointId 参数。", "INVALID_ARGUMENTS");
-            }
-
-            var endpointId = endpointElem.GetString();
-            if (string.IsNullOrWhiteSpace(endpointId))
-            {
-                return CommandResult.Fail("endpointId 不能为空。", "INVALID_ARGUMENTS");
-            }
-
-            var currentState = _backend.GetCurrentState();
-            var targetDevice = currentState.InputDevices.FirstOrDefault(d =>
-                string.Equals(d.Id, endpointId, StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(d.Name, endpointId, StringComparison.OrdinalIgnoreCase));
-            if (targetDevice == null)
-            {
-                if (string.Equals(endpointId, "none", StringComparison.OrdinalIgnoreCase) && currentState.InputDevices.Count == 0)
+                return Task.FromResult(commandId switch
                 {
-                    PublishCurrentState();
-                    return CommandResult.Ok(new { endpointId = "none" });
-                }
-                return CommandResult.Fail($"未找到音频输入设备 '{endpointId}'。", "DEVICE_NOT_FOUND");
+                    "set_volume" => SetVolume(backend, args.RootElement),
+                    "set_mute" => SetMute(backend, args.RootElement),
+                    _ => SetDefaultEndpoint(backend, args.RootElement, input: commandId == "set_default_input")
+                });
             }
-
-            AudioRole[] roles = new[] { AudioRole.Console, AudioRole.Multimedia, AudioRole.Communications };
-
-            _backend.SetDefaultEndpoint(targetDevice.Id, roles);
-            PublishCurrentState();
-
-            return CommandResult.Ok(new { endpointId = targetDevice.Id });
-        }
-        catch (System.Text.Json.JsonException)
-        {
-            return CommandResult.Fail("JSON 负载格式无效。", "INVALID_ARGUMENTS");
+            catch (JsonException)
+            {
+                return Task.FromResult(CommandResult.Fail("JSON 负载格式无效。", "INVALID_ARGUMENTS"));
+            }
+            catch (Exception ex) when (ex is COMException or InvalidOperationException)
+            {
+                _hostContext?.ReportFault("Windows 音频操作失败。", ex);
+                RefreshState(backend);
+                return Task.FromResult(CommandResult.Fail("Windows 未能完成音频操作。", "AUDIO_OPERATION_FAILED"));
+            }
         }
     }
 
-    private CommandResult HandleSetVolume(string? argsJson)
+    private CommandResult SetVolume(IAudioDeviceBackend backend, JsonElement args)
     {
-        if (string.IsNullOrWhiteSpace(argsJson))
+        if (!args.TryGetProperty("volume", out var value) || value.ValueKind != JsonValueKind.Number ||
+            !value.TryGetInt32(out int volume) || volume is < 0 or > 100)
+            return CommandResult.Fail("音量值必须为 0 到 100 之间的整数。", "INVALID_ARGUMENTS");
+
+        backend.SetVolume(volume);
+        var snapshot = backend.GetCurrentState();
+        PublishState(snapshot);
+        return CommandResult.Ok(new { volume = snapshot.Volume });
+    }
+
+    private CommandResult SetMute(IAudioDeviceBackend backend, JsonElement args)
+    {
+        if (!args.TryGetProperty("isMuted", out var value) || value.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+            return CommandResult.Fail("isMuted 必须为布尔值。", "INVALID_ARGUMENTS");
+
+        backend.SetMute(value.GetBoolean());
+        var snapshot = backend.GetCurrentState();
+        PublishState(snapshot);
+        return CommandResult.Ok(new { isMuted = snapshot.IsMuted });
+    }
+
+    private CommandResult SetDefaultEndpoint(IAudioDeviceBackend backend, JsonElement args, bool input)
+    {
+        if (!args.TryGetProperty("endpointId", out var value) || value.ValueKind != JsonValueKind.String ||
+            string.IsNullOrWhiteSpace(value.GetString()))
+            return CommandResult.Fail("endpointId 必须为非空字符串。", "INVALID_ARGUMENTS");
+
+        var roleScope = "default";
+        if (!input && args.TryGetProperty("roleScope", out var scope))
         {
-            return CommandResult.Fail("缺少参数 JSON。", "INVALID_ARGUMENTS");
+            if (scope.ValueKind != JsonValueKind.String || scope.GetString() is not ("default" or "all"))
+                return CommandResult.Fail("roleScope 必须为 default 或 all。", "INVALID_ARGUMENTS");
+            roleScope = scope.GetString()!;
         }
 
-        try
-        {
-            using var doc = System.Text.Json.JsonDocument.Parse(argsJson);
-            if (!doc.RootElement.TryGetProperty("volume", out var volElement) ||
-                volElement.ValueKind != System.Text.Json.JsonValueKind.Number ||
-                !volElement.TryGetInt32(out var vol) ||
-                vol < 0 || vol > 100)
-            {
-                return CommandResult.Fail("音量值必须为 0 到 100 之间的整数。", "INVALID_ARGUMENTS");
-            }
+        var endpointId = value.GetString()!;
+        var snapshot = backend.GetCurrentState();
+        var devices = input ? snapshot.InputDevices : snapshot.OutputDevices;
+        var target = devices.FirstOrDefault(device => SameDevice(device.Id, endpointId));
+        if (target is null)
+            return CommandResult.Fail($"未找到可用的音频{(input ? "输入" : "输出")}设备。", "DEVICE_NOT_FOUND");
 
-            _backend.SetVolume(vol);
-            PublishCurrentState();
-            return CommandResult.Ok(new { volume = vol });
-        }
-        catch (System.Text.Json.JsonException)
-        {
-            return CommandResult.Fail("JSON 负载格式无效。", "INVALID_ARGUMENTS");
-        }
+        backend.SetDefaultEndpoint(target.Id, roleScope == "all" ? AllRoles : DefaultRoles);
+        snapshot = backend.GetCurrentState();
+        PublishState(snapshot);
+        if (!SameDevice(target.Id, input ? snapshot.DefaultInputId : snapshot.DefaultOutputId))
+            return CommandResult.Fail("Windows 未确认切换默认音频设备。", "AUDIO_OPERATION_FAILED");
+
+        return input
+            ? CommandResult.Ok(new { endpointId = target.Id })
+            : CommandResult.Ok(new { endpointId = target.Id, roleScope });
     }
 
     public Task StopAsync(CancellationToken cancellationToken)
     {
         lock (_lock)
         {
-            _isStopped = true;
-            _lastPublishedStateJson = null;
+            if (_backend is { } backend)
+            {
+                _backend = null;
+                backend.StateChanged -= OnBackendStateChanged;
+                backend.Dispose();
+            }
+            _hostContext = null;
+            _lastState = null;
         }
-        _backend.StateChanged -= OnBackendStateChanged;
-        _backend.Dispose();
         return Task.CompletedTask;
     }
 
     private void OnBackendStateChanged(object? sender, EventArgs e)
     {
-        if (_isStopped) return;
-        PublishCurrentState();
-    }
-
-    private void PublishCurrentState()
-    {
         lock (_lock)
         {
-            if (_hostContext == null || _isStopped) return;
-            var sysState = _backend.GetCurrentState();
-            var outputs = sysState.OutputDevices.Select(d => new AudioDeviceDto
-            {
-                Id = d.Id,
-                Name = d.Name,
-                IsDefault = d.IsDefault
-            }).ToList();
-
-            var inputs = sysState.InputDevices.Select(d => new AudioDeviceDto
-            {
-                Id = d.Id,
-                Name = d.Name,
-                IsDefault = d.IsDefault
-            }).ToList();
-
-            var defaultOutId = sysState.DefaultOutputId;
-            var defaultInId = sysState.DefaultInputId;
-
-            if (outputs.Count == 0)
-            {
-                outputs.Add(new AudioDeviceDto
-                {
-                    Id = "none",
-                    Name = "未检测到可用音频输出设备",
-                    IsDefault = true
-                });
-                defaultOutId = "none";
-            }
-            else if (string.IsNullOrEmpty(defaultOutId))
-            {
-                defaultOutId = outputs.FirstOrDefault(d => d.IsDefault)?.Id ?? outputs[0].Id;
-            }
-
-            if (inputs.Count == 0)
-            {
-                inputs.Add(new AudioDeviceDto
-                {
-                    Id = "none",
-                    Name = "未检测到可用音频输入设备",
-                    IsDefault = true
-                });
-                defaultInId = "none";
-            }
-            else if (string.IsNullOrEmpty(defaultInId))
-            {
-                defaultInId = inputs.FirstOrDefault(d => d.IsDefault)?.Id ?? inputs[0].Id;
-            }
-
-            var stateDto = new AudioDevicePluginState
-            {
-                Volume = sysState.Volume,
-                IsMuted = sysState.IsMuted,
-                DefaultOutputId = defaultOutId,
-                DefaultInputId = defaultInId,
-                OutputDevices = outputs,
-                InputDevices = inputs
-            };
-            var stateJson = System.Text.Json.JsonSerializer.Serialize(stateDto);
-            if (string.Equals(_lastPublishedStateJson, stateJson, StringComparison.Ordinal))
-            {
-                return;
-            }
-
-            _lastPublishedStateJson = stateJson;
-            _hostContext.PublishState(stateDto);
+            if (_backend is { } backend && ReferenceEquals(sender, backend))
+                RefreshState(backend);
         }
     }
+
+    private void RefreshState(IAudioDeviceBackend backend)
+    {
+        try
+        {
+            PublishState(backend.GetCurrentState());
+        }
+        catch (Exception ex) when (ex is COMException or InvalidOperationException)
+        {
+            _hostContext?.ReportFault("读取 Windows 音频状态失败。", ex);
+        }
+    }
+
+    private static bool SameDevice(string? left, string? right) =>
+        string.Equals(left, right, StringComparison.OrdinalIgnoreCase);
+
+    private void PublishState(AudioSystemState snapshot)
+    {
+        if (_lastState is { } previous &&
+            snapshot.Volume == previous.Volume &&
+            snapshot.IsMuted == previous.IsMuted &&
+            SameDevice(snapshot.DefaultOutputId, previous.DefaultOutputId) &&
+            SameDevice(snapshot.DefaultInputId, previous.DefaultInputId) &&
+            snapshot.OutputDevices.SequenceEqual(previous.OutputDevices) &&
+            snapshot.InputDevices.SequenceEqual(previous.InputDevices))
+            return;
+
+        _hostContext!.PublishState(new AudioDevicePluginState
+        {
+            Volume = snapshot.Volume,
+            IsMuted = snapshot.IsMuted,
+            DefaultOutputId = snapshot.OutputDevices.Count == 0 ? "none" : snapshot.DefaultOutputId,
+            DefaultInputId = snapshot.InputDevices.Count == 0 ? "none" : snapshot.DefaultInputId,
+            OutputDevices = ToOptions(snapshot.OutputDevices, "未检测到可用音频输出设备"),
+            InputDevices = ToOptions(snapshot.InputDevices, "未检测到可用音频输入设备")
+        });
+        _lastState = snapshot;
+    }
+
+    private static List<AudioDeviceDto> ToOptions(IReadOnlyList<AudioDeviceInfo> devices, string emptyLabel) =>
+        devices.Count == 0
+            ? [new AudioDeviceDto { Id = "none", Name = emptyLabel, IsDefault = true }]
+            : devices.Select(device => new AudioDeviceDto { Id = device.Id, Name = device.Name, IsDefault = device.IsDefault }).ToList();
 }

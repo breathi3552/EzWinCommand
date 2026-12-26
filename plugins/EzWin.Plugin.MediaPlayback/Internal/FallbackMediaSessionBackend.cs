@@ -8,11 +8,10 @@ public class FallbackMediaSessionBackend : IMediaSessionBackend
         remove { }
     }
     public void Start() { }
-    public void Stop() { }
+    public Task StopAsync() => Task.CompletedTask;
+    public Task<bool> RefreshAsync(CancellationToken cancellationToken) => Task.FromResult(false);
 
-    public IReadOnlyList<MediaSessionInfo> GetSessions() => Array.Empty<MediaSessionInfo>();
-
-    public string? GetCurrentSessionId() => null;
+    public MediaSessionSnapshot GetSnapshot() => new(Array.Empty<MediaSessionInfo>(), null);
 
     public Task<MediaArtworkData?> ReadArtworkAsync(string sessionId, CancellationToken cancellationToken = default)
         => Task.FromResult<MediaArtworkData?>(null);
@@ -25,6 +24,4 @@ public class FallbackMediaSessionBackend : IMediaSessionBackend
 
     public Task<bool> TrySkipNextAsync(string sessionId, CancellationToken cancellationToken = default)
         => Task.FromResult(false);
-
-    public void Dispose() { }
 }

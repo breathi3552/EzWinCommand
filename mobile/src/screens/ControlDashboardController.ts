@@ -14,15 +14,25 @@ export type DashboardListener = () => void;
 export class ControlDashboardController {
   private readonly listeners: Set<DashboardListener> = new Set();
   private unsubRepo?: () => void;
+  private repoError: string | null = null;
+  private dismissedRepoError: string | null = null;
+  private actionError: string | null = null;
+  private refreshOperation?: object;
 
   public plugins: PluginCatalogItemDto[] = [];
   public states: Record<string, any> = {};
   public serverDisplayName: string = "";
   public hostUrl: string = "";
   public status: ConnectionStatus = "idle";
-  public errorMessage: string | null = null;
+  public sessionKey = "";
+  public hasCatalog = false;
+  public isBackgrounded = false;
   public revision: number = 0;
   public isRefreshing: boolean = false;
+
+  public get errorMessage(): string | null {
+    return this.actionError ?? (this.repoError === this.dismissedRepoError ? null : this.repoError);
+  }
   constructor(public readonly connectionRepo: ConnectionRepository) {
     this.syncFromRepoState(this.connectionRepo.getState());
     this.unsubRepo = this.connectionRepo.subscribe((repoState) => {
@@ -32,14 +42,24 @@ export class ControlDashboardController {
   }
 
   private syncFromRepoState(repoState: ConnectionState): void {
+    const session = repoState.session;
+    const key = session ? `${session.serverId}/${session.deviceId}` : "";
+    if (key !== this.sessionKey) {
+      this.sessionKey = key;
+      this.actionError = null;
+      this.dismissedRepoError = null;
+      this.refreshOperation = undefined;
+      this.isRefreshing = false;
+    }
+    this.hasCatalog = repoState.catalog !== null;
+    this.isBackgrounded = repoState.isBackgrounded;
     this.plugins = repoState.catalog?.plugins || [];
     this.states = repoState.states || {};
     this.serverDisplayName = repoState.session?.serverDisplayName || "Windows 主机";
     this.hostUrl = repoState.session?.hostUrl || "";
     this.status = repoState.status;
-    if (repoState.errorMessage && !this.errorMessage) {
-      this.errorMessage = repoState.errorMessage;
-    }
+    if (this.repoError !== repoState.errorMessage) this.dismissedRepoError = null;
+    this.repoError = repoState.errorMessage;
     this.revision = repoState.revision;
   }
   public subscribe(listener: DashboardListener): () => void {
@@ -60,39 +80,39 @@ export class ControlDashboardController {
   }
 
   public setErrorMessage(msg: string | null): void {
-    this.errorMessage = msg;
+    this.actionError = msg;
+    if (msg === null) this.dismissedRepoError = this.repoError;
     this.notify();
   }
 
   public async refreshAll(): Promise<void> {
+    if (this.isRefreshing) return;
+    const operation = {};
+    this.refreshOperation = operation;
+    this.actionError = null;
     this.isRefreshing = true;
     this.notify();
     try {
       await this.connectionRepo.refreshAll();
     } catch (err: unknown) {
-      this.errorMessage = err instanceof Error ? err.message : "刷新失败";
+      if (this.refreshOperation === operation) {
+        this.actionError = resolveErrorMessage(err, "刷新失败");
+      }
     } finally {
-      this.isRefreshing = false;
-      this.notify();
+      if (this.refreshOperation === operation) {
+        this.refreshOperation = undefined;
+        this.isRefreshing = false;
+        this.notify();
+      }
     }
   }
 
-  public async executeCommand(
+  public executeCommand(
     pluginId: string,
     commandId: string,
     args?: any
   ): Promise<CommandExecutionResponse> {
-    try {
-      const res = await this.connectionRepo.executeCommand(pluginId, commandId, args);
-      if (res && res.success === false) {
-        this.setErrorMessage(resolveErrorMessage(res, "操作执行失败"));
-      }
-      return res;
-    } catch (err: unknown) {
-      const msg = resolveErrorMessage(err, "操作执行失败");
-      this.setErrorMessage(msg);
-      throw err;
-    }
+    return this.connectionRepo.executeCommand(pluginId, commandId, args);
   }
 
   public handleAcknowledgeTerminated(): void {
@@ -104,6 +124,7 @@ export class ControlDashboardController {
   }
 
   public destroy(): void {
+    this.refreshOperation = undefined;
     if (this.unsubRepo) {
       this.unsubRepo();
       this.unsubRepo = undefined;

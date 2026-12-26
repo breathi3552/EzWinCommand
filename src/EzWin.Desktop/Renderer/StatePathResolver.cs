@@ -454,33 +454,13 @@ public static class StatePathResolver
             return null;
         }
 
-        var trimmed = source.Trim();
-        if (trimmed.Length == 0)
-        {
+        const string route = "/api/v3/resources/";
+        var hash = source.Trim().TrimStart('/');
+        if (hash.StartsWith(route[1..], StringComparison.Ordinal))
+            hash = hash[(route.Length - 1)..];
+        if (hash.Length == 0 || hash.Any(c => !char.IsAsciiLetterOrDigit(c) && c is not ('_' or '-')))
             return null;
-        }
 
-        var cleanBase = (baseUrl ?? string.Empty).TrimEnd('/');
-        if (trimmed.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
-            trimmed.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ||
-            trimmed.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
-        {
-            return trimmed;
-        }
-
-        if (trimmed.StartsWith("/api/v3/resources/", StringComparison.OrdinalIgnoreCase))
-        {
-            return string.IsNullOrEmpty(cleanBase) ? trimmed : $"{cleanBase}{trimmed}";
-        }
-
-        if (trimmed.StartsWith("api/v3/resources/", StringComparison.OrdinalIgnoreCase))
-        {
-            return string.IsNullOrEmpty(cleanBase) ? $"/{trimmed}" : $"{cleanBase}/{trimmed}";
-        }
-
-        // Direct hash or relative resource
-        return string.IsNullOrEmpty(cleanBase)
-            ? $"/api/v3/resources/{trimmed}"
-            : $"{cleanBase}/api/v3/resources/{trimmed}";
+        return $"{baseUrl.TrimEnd('/')}{route}{hash}";
     }
 }

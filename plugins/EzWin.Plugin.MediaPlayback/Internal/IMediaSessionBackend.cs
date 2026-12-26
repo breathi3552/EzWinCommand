@@ -22,18 +22,23 @@ public record MediaSessionInfo(
     bool CanPause = true,
     bool CanGoNext = true,
     bool CanGoPrevious = true
-);
+)
+{
+    public long ArtworkVersion { get; init; }
+}
 
 public record MediaArtworkData(byte[] Bytes, string ContentType);
 
-public interface IMediaSessionBackend : IDisposable
+public sealed record MediaSessionSnapshot(IReadOnlyList<MediaSessionInfo> Sessions, string? CurrentSessionId, Exception? Failure = null);
+
+public interface IMediaSessionBackend
 {
     event EventHandler? SessionsChanged;
     void Start();
-    void Stop();
+    Task StopAsync();
+    Task<bool> RefreshAsync(CancellationToken cancellationToken);
 
-    IReadOnlyList<MediaSessionInfo> GetSessions();
-    string? GetCurrentSessionId();
+    MediaSessionSnapshot GetSnapshot();
     Task<MediaArtworkData?> ReadArtworkAsync(string sessionId, CancellationToken cancellationToken = default);
     Task<bool> TryPlayPauseAsync(string sessionId, CancellationToken cancellationToken = default);
     Task<bool> TrySkipPreviousAsync(string sessionId, CancellationToken cancellationToken = default);

@@ -26,7 +26,7 @@ public static class ApiEndpoints
     {
         var group = endpoints.MapGroup("/api/v3");
         // Health Check (Public - SYS-15)
-        endpoints.MapGet("/ping", (IServerIdentityStore identityStore, IOptions<MdnsOptions> mdnsOptions, HttpContext context, IServer? server) =>
+        static IResult Ping(IServerIdentityStore identityStore, IOptions<MdnsOptions> mdnsOptions, HttpContext context, IServer? server)
         {
             var port = ResolveCurrentPort(server, context, mdnsOptions);
             return Results.Ok(new PingResponse
@@ -35,36 +35,12 @@ public static class ApiEndpoints
                 ServerId = identityStore.Identity.ServerId,
                 ServerName = identityStore.Identity.DisplayName,
                 Port = port,
-                ApiVersion = "v1"
+                ApiVersion = identityStore.Identity.ProtocolVersion
             });
-        });
-
-        endpoints.MapGet("/api/ping", (IServerIdentityStore identityStore, IOptions<MdnsOptions> mdnsOptions, HttpContext context, IServer? server) =>
-        {
-            var port = ResolveCurrentPort(server, context, mdnsOptions);
-            return Results.Ok(new PingResponse
-            {
-                Status = "ok",
-                ServerId = identityStore.Identity.ServerId,
-                ServerName = identityStore.Identity.DisplayName,
-                Port = port,
-                ApiVersion = "v1"
-            });
-        });
-
-        group.MapGet("/ping", (IServerIdentityStore identityStore, IOptions<MdnsOptions> mdnsOptions, HttpContext context, IServer? server) =>
-        {
-            var port = ResolveCurrentPort(server, context, mdnsOptions);
-            return Results.Ok(new PingResponse
-            {
-                Status = "ok",
-                ServerId = identityStore.Identity.ServerId,
-                ServerName = identityStore.Identity.DisplayName,
-                Port = port,
-                ApiVersion = "v1"
-            });
-        });
-
+        }
+        endpoints.MapGet("/ping", Ping);
+        endpoints.MapGet("/api/ping", Ping);
+        group.MapGet("/ping", Ping);
 
         // Identity (Public)
         group.MapGet("/identity", (
@@ -74,29 +50,8 @@ public static class ApiEndpoints
             IServer? server) =>
         {
             var id = identityStore.Identity;
-            int? resolvedPort = null;
-
-            var addressesFeature = server?.Features.Get<IServerAddressesFeature>()
-                ?? context.Features.Get<IServerAddressesFeature>();
-
-            if (addressesFeature != null && addressesFeature.Addresses.Count > 0)
-            {
-                foreach (var address in addressesFeature.Addresses)
-                {
-                    if (TryParsePort(address, out var port))
-                    {
-                        resolvedPort = port;
-                        break;
-                    }
-                }
-            }
-
-            if (resolvedPort == null || resolvedPort <= 0)
-            {
-                resolvedPort = mdnsOptions.Value?.Port > 0 ? mdnsOptions.Value.Port : 8080;
-            }
-
-            var addresses = MdnsAdvertiser.GetValidLanIPv4Addresses()
+            var resolvedPort = ResolveCurrentPort(server, context, mdnsOptions);
+            var addresses = MdnsAdvertiser.GetListeningAddresses(mdnsOptions.Value.ListenHost)
                 .Select(ip => ip.ToString())
                 .ToList();
 
@@ -115,7 +70,9 @@ public static class ApiEndpoints
 
         pairingGroup.MapPost("/request", (PairingRequest req, IPairingManager pairingManager) =>
         {
-            var response = pairingManager.CreateRequest(req?.DeviceName ?? string.Empty);
+            if (!IsValidDeviceName(req.DeviceName))
+                return Results.BadRequest(new { message = "设备名称需要 1 至 64 个可显示字符。" });
+            var response = pairingManager.CreateRequest(req.DeviceName);
             return Results.Ok(response);
         });
 
@@ -171,27 +128,10 @@ public static class ApiEndpoints
             return Results.Ok(new { success = true });
         });
 
-        endpoints.MapPost("/api/pair/cancel", (PairingCancelRequest req, IPairingManager pairingManager) =>
-        {
-            var id = req?.RequestId ?? req?.PairingId;
-            if (string.IsNullOrWhiteSpace(id))
-            {
-                return Results.BadRequest(new { message = "requestId is required." });
-            }
-
-            var success = pairingManager.CancelRequest(id);
-            if (!success)
-            {
-                return Results.NotFound(new { message = "Pairing request not found or cannot be cancelled." });
-            }
-
-            return Results.Ok(new { success = true });
-        });
-
         // Devices Management
         var devicesGroup = group.MapGroup("/devices");
 
-        devicesGroup.MapGet("/", (HttpContext context, IDeviceStore deviceStore) =>
+        static IResult ListDevices(HttpContext context, IDeviceStore deviceStore)
         {
             var isLoopback = context.Items.TryGetValue(EzWinAuthMiddleware.IsLoopbackItemKey, out var lb) && (bool)lb!;
             var currentDeviceId = context.Items.TryGetValue(EzWinAuthMiddleware.CurrentDeviceIdItemKey, out var cdId) ? (string?)cdId : null;
@@ -207,7 +147,8 @@ public static class ApiEndpoints
             }).ToList();
 
             return Results.Ok(new DeviceListResponse { Devices = dtos });
-        });
+        }
+        devicesGroup.MapGet("/", ListDevices);
 
         static IResult UpdateDeviceHandler(
             string deviceId,
@@ -216,30 +157,24 @@ public static class ApiEndpoints
             IDeviceStore deviceStore,
             IStateHub stateHub)
         {
-            var isLoopback = context.Items.TryGetValue(EzWinAuthMiddleware.IsLoopbackItemKey, out var lb) && (bool)lb!;
             var currentDeviceId = context.Items.TryGetValue(EzWinAuthMiddleware.CurrentDeviceIdItemKey, out var cdId) ? (string?)cdId : null;
 
-            // Non-loopback clients are strictly forbidden from modifying other devices
-            if (!isLoopback && !string.Equals(currentDeviceId, deviceId, StringComparison.OrdinalIgnoreCase))
+            if (!IsValidDeviceName(req.DeviceName))
             {
-                return Results.Json(new { message = "Forbidden. 远端客户端无权修改其他设备信息。" }, statusCode: StatusCodes.Status403Forbidden);
+                return Results.BadRequest(new { message = "设备名称需要 1 至 64 个可显示字符。" });
             }
 
-            if (string.IsNullOrWhiteSpace(req?.DeviceName))
-            {
-                return Results.BadRequest(new { message = "Device name cannot be empty." });
-            }
-
-            var updated = deviceStore.UpdateDeviceName(deviceId, req.DeviceName);
+            var updated = deviceStore.UpdateDeviceName(deviceId, req.DeviceName.Trim());
             if (!updated)
             {
                 return Results.NotFound(new { message = $"Device '{deviceId}' not found." });
             }
 
             var record = deviceStore.FindById(deviceId);
+            if (record == null) return Results.NotFound();
             stateHub.BroadcastEvent("device.updated", new
             {
-                deviceId = record!.DeviceId,
+                deviceId = record.DeviceId,
                 deviceName = record.DeviceName
             });
 
@@ -249,25 +184,15 @@ public static class ApiEndpoints
                 DeviceName = record.DeviceName,
                 CreatedAt = record.CreatedAt,
                 LastSeenAt = record.LastSeenAt,
-                IsCurrent = !isLoopback && currentDeviceId != null && string.Equals(record.DeviceId, currentDeviceId, StringComparison.OrdinalIgnoreCase)
+                IsCurrent = string.Equals(record.DeviceId, currentDeviceId, StringComparison.OrdinalIgnoreCase)
             });
         }
 
         static IResult DeleteDeviceHandler(
             string deviceId,
-            HttpContext context,
             IDeviceStore deviceStore,
             IStateHub stateHub)
         {
-            var isLoopback = context.Items.TryGetValue(EzWinAuthMiddleware.IsLoopbackItemKey, out var lb) && (bool)lb!;
-            var currentDeviceId = context.Items.TryGetValue(EzWinAuthMiddleware.CurrentDeviceIdItemKey, out var cdId) ? (string?)cdId : null;
-
-            // Non-loopback clients are strictly forbidden from revoking other devices
-            if (!isLoopback && !string.Equals(currentDeviceId, deviceId, StringComparison.OrdinalIgnoreCase))
-            {
-                return Results.Json(new { message = "Forbidden. 远端客户端无权撤销其他设备授权。" }, statusCode: StatusCodes.Status403Forbidden);
-            }
-
             var removed = deviceStore.RemoveDevice(deviceId);
             if (!removed)
             {
@@ -290,23 +215,7 @@ public static class ApiEndpoints
 
         // Also map /api/v3/admin/devices for desktop admin compatibility
         var adminDevicesGroup = group.MapGroup("/admin/devices");
-        adminDevicesGroup.MapGet("/", (HttpContext context, IDeviceStore deviceStore) =>
-        {
-            var isLoopback = context.Items.TryGetValue(EzWinAuthMiddleware.IsLoopbackItemKey, out var lb) && (bool)lb!;
-            var currentDeviceId = context.Items.TryGetValue(EzWinAuthMiddleware.CurrentDeviceIdItemKey, out var cdId) ? (string?)cdId : null;
-
-            var records = deviceStore.GetAll();
-            var dtos = records.Select(r => new DeviceDto
-            {
-                DeviceId = r.DeviceId,
-                DeviceName = r.DeviceName,
-                CreatedAt = r.CreatedAt,
-                LastSeenAt = r.LastSeenAt,
-                IsCurrent = !isLoopback && currentDeviceId != null && string.Equals(r.DeviceId, currentDeviceId, StringComparison.OrdinalIgnoreCase)
-            }).ToList();
-
-            return Results.Ok(new DeviceListResponse { Devices = dtos });
-        });
+        adminDevicesGroup.MapGet("/", ListDevices);
         adminDevicesGroup.MapPut("/{deviceId}", UpdateDeviceHandler);
         adminDevicesGroup.MapDelete("/{deviceId}", DeleteDeviceHandler);
 
@@ -325,6 +234,8 @@ public static class ApiEndpoints
         group.MapGet("/events", async (
             HttpContext context,
             IStateHub stateHub,
+            IDeviceStore deviceStore,
+            IHostApplicationLifetime lifetime,
             [FromQuery] long? since,
             CancellationToken cancellationToken) =>
         {
@@ -347,7 +258,12 @@ public static class ApiEndpoints
             var isLoopback = context.Items.TryGetValue(EzWinAuthMiddleware.IsLoopbackItemKey, out var lb) && (bool)lb!;
             var isLoopbackManagement = isLoopback && string.IsNullOrWhiteSpace(deviceId);
 
-            await stateHub.SubscribeAsync(context.Response, since, deviceId, isLoopbackManagement, cancellationToken);
+            using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, lifetime.ApplicationStopping);
+            var stream = stateHub.SubscribeAsync(context.Response, since, deviceId, isLoopbackManagement, linkedCts.Token);
+            // 补上鉴权完成到订阅注册之间的撤销窗口。
+            if (deviceId != null && deviceStore.FindById(deviceId) == null)
+                linkedCts.Cancel();
+            await stream;
         });
 
         group.MapGet("/resources/{hash}", (string hash, IResourceStore resourceStore, HttpContext context) =>
@@ -357,7 +273,7 @@ public static class ApiEndpoints
                 return Results.NotFound();
             }
 
-            context.Response.Headers.CacheControl = "public, max-age=31536000, immutable";
+            context.Response.Headers.CacheControl = "private, max-age=31536000, immutable";
             return Results.Bytes(item.Content, contentType: item.ContentType);
         });
 
@@ -367,12 +283,8 @@ public static class ApiEndpoints
             HttpRequest request,
             ICommandDispatcher dispatcher) =>
         {
-            string? body = null;
-            if (request.ContentLength > 0 || request.Headers.ContentType.Count > 0)
-            {
-                using var reader = new StreamReader(request.Body);
-                body = await reader.ReadToEndAsync();
-            }
+            using var reader = new StreamReader(request.Body);
+            var body = await reader.ReadToEndAsync(request.HttpContext.RequestAborted);
 
             // We explicitly do NOT pass request.HttpContext.RequestAborted as cancellation token.
             // Server execution is protected and decoupled from client HTTP connection termination.
@@ -384,6 +296,7 @@ public static class ApiEndpoints
                 "PLUGIN_DISABLED" => Results.BadRequest(result),
                 "COMMAND_NOT_FOUND" => Results.NotFound(result),
                 "INVALID_ARGUMENTS" => Results.BadRequest(result),
+                "PLUGIN_BUSY" => Results.Conflict(result),
                 "TIMEOUT" => Results.Json(result, statusCode: StatusCodes.Status504GatewayTimeout),
                 _ => Results.Ok(result)
             };
@@ -533,15 +446,17 @@ public static class ApiEndpoints
             return Results.Ok(status);
         });
 
-        systemGroup.MapGet("/firewall", async (IFirewallRuleService firewallService, [FromQuery] int? port, CancellationToken ct) =>
+        systemGroup.MapGet("/firewall", async (IFirewallRuleService firewallService, ResolvedHostEndpoint endpoint, [FromQuery] int? port, CancellationToken ct) =>
         {
-            var status = await firewallService.GetStatusAsync(port, ct);
+            var status = await firewallService.GetStatusAsync(port ?? endpoint.Port, ct);
             return Results.Ok(status);
         });
 
-        systemGroup.MapPost("/firewall", async (FirewallConfigureRequest req, IFirewallRuleService firewallService, CancellationToken ct) =>
+        systemGroup.MapPost("/firewall", async (FirewallConfigureRequest req, IFirewallRuleService firewallService, ResolvedHostEndpoint endpoint, CancellationToken ct) =>
         {
-            var result = await firewallService.ConfigureRulesAsync(req ?? new FirewallConfigureRequest(), ct);
+            req.Port ??= endpoint.Port;
+            if (req.Port is < 1 or > 65535) return Results.BadRequest(new { message = "端口范围为 1 至 65535。" });
+            var result = await firewallService.ConfigureRulesAsync(req, ct);
             return Results.Ok(result);
         });
 
@@ -561,6 +476,7 @@ public static class ApiEndpoints
             }
 
             var reason = !string.IsNullOrWhiteSpace(req?.Reason) ? req.Reason : "Manual restart via admin API";
+            if (req?.DelayMs is < 0) return Results.BadRequest(new { message = "重启延迟不能为负数。" });
             var delay = req?.DelayMs.HasValue == true ? TimeSpan.FromMilliseconds(req.DelayMs.Value) : (TimeSpan?)null;
 
             coordinator.ScheduleRestart(reason, delay);
@@ -583,69 +499,10 @@ public static class ApiEndpoints
             });
         });
 
-        systemGroup.MapGet("/settings", (HttpContext context, IOptions<MdnsOptions> mdnsOptions, IOptions<PluginOptions> pluginOptions, IServer? server) =>
+        static IResult ReadSettings(ResolvedHostEndpoint endpoint, IOptions<PluginOptions> pluginOptions)
         {
-            var currentPort = ResolveCurrentPort(server, context, mdnsOptions);
-            var currentHost = "0.0.0.0";
-            var (cfgHost, cfgPort) = ReadConfiguredHostAndPort(pluginOptions?.Value);
-
-            return Results.Ok(new SystemSettingsDto
-            {
-                Host = currentHost,
-                Port = currentPort,
-                ConfiguredHost = cfgHost ?? currentHost,
-                ConfiguredPort = cfgPort ?? currentPort,
-                DataDirectory = HostStoragePaths.ResolveDataDirectory(pluginOptions?.Value),
-                LogFilePath = HostStoragePaths.ResolveHostLogFilePath(pluginOptions?.Value),
-                IsPortable = HostStoragePaths.IsPortableMode(),
-                RequiresRestart = (cfgPort.HasValue && cfgPort.Value != currentPort) ||
-                                  (cfgHost != null && !string.Equals(cfgHost, currentHost, StringComparison.OrdinalIgnoreCase))
-            });
-        });
-
-        systemGroup.MapPut("/settings", (UpdateSystemSettingsRequest req, HttpContext context, IOptions<MdnsOptions> mdnsOptions, IOptions<PluginOptions> pluginOptions, IServer? server) =>
-        {
-            if (req == null || !req.Port.HasValue || req.Port.Value is < 1 or > 65535)
-            {
-                return Results.BadRequest(new { message = "Invalid port. Port must be between 1 and 65535." });
-            }
-
-            var currentPort = ResolveCurrentPort(server, context, mdnsOptions);
-            var currentHost = "0.0.0.0";
-            var targetHost = !string.IsNullOrWhiteSpace(req.Host) ? req.Host.Trim() : currentHost;
-            var targetPort = req.Port.Value;
-
-            var configFilePath = HostStoragePaths.ResolveHostConfigFilePath(pluginOptions?.Value);
-            var json = JsonSerializer.Serialize(new { host = targetHost, port = targetPort }, new JsonSerializerOptions { WriteIndented = true });
-            AtomicFileWriter.WriteAllText(configFilePath, json);
-
-            var requiresRestart = targetPort != currentPort || !string.Equals(targetHost, currentHost, StringComparison.OrdinalIgnoreCase);
-
-            return Results.Ok(new UpdateSystemSettingsResponse
-            {
-                Success = true,
-                RequiresRestart = requiresRestart,
-                ConfiguredHost = targetHost,
-                ConfiguredPort = targetPort
-            });
-        });
-
-        systemGroup.MapGet("/logs", ([FromQuery] int? lines, IOptions<PluginOptions> pluginOptions) =>
-        {
-            var count = lines is >= 1 and <= 2000 ? lines.Value : 200;
-            var logFilePath = HostStoragePaths.ResolveHostLogFilePath(pluginOptions?.Value);
-            var tail = FileLoggerProvider.ReadTailLines(logFilePath, count);
-            return Results.Ok(new SystemLogsResponse
-            {
-                Lines = tail,
-                TotalCount = tail.Count
-            });
-        });
-
-        endpoints.MapGet("/api/system/settings", (HttpContext context, IOptions<MdnsOptions> mdnsOptions, IOptions<PluginOptions> pluginOptions, IServer? server) =>
-        {
-            var currentPort = ResolveCurrentPort(server, context, mdnsOptions);
-            var currentHost = "0.0.0.0";
+            var currentPort = endpoint.Port;
+            var currentHost = endpoint.Host;
             var (cfgHost, cfgPort) = ReadConfiguredHostAndPort(pluginOptions?.Value);
             var pluginsDir = HostStoragePaths.ResolvePluginsDirectory(pluginOptions?.Value);
             Directory.CreateDirectory(pluginsDir);
@@ -663,23 +520,28 @@ public static class ApiEndpoints
                 RequiresRestart = (cfgPort.HasValue && cfgPort.Value != currentPort) ||
                                   (cfgHost != null && !string.Equals(cfgHost, currentHost, StringComparison.OrdinalIgnoreCase))
             });
-        });
+        }
 
-        endpoints.MapPut("/api/system/settings", (UpdateSystemSettingsRequest req, HttpContext context, IOptions<MdnsOptions> mdnsOptions, IOptions<PluginOptions> pluginOptions, IServer? server) =>
+        static IResult SaveSettings(UpdateSystemSettingsRequest req, ResolvedHostEndpoint endpoint, IOptions<PluginOptions> pluginOptions)
         {
             if (req == null || !req.Port.HasValue || req.Port.Value is < 1 or > 65535)
             {
                 return Results.BadRequest(new { message = "Invalid port. Port must be between 1 and 65535." });
             }
 
-            var currentPort = ResolveCurrentPort(server, context, mdnsOptions);
-            var currentHost = "0.0.0.0";
-            var targetHost = !string.IsNullOrWhiteSpace(req.Host) ? req.Host.Trim() : currentHost;
+            var currentPort = endpoint.Port;
+            var currentHost = endpoint.Host;
+            var targetHost = req.Host?.Trim() ?? ReadConfiguredHostAndPort(pluginOptions.Value).Host ?? currentHost;
+            if (!HostConfigurationResolver.IsSupportedHost(targetHost))
+                return Results.BadRequest(new { message = "监听地址必须是 IPv4 地址或 localhost。" });
             var targetPort = req.Port.Value;
 
             var configFilePath = HostStoragePaths.ResolveHostConfigFilePath(pluginOptions?.Value);
-            var json = JsonSerializer.Serialize(new { host = targetHost, port = targetPort }, new JsonSerializerOptions { WriteIndented = true });
-            AtomicFileWriter.WriteAllText(configFilePath, json);
+            HostConfigFile.Update(configFilePath, config =>
+            {
+                config.Host = targetHost;
+                config.Port = targetPort;
+            });
 
             var requiresRestart = targetPort != currentPort || !string.Equals(targetHost, currentHost, StringComparison.OrdinalIgnoreCase);
 
@@ -690,9 +552,9 @@ public static class ApiEndpoints
                 ConfiguredHost = targetHost,
                 ConfiguredPort = targetPort
             });
-        });
+        }
 
-        endpoints.MapGet("/api/system/logs", ([FromQuery] int? lines, IOptions<PluginOptions> pluginOptions) =>
+        static IResult ReadLogs([FromQuery] int? lines, IOptions<PluginOptions> pluginOptions)
         {
             var count = lines is >= 1 and <= 2000 ? lines.Value : 200;
             var logFilePath = HostStoragePaths.ResolveHostLogFilePath(pluginOptions?.Value);
@@ -702,10 +564,20 @@ public static class ApiEndpoints
                 Lines = tail,
                 TotalCount = tail.Count
             });
-        });
+        }
+
+        systemGroup.MapGet("/settings", ReadSettings);
+        systemGroup.MapPut("/settings", SaveSettings);
+        systemGroup.MapGet("/logs", ReadLogs);
+        endpoints.MapGet("/api/system/settings", ReadSettings);
+        endpoints.MapPut("/api/system/settings", SaveSettings);
+        endpoints.MapGet("/api/system/logs", ReadLogs);
 
         return endpoints;
     }
+
+    private static bool IsValidDeviceName(string? name)
+        => !string.IsNullOrWhiteSpace(name) && name.Trim().Length <= 64 && !name.Any(char.IsControl);
 
     private static bool TryParsePort(string? address, out int port)
     {

@@ -1,6 +1,6 @@
 using EzWin.Plugin.MediaPlayback;
 using EzWin.Plugin.MediaPlayback.Internal;
-using EzWin.PluginAbstractions.Ui;
+using EzWin.PluginAbstractions;
 using EzWin.Plugins.Tests.Fakes;
 using Xunit;
 
@@ -8,306 +8,129 @@ namespace EzWin.Plugins.Tests;
 
 public class MediaPlaybackPluginTests
 {
-    private readonly FakeMediaSessionBackend _backend;
-    private readonly TestPluginHostContext _hostContext;
-    private readonly MediaPlaybackPlugin _plugin;
+    private readonly FakeMediaSessionBackend _windows = new();
+    private readonly TestPluginHostContext _host = new();
 
-    public MediaPlaybackPluginTests()
+    [Theory]
+    [InlineData("play_pause", "toggle", true, true, null)]
+    [InlineData("previous", "previous", true, true, null)]
+    [InlineData("next", "next", true, true, null)]
+    [InlineData("play_pause", "toggle", true, false, "OPERATION_FAILED")]
+    [InlineData("play_pause", "toggle", false, false, "NO_ACTIVE_SESSION")]
+    [InlineData("previous", "previous", false, false, "NO_ACTIVE_SESSION")]
+    [InlineData("next", "next", false, false, "NO_ACTIVE_SESSION")]
+    public async Task Transport_reports_what_the_selected_player_can_do(
+        string command, string operation, bool active, bool accepts, string? error)
     {
-        _backend = new FakeMediaSessionBackend();
-        _hostContext = new TestPluginHostContext();
-        _plugin = new MediaPlaybackPlugin(_backend);
+        if (active) _windows.Sessions.Add(Track("active", MediaPlaybackStatus.Playing));
+        _windows.AcceptTransport = accepts;
+        var plugin = await StartAsync();
+
+        var result = await plugin.ExecuteAsync(command, null, default);
+
+        Assert.Equal(error is null, result.Success);
+        Assert.Equal(error, result.ErrorCode);
+        Assert.Equal(active, _host.State.GetProperty("hasActiveSession").GetBoolean());
+        if (active) Assert.Equal((operation, "active"), Assert.Single(_windows.Requests));
+        else Assert.Empty(_windows.Requests);
     }
 
     [Fact]
-    public void Describe_ExportsDeclarativeUiAndCommands_WithPlaceholderIconAndDynamicBinding()
+    public async Task Playing_session_wins_but_an_equal_priority_session_does_not_steal_controls()
     {
-        // 验证 PLUG-MEDIA-01, S-002 T27, RISK-05: 声明式 UI 树包含 music 占位图标与 $state.playPauseIcon 动态绑定
-        var descriptor = _plugin.Describe();
+        _windows.Sessions.AddRange([Track("video", MediaPlaybackStatus.Paused), Track("radio", MediaPlaybackStatus.Playing)]);
+        _windows.CurrentSessionId = "video";
+        var plugin = await StartAsync();
+        Assert.Equal(("radio track", "Test Artist", "Playing"), TrackState());
+        var publications = _host.PublicationCount;
 
-        Assert.NotNull(descriptor);
-        var commandIds = descriptor.Commands.Select(c => c.Id).ToHashSet();
-        Assert.Contains("play_pause", commandIds);
-        Assert.Contains("previous", commandIds);
-        Assert.Contains("next", commandIds);
-        Assert.Contains("refresh", commandIds);
+        _windows.Sessions[0] = Track("video", MediaPlaybackStatus.Playing);
+        _windows.NotifyChange();
+        await plugin.ExecuteAsync("next", null, default);
+        Assert.Equal(publications, _host.PublicationCount);
+        Assert.Equal(("next", "radio"), Assert.Single(_windows.Requests));
 
-        var root = descriptor.Ui?.Root as ColumnNode;
-        Assert.NotNull(root);
-
-        // 验证 Image 节点：source 绑定 $state.coverHash，默认 icon 为 music
-        var firstRow = root.Children.OfType<RowNode>().FirstOrDefault();
-        Assert.NotNull(firstRow);
-        var imageNode = firstRow.Children.OfType<ImageNode>().FirstOrDefault();
-        Assert.NotNull(imageNode);
-        Assert.Equal("$state.coverHash", imageNode.Source);
-        Assert.Equal("music", imageNode.Icon);
-
-        // 验证播放/暂停按钮动态绑定 $state.playPauseIcon
-        var secondRow = root.Children.OfType<RowNode>().Skip(1).FirstOrDefault();
-        Assert.NotNull(secondRow);
-        var playPauseBtn = secondRow.Children.OfType<ButtonNode>().FirstOrDefault(b => b.Command == "play_pause");
-        Assert.NotNull(playPauseBtn);
-        Assert.Equal("$state.playPauseIcon", playPauseBtn.Icon);
-    }
-
-    [Fact]
-    public async Task InitializeAsync_WhenNoActiveSession_PublishesFriendlyEmptyState()
-    {
-        // 验证 MEDIA-03, MEDIA-10, PLUG-MEDIA-01: 无活跃媒体会话时的优雅空状态
-        _backend.Sessions.Clear();
-
-        await _plugin.InitializeAsync(_hostContext, CancellationToken.None);
-
-        Assert.Single(_hostContext.PublishedStates);
-        var stateElem = _hostContext.PublishedStateElements.Single();
-
-        Assert.False(stateElem.GetProperty("hasActiveSession").GetBoolean());
-        Assert.Equal("当前无媒体播放", stateElem.GetProperty("title").GetString());
-        Assert.Equal("打开音乐或视频应用后将在此同步", stateElem.GetProperty("artist").GetString());
-        Assert.Equal("Stopped", stateElem.GetProperty("playbackStatus").GetString());
-        Assert.Equal("play", stateElem.GetProperty("playPauseIcon").GetString());
-        Assert.False(stateElem.GetProperty("isPlaying").GetBoolean());
-        Assert.Null(stateElem.GetProperty("coverHash").GetString());
+        _windows.Sessions[1] = Track("radio", MediaPlaybackStatus.Paused);
+        _windows.NotifyChange();
+        Assert.Equal(("video track", "Test Artist", "Playing"), TrackState());
+        await plugin.ExecuteAsync("previous", null, default);
+        Assert.Equal(("previous", "video"), _windows.Requests[1]);
     }
 
     [Theory]
-    [InlineData("play_pause")]
-    [InlineData("previous")]
-    [InlineData("next")]
-    public async Task ExecuteAsync_WhenNoActiveSession_ReturnsNoActiveSessionGracefully(string commandId)
+    [InlineData(5 * 1024 * 1024, true)]
+    [InlineData(5 * 1024 * 1024 + 1, false)]
+    public async Task Artwork_is_exposed_as_a_host_resource_only_within_the_size_limit(int size, bool permitted)
     {
-        // 验证 MEDIA-07: 无会话时播控指令明确失败，不伪装成功也不崩溃
-        _backend.Sessions.Clear();
-        await _plugin.InitializeAsync(_hostContext, CancellationToken.None);
+        var bytes = new byte[size];
+        bytes[0] = 0x7f;
+        _windows.Sessions.Add(Track("radio", MediaPlaybackStatus.Playing));
+        _windows.ReadArtwork = (_, _) => Task.FromResult<MediaArtworkData?>(new(bytes, "image/png"));
 
-        var result = await _plugin.ExecuteAsync(commandId, null, CancellationToken.None);
+        await StartAsync();
 
-        Assert.False(result.Success);
-        Assert.Equal("NO_ACTIVE_SESSION", result.ErrorCode);
+        var cover = _host.State.GetProperty("coverHash").GetString();
+        if (permitted)
+        {
+            var resource = Assert.Single(_host.Resources);
+            Assert.Equal(resource.Reference, cover);
+            Assert.Equal("image/png", resource.ContentType);
+            Assert.Equal(bytes, resource.Bytes);
+        }
+        else
+        {
+            Assert.Null(cover);
+            Assert.Empty(_host.Resources);
+        }
     }
 
     [Fact]
-    public async Task InitializeAsync_WithActiveSession_PublishesTrackInfoAndPlayingStatus()
+    public async Task Artwork_from_an_old_track_cannot_overwrite_the_current_cover()
     {
-        // 验证 MEDIA-01, MEDIA-03: 正确发布活动播放器的曲目与状态
-        _backend.Sessions.Add(new MediaSessionInfo(
-            SessionId: "session-spotify",
-            SourceAppId: "Spotify.exe",
-            Status: MediaPlaybackStatus.Playing,
-            Title: "In the End",
-            Artist: "Linkin Park",
-            AlbumTitle: "Hybrid Theory"
-        ));
+        var late = new TaskCompletionSource<MediaArtworkData?>();
+        _windows.ReadArtwork = (id, _) => id == "old"
+            ? late.Task : Task.FromResult<MediaArtworkData?>(new([2], "image/png"));
+        _windows.Sessions.Add(Track("old", MediaPlaybackStatus.Playing));
+        await StartAsync();
 
-        await _plugin.InitializeAsync(_hostContext, CancellationToken.None);
+        _windows.Sessions[0] = Track("new", MediaPlaybackStatus.Playing);
+        _windows.NotifyChange();
+        var current = Assert.Single(_host.Resources);
+        // Complete the old OS task on the thread pool, where its unscheduled continuation can run inline.
+        await Task.Run(() => late.SetResult(new([1], "image/png")));
 
-        var stateElem = _hostContext.PublishedStateElements.Last();
-        Assert.True(stateElem.GetProperty("hasActiveSession").GetBoolean());
-        Assert.Equal("In the End", stateElem.GetProperty("title").GetString());
-        Assert.Equal("Linkin Park", stateElem.GetProperty("artist").GetString());
-        Assert.Equal("Hybrid Theory", stateElem.GetProperty("album").GetString());
-        Assert.Equal("Playing", stateElem.GetProperty("playbackStatus").GetString());
-        Assert.Equal("pause", stateElem.GetProperty("playPauseIcon").GetString());
-        Assert.True(stateElem.GetProperty("isPlaying").GetBoolean());
+        Assert.Equal(("new track", "Test Artist", "Playing"), TrackState());
+        Assert.Equal(current.Reference, _host.State.GetProperty("coverHash").GetString());
+        Assert.Equal(new byte[] { 2 }, Assert.Single(_host.Resources).Bytes);
     }
 
     [Fact]
-    public async Task MultiSessionSelection_PrioritizesPlayingOverPaused()
+    public async Task Stopping_releases_the_player_and_suppresses_late_OS_events()
     {
-        // 验证 MEDIA-02: 多播放器存在时，优先选择处于 Playing 状态的播放器
-        _backend.Sessions.Add(new MediaSessionInfo(
-            SessionId: "session-chrome",
-            SourceAppId: "chrome.exe",
-            Status: MediaPlaybackStatus.Paused,
-            Title: "Paused Video",
-            Artist: "YouTube"
-        ));
-        _backend.Sessions.Add(new MediaSessionInfo(
-            SessionId: "session-cloudmusic",
-            SourceAppId: "cloudmusic.exe",
-            Status: MediaPlaybackStatus.Playing,
-            Title: "晴天",
-            Artist: "周杰伦"
-        ));
+        var plugin = await StartAsync();
+        _windows.Sessions.Add(Track("first", MediaPlaybackStatus.Playing));
+        _windows.NotifyChange();
+        Assert.Equal("first track", TrackState().Title);
+        var publications = _host.PublicationCount;
 
-        await _plugin.InitializeAsync(_hostContext, CancellationToken.None);
+        await plugin.StopAsync(default);
+        _windows.Sessions[0] = Track("late", MediaPlaybackStatus.Playing);
+        _windows.NotifyChange();
 
-        var stateElem = _hostContext.PublishedStateElements.Last();
-        Assert.Equal("晴天", stateElem.GetProperty("title").GetString());
-        Assert.Equal("周杰伦", stateElem.GetProperty("artist").GetString());
+        Assert.False(_windows.IsListening);
+        Assert.Equal(publications, _host.PublicationCount);
     }
 
-    [Fact]
-    public async Task ReadArtworkAsync_ValidArtwork_RegistersResourceAndUpdatesCoverHash()
+    private static MediaSessionInfo Track(string id, MediaPlaybackStatus status) =>
+        new(id, $"{id}.exe", status, $"{id} track", "Test Artist");
+
+    private (string? Title, string? Artist, string? Status) TrackState() => (_host.State.GetProperty("title").GetString(),
+        _host.State.GetProperty("artist").GetString(), _host.State.GetProperty("playbackStatus").GetString());
+
+    private async Task<IPlugin> StartAsync()
     {
-        // 验证 MEDIA-08: 提取专辑封面并注册为内容寻址 Hash 资源
-        var fakeArtwork = new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x01, 0x02, 0x03, 0x04 };
-        _backend.Sessions.Add(new MediaSessionInfo(
-            SessionId: "session-1",
-            SourceAppId: "MusicPlayer",
-            Status: MediaPlaybackStatus.Playing,
-            Title: "Song A",
-            Artist: "Artist A"
-        ));
-        _backend.Artworks["session-1"] = new MediaArtworkData(fakeArtwork, "image/png");
-
-        await _plugin.InitializeAsync(_hostContext, CancellationToken.None);
-
-        // 等待异步拉取封面完成
-        await Task.Delay(50);
-
-        var latestState = _hostContext.PublishedStateElements.Last();
-        var coverHash = latestState.GetProperty("coverHash").GetString();
-        Assert.NotNull(coverHash);
-        Assert.False(string.IsNullOrWhiteSpace(coverHash));
-    }
-
-    [Fact]
-    public async Task ReadArtworkAsync_Exceeds5MiB_IgnoresArtworkGracefully()
-    {
-        // 验证 MEDIA-09: 超过 5 MiB 限制的封面被安全忽略，不注册资源
-        var oversizedArtwork = new byte[5 * 1024 * 1024 + 1];
-        _backend.Sessions.Add(new MediaSessionInfo(
-            SessionId: "session-oversized",
-            SourceAppId: "MusicPlayer",
-            Status: MediaPlaybackStatus.Playing,
-            Title: "Song Big",
-            Artist: "Artist Big"
-        ));
-        _backend.Artworks["session-oversized"] = new MediaArtworkData(oversizedArtwork, "image/jpeg");
-
-        await _plugin.InitializeAsync(_hostContext, CancellationToken.None);
-        await Task.Delay(50);
-
-        var latestState = _hostContext.PublishedStateElements.Last();
-        Assert.Null(latestState.GetProperty("coverHash").GetString());
-    }
-
-    [Fact]
-    public async Task StateDeduplication_IdenticalStateEvents_DoNotTriggerDuplicatePublish()
-    {
-        // 验证 MEDIA-16: 状态去重，同一曲目相同状态不重复推送
-        _backend.Sessions.Add(new MediaSessionInfo(
-            SessionId: "session-1",
-            SourceAppId: "Player",
-            Status: MediaPlaybackStatus.Playing,
-            Title: "Static Song",
-            Artist: "Static Artist"
-        ));
-
-        await _plugin.InitializeAsync(_hostContext, CancellationToken.None);
-        var initialCount = _hostContext.PublishedStates.Count;
-
-        // 连续触发两次未发生变化的会话事件
-        _backend.TriggerSessionsChanged();
-        _backend.TriggerSessionsChanged();
-
-        Assert.Equal(initialCount, _hostContext.PublishedStates.Count);
-    }
-
-    [Fact]
-    public async Task ExecuteAsync_PlayPause_InvokesBackendTryPlayPause()
-    {
-        // 验证 PLUG-MEDIA-02, MEDIA-04: 执行 play_pause 指令
-        _backend.Sessions.Add(new MediaSessionInfo(
-            SessionId: "session-play",
-            SourceAppId: "Player",
-            Status: MediaPlaybackStatus.Playing,
-            Title: "Song",
-            Artist: "Artist"
-        ));
-
-        await _plugin.InitializeAsync(_hostContext, CancellationToken.None);
-
-        var result = await _plugin.ExecuteAsync("play_pause", null, CancellationToken.None);
-
-        Assert.True(result.Success);
-        Assert.Contains("session-play", _backend.PlayPauseCalls);
-    }
-
-    [Fact]
-    public async Task ExecuteAsync_NextAndPrevious_InvokesBackendSkipMethods()
-    {
-        // 验证 PLUG-MEDIA-02, MEDIA-05, MEDIA-06: 切歌指令
-        _backend.Sessions.Add(new MediaSessionInfo(
-            SessionId: "session-skip",
-            SourceAppId: "Player",
-            Status: MediaPlaybackStatus.Playing,
-            Title: "Song",
-            Artist: "Artist"
-        ));
-
-        await _plugin.InitializeAsync(_hostContext, CancellationToken.None);
-
-        var nextResult = await _plugin.ExecuteAsync("next", null, CancellationToken.None);
-        Assert.True(nextResult.Success);
-        Assert.Contains("session-skip", _backend.SkipNextCalls);
-
-        var prevResult = await _plugin.ExecuteAsync("previous", null, CancellationToken.None);
-        Assert.True(prevResult.Success);
-        Assert.Contains("session-skip", _backend.SkipPreviousCalls);
-    }
-    [Fact]
-    public async Task ExecuteAsync_PreviousCommand_PerTicket06AndD004_Succeeds()
-    {
-        // 验证 D-004 与 Ticket 06 规范定义的 'previous' 命令契约
-        _backend.Sessions.Add(new MediaSessionInfo(
-            SessionId: "session-prev",
-            SourceAppId: "Player",
-            Status: MediaPlaybackStatus.Playing,
-            Title: "Song",
-            Artist: "Artist"
-        ));
-
-        await _plugin.InitializeAsync(_hostContext, CancellationToken.None);
-
-        var result = await _plugin.ExecuteAsync("previous", null, CancellationToken.None);
-
-        Assert.True(result.Success);
-        Assert.Contains("session-prev", _backend.SkipPreviousCalls);
-    }
-
-    [Fact]
-    public async Task ExecuteAsync_WhenBackendRejectsOperation_ReturnsOperationFailed()
-    {
-        // 验证 MEDIA-07: 当底层播放器拒绝操作时返回 OPERATION_FAILED
-        _backend.Sessions.Add(new MediaSessionInfo(
-            SessionId: "session-reject",
-            SourceAppId: "Player",
-            Status: MediaPlaybackStatus.Playing,
-            Title: "Song",
-            Artist: "Artist"
-        ));
-        _backend.PlayPauseResult = false;
-
-        await _plugin.InitializeAsync(_hostContext, CancellationToken.None);
-
-        var result = await _plugin.ExecuteAsync("play_pause", null, CancellationToken.None);
-
-        Assert.False(result.Success);
-        Assert.Equal("OPERATION_FAILED", result.ErrorCode);
-    }
-
-    [Fact]
-    public async Task StopAsync_StopsBackend_AndSuppressesSubsequentEvents()
-    {
-        // 验证 MEDIA-19: 退出停止后停止会话监听并抑制后续事件
-        _backend.Sessions.Add(new MediaSessionInfo(
-            SessionId: "session-1",
-            SourceAppId: "Player",
-            Status: MediaPlaybackStatus.Playing,
-            Title: "Song",
-            Artist: "Artist"
-        ));
-
-        await _plugin.InitializeAsync(_hostContext, CancellationToken.None);
-        await _plugin.StopAsync(CancellationToken.None);
-
-        Assert.True(_backend.IsStopped);
-
-        var countBefore = _hostContext.PublishedStates.Count;
-        _backend.TriggerSessionsChanged();
-        Assert.Equal(countBefore, _hostContext.PublishedStates.Count);
+        IPlugin plugin = new MediaPlaybackPlugin(_windows);
+        await plugin.InitializeAsync(_host, default);
+        return plugin;
     }
 }

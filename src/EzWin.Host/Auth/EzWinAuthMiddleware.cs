@@ -24,7 +24,7 @@ public class EzWinAuthMiddleware
     public async Task InvokeAsync(HttpContext context, IDeviceStore deviceStore)
     {
         var path = context.Request.Path.Value ?? string.Empty;
-        var isLoopback = DetermineIsLoopback(context);
+        var isLoopback = context.Connection.RemoteIpAddress is { } remoteIp && IPAddress.IsLoopback(remoteIp);
         context.Items[IsLoopbackItemKey] = isLoopback;
 
         // 1. Admin & System management endpoints strictly require loopback
@@ -96,33 +96,19 @@ public class EzWinAuthMiddleware
         await _next(context);
     }
 
-    private static bool DetermineIsLoopback(HttpContext context)
-    {
-        var remoteIp = context.Connection.RemoteIpAddress;
-        if (remoteIp == null)
-        {
-            // TestServer in-memory calls default to loopback
-            return true;
-        }
-
-        return IPAddress.IsLoopback(remoteIp);
-    }
-
     private static bool IsPublicEndpoint(string method, string path)
     {
         if (HttpMethods.IsGet(method) &&
             (string.Equals(path, "/ping", StringComparison.OrdinalIgnoreCase) ||
              string.Equals(path, "/api/ping", StringComparison.OrdinalIgnoreCase) ||
              string.Equals(path, "/api/v3/ping", StringComparison.OrdinalIgnoreCase) ||
-             string.Equals(path, "/api/v3/identity", StringComparison.OrdinalIgnoreCase) ||
-             path.StartsWith("/api/v3/resources/", StringComparison.OrdinalIgnoreCase)))
+             string.Equals(path, "/api/v3/identity", StringComparison.OrdinalIgnoreCase)))
         {
             return true;
         }
 
         if (HttpMethods.IsPost(method) &&
-            (string.Equals(path, "/api/pair/cancel", StringComparison.OrdinalIgnoreCase) ||
-             string.Equals(path, "/api/v3/pairing/cancel", StringComparison.OrdinalIgnoreCase) ||
+            (string.Equals(path, "/api/v3/pairing/cancel", StringComparison.OrdinalIgnoreCase) ||
              string.Equals(path, "/api/v3/pairing/request", StringComparison.OrdinalIgnoreCase) ||
              string.Equals(path, "/api/v3/pairing/complete", StringComparison.OrdinalIgnoreCase)))
         {

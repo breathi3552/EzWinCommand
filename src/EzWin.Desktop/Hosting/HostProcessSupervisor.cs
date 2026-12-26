@@ -21,14 +21,14 @@ public class DefaultHostProbe : IHostProbe
         try
         {
             var uri = new Uri(new Uri(baseAddress.TrimEnd('/') + "/"), "api/v3/identity");
-            var response = await HttpClient.GetAsync(uri, ct);
+            using var response = await HttpClient.GetAsync(uri, ct);
             if (!response.IsSuccessStatusCode)
             {
                 return false;
             }
 
             var identity = await response.Content.ReadFromJsonAsync<ServerIdentityResponse>(cancellationToken: ct);
-            return identity != null && !string.IsNullOrWhiteSpace(identity.ServerId);
+            return identity?.ProtocolVersion == "v3" && Guid.TryParse(identity.ServerId, out _);
         }
         catch
         {
@@ -92,19 +92,27 @@ public class DefaultHostProcessStarter : IHostProcessStarter
             }
         }
 
-        // 2. Check development environment
+        // 2. 开发源码树下收集所有已构建宿主并取最新编译产物
+        var devMatches = new List<string>();
         var current = new DirectoryInfo(baseDir);
         while (current != null)
         {
-            var devHost = Path.Combine(current.FullName, "src", "EzWin.Host", "bin", "Debug", "net8.0", "EzWin.Host.exe");
-            if (File.Exists(devHost))
+            var devCandidates = new[]
             {
-                return devHost;
+                Path.Combine(current.FullName, "artifacts", "publish", "host", "EzWin.Host.exe"),
+                Path.Combine(current.FullName, "src", "EzWin.Host", "bin", "Release", "net8.0", "EzWin.Host.exe"),
+                Path.Combine(current.FullName, "src", "EzWin.Host", "bin", "Debug", "net8.0", "EzWin.Host.exe")
+            };
+            foreach (var cand in devCandidates)
+            {
+                if (File.Exists(cand)) devMatches.Add(cand);
             }
             current = current.Parent;
         }
 
-        return null;
+        return devMatches
+            .OrderByDescending(File.GetLastWriteTimeUtc)
+            .FirstOrDefault();
     }
 }
 
@@ -140,11 +148,8 @@ public class HostProcessSupervisor
         }
 
         // 2. Not running; start process silently in background
-        var started = _starter.StartHostProcess();
-        if (!started)
-        {
-            // If starter failed to start (e.g. host not found), we still poll briefly in case it is starting externally
-        }
+        ct.ThrowIfCancellationRequested();
+        _starter.StartHostProcess();
 
         // 3. Poll until online or timeout
         var maxWait = timeout ?? _defaultTimeout;
@@ -154,6 +159,7 @@ public class HostProcessSupervisor
         {
             ct.ThrowIfCancellationRequested();
 
+            targetAddress = baseAddress ?? HostEndpointResolver.ResolveBaseAddress();
             if (await _probe.IsHostOnlineAsync(targetAddress, ct))
             {
                 return;

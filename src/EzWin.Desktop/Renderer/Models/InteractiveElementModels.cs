@@ -1,15 +1,15 @@
+using System.Diagnostics;
+using System.Globalization;
 using System.Text.Json;
 using EzWin.PluginAbstractions;
 using EzWin.PluginAbstractions.Ui;
 using EzWin.Protocol;
-using Microsoft.UI.Xaml.Controls;
 
 namespace EzWin.Desktop.Renderer;
 
 public class ButtonElementModel : UiElementModel
 {
     private bool _isLoading;
-    private bool _isConfirming;
     private string? _label;
     private string? _icon;
     private string? _rawIconBinding;
@@ -77,7 +77,6 @@ public class ButtonElementModel : UiElementModel
         get
         {
             if (IsLoading) return "Loading...";
-            if (IsConfirming) return ConfirmText ?? "Confirm?";
 
             var symbol = SemanticIconMapper.FormatSymbol(ResolvedIcon);
             bool hasSymbol = !string.IsNullOrWhiteSpace(symbol);
@@ -125,16 +124,6 @@ public class ButtonElementModel : UiElementModel
         get => base.IsEnabled && !IsLoading;
         set => base.IsEnabled = value;
     }
-    public bool IsConfirming
-    {
-        get => _isConfirming;
-        set
-        {
-            _isConfirming = value;
-            OnPropertyChanged();
-            OnPropertyChanged(nameof(DisplayContent));
-        }
-    }
     public override void RefreshFromState(JsonElement stateRoot, string hostBaseUrl = "")
     {
         RefreshConditions(stateRoot);
@@ -146,27 +135,10 @@ public class ButtonElementModel : UiElementModel
         }
     }
 
-    public override DesktopUiControlDescriptor DescribeControl() =>
-        new(typeof(Button), nameof(Button), "Action", this);
-
-    public async Task<CommandResult?> ExecuteAsync()
-    {
-        if (IsLoading || !IsEnabled) return null;
-
-        if (!string.IsNullOrWhiteSpace(ConfirmText) && !IsConfirming)
-        {
-            IsConfirming = true;
-            return null;
-        }
-
-        return await ConfirmAndExecuteAsync();
-    }
-
     public async Task<CommandResult?> ConfirmAndExecuteAsync()
     {
-        if (IsLoading || string.IsNullOrWhiteSpace(Command) || Executor == null) return null;
+        if (!IsEnabled || string.IsNullOrWhiteSpace(Command) || Executor == null) return null;
         IsLoading = true;
-        IsConfirming = false;
         OnPropertyChanged(nameof(IsEnabled));
         try
         {
@@ -178,7 +150,7 @@ public class ButtonElementModel : UiElementModel
                 if (container != null)
                 {
                     var dict = new Dictionary<string, object?>();
-                    container.CollectFields(dict);
+                    if (!container.CollectFields(dict)) return null;
                     if (dict.Count > 0)
                     {
                         payload = dict;
@@ -201,6 +173,20 @@ public class InputElementModel : UiElementModel
     private string _currentText = string.Empty;
     private bool _isDirty;
     private string? _label;
+    private bool _isSubmitting;
+    private string? _validationError;
+
+    public string? ValidationError
+    {
+        get => _validationError;
+        private set { _validationError = value; OnPropertyChanged(); }
+    }
+
+    public override bool IsEnabled
+    {
+        get => base.IsEnabled && !_isSubmitting;
+        set => base.IsEnabled = value;
+    }
 
     public string? Field { get; set; }
     public string? Label
@@ -229,6 +215,7 @@ public class InputElementModel : UiElementModel
             {
                 _currentText = value;
                 _isDirty = true;
+                if (_validationError != null) ValidationError = null;
                 OnPropertyChanged();
                 OnPropertyChanged(nameof(Value));
             }
@@ -282,30 +269,39 @@ public class InputElementModel : UiElementModel
         }
     }
 
-    public async Task<CommandResult?> SubmitAsync()
+    internal bool TryGetArgument(out object? value)
     {
-        if (string.IsNullOrWhiteSpace(Command) || Executor == null) return null;
-
-        var payload = new Dictionary<string, object?>
+        if (!string.Equals(InputType, "number", StringComparison.OrdinalIgnoreCase))
         {
-            [Field ?? "value"] = CurrentText
-        };
-        var result = await Executor(PluginId, Command, payload);
-        if (result == null || result.Success)
-        {
-            _isDirty = false;
+            value = CurrentText;
+            return true;
         }
-        return result;
+        if (double.TryParse(CurrentText, NumberStyles.Float, CultureInfo.CurrentCulture, out var number) && double.IsFinite(number))
+        {
+            value = number == Math.Truncate(number) && number >= int.MinValue && number <= int.MaxValue ? (object)(int)number : number;
+            return true;
+        }
+        ValidationError = "请输入有效数字。";
+        value = null;
+        return false;
     }
 
-    public override DesktopUiControlDescriptor DescribeControl()
+    public async Task<CommandResult?> SubmitAsync()
     {
-        bool isPassword = string.Equals(InputType, "password", StringComparison.OrdinalIgnoreCase);
-        return new DesktopUiControlDescriptor(
-            isPassword ? typeof(PasswordBox) : typeof(TextBox),
-            isPassword ? nameof(PasswordBox) : nameof(TextBox),
-            "Input",
-            this);
+        if (!IsEnabled || string.IsNullOrWhiteSpace(Command) || Executor == null || !TryGetArgument(out var value)) return null;
+        _isSubmitting = true;
+        OnPropertyChanged(nameof(IsEnabled));
+        try
+        {
+            var result = await Executor(PluginId, Command, new Dictionary<string, object?> { [Field ?? "value"] = value });
+            if (result.Success) _isDirty = false;
+            return result;
+        }
+        finally
+        {
+            _isSubmitting = false;
+            OnPropertyChanged(nameof(IsEnabled));
+        }
     }
 }
 
@@ -313,6 +309,14 @@ public class SwitchElementModel : UiElementModel
 {
     private bool _isChecked;
     private string? _rawValBinding;
+    private bool _isSubmitting;
+    private int _stateVersion;
+
+    public override bool IsEnabled
+    {
+        get => base.IsEnabled && !_isSubmitting;
+        set => base.IsEnabled = value;
+    }
 
     public string? Field { get; set; }
     public string? Label { get; set; }
@@ -337,26 +341,24 @@ public class SwitchElementModel : UiElementModel
         if (RawValueBinding != null && RawValueBinding.StartsWith("$state"))
         {
             var val = StatePathResolver.ResolveValue(RawValueBinding, stateRoot);
-            if (val is bool b)
+            if (val is bool b || bool.TryParse(val?.ToString(), out b))
             {
+                _stateVersion++;
                 IsChecked = b;
-            }
-            else if (val != null && bool.TryParse(val.ToString(), out var pb))
-            {
-                IsChecked = pb;
             }
         }
     }
 
-    public override DesktopUiControlDescriptor DescribeControl() =>
-        new(typeof(ToggleSwitch), nameof(ToggleSwitch), "Input", this);
-
     public async Task<CommandResult?> ToggleAsync(bool newValue)
     {
+        if (!IsEnabled) return null;
+        var version = _stateVersion;
         var previous = IsChecked;
         IsChecked = newValue;
         if (!string.IsNullOrWhiteSpace(Command) && Executor != null)
         {
+            _isSubmitting = true;
+            OnPropertyChanged(nameof(IsEnabled));
             var payload = new Dictionary<string, object?>
             {
                 [Field ?? "value"] = newValue
@@ -364,7 +366,7 @@ public class SwitchElementModel : UiElementModel
             try
             {
                 var result = await Executor(PluginId, Command, payload);
-                if (result == null || !result.Success)
+                if ((result == null || !result.Success) && version == _stateVersion)
                 {
                     IsChecked = previous; // Rollback
                 }
@@ -372,8 +374,13 @@ public class SwitchElementModel : UiElementModel
             }
             catch
             {
-                IsChecked = previous; // Rollback
+                if (version == _stateVersion) IsChecked = previous;
                 throw;
+            }
+            finally
+            {
+                _isSubmitting = false;
+                OnPropertyChanged(nameof(IsEnabled));
             }
         }
         return null;
@@ -384,6 +391,13 @@ public class SelectElementModel : UiElementModel
 {
     private string? _selectedValue;
     private string? _rawValBinding;
+    private bool _isSubmitting;
+
+    public override bool IsEnabled
+    {
+        get => base.IsEnabled && !_isSubmitting;
+        set => base.IsEnabled = value;
+    }
 
     public string? Field { get; set; }
     public string? Label { get; set; }
@@ -411,19 +425,19 @@ public class SelectElementModel : UiElementModel
         if (!string.IsNullOrWhiteSpace(OptionsBinding) && OptionsBinding.StartsWith("$state"))
         {
             var val = StatePathResolver.ResolveValue(OptionsBinding, stateRoot);
+            var list = new List<SelectOption>();
             if (val is JsonElement elem && elem.ValueKind == JsonValueKind.Array)
             {
-                var list = new List<SelectOption>();
                 foreach (var item in elem.EnumerateArray())
                 {
                     if (item.ValueKind == JsonValueKind.Object)
                     {
-                        var optVal = item.TryGetProperty("id", out var idProp) ? idProp.GetString()
-                            : item.TryGetProperty("value", out var vProp) ? vProp.GetString() : item.ToString();
-                        var optLabel = item.TryGetProperty("name", out var nProp) ? nProp.GetString()
-                            : item.TryGetProperty("label", out var lProp) ? lProp.GetString() : optVal;
-
-                        list.Add(new SelectOption { Value = optVal ?? string.Empty, Label = optLabel ?? string.Empty });
+                        var optVal = item.TryGetProperty("id", out var idProp) ? idProp.ToString()
+                            : item.TryGetProperty("value", out var vProp) ? vProp.ToString() : null;
+                        if (string.IsNullOrWhiteSpace(optVal)) continue;
+                        var optLabel = item.TryGetProperty("name", out var nProp) ? nProp.ToString()
+                            : item.TryGetProperty("label", out var lProp) ? lProp.ToString() : optVal;
+                        list.Add(new SelectOption { Value = optVal, Label = optLabel });
                     }
                     else
                     {
@@ -431,6 +445,9 @@ public class SelectElementModel : UiElementModel
                         list.Add(new SelectOption { Value = s, Label = s });
                     }
                 }
+            }
+            if (list.Count != Options.Count || !list.Zip(Options).All(pair => pair.First.Value == pair.Second.Value && pair.First.Label == pair.Second.Label))
+            {
                 Options = list;
                 OnPropertyChanged(nameof(Options));
             }
@@ -440,39 +457,34 @@ public class SelectElementModel : UiElementModel
         if (RawValueBinding != null && RawValueBinding.StartsWith("$state"))
         {
             var val = StatePathResolver.ResolveValue(RawValueBinding, stateRoot);
-            SelectedValue = val?.ToString();
+            var selected = val?.ToString();
+            if (SelectedValue != selected) SelectedValue = selected;
         }
     }
 
-    public override DesktopUiControlDescriptor DescribeControl() =>
-        new(typeof(ComboBox), nameof(ComboBox), "Input", this);
-
     public async Task<CommandResult?> SelectAsync(string value)
     {
-        var previous = SelectedValue;
-        SelectedValue = value;
-        if (!string.IsNullOrWhiteSpace(Command) && Executor != null)
+        if (!IsEnabled) return null;
+        if (string.IsNullOrWhiteSpace(Command) || Executor == null)
         {
-            var payload = new Dictionary<string, object?>
-            {
-                [Field ?? "value"] = value
-            };
-            try
-            {
-                var result = await Executor(PluginId, Command, payload);
-                if (result == null || !result.Success)
-                {
-                    SelectedValue = previous; // Rollback
-                }
-                return result;
-            }
-            catch
-            {
-                SelectedValue = previous; // Rollback
-                throw;
-            }
+            SelectedValue = value;
+            return null;
         }
-        return null;
+
+        _isSubmitting = true;
+        OnPropertyChanged(nameof(IsEnabled));
+        try
+        {
+            var result = await Executor(PluginId, Command, new Dictionary<string, object?> { [Field ?? "value"] = value });
+            if (result.Success && RawValueBinding?.StartsWith("$state", StringComparison.Ordinal) != true)
+                SelectedValue = value;
+            return result;
+        }
+        finally
+        {
+            _isSubmitting = false;
+            OnPropertyChanged(nameof(IsEnabled));
+        }
     }
 }
 
@@ -482,10 +494,14 @@ public class SliderElementModel : UiElementModel
     private double _authoritativeValue;
     private bool _isDragging;
     private string? _unit;
-    private readonly object _coalesceLock = new();
-    private bool _isCommandInFlight;
+    private Task<CommandResult?>? _commandTask;
     private double? _pendingTargetValue;
-    private DateTimeOffset _lastSentAt = DateTimeOffset.MinValue;
+    private double? _lastSentTarget;
+    private long _lastSentAt;
+    private int _authorityVersion;
+    private int _lastSentAuthorityVersion;
+    private bool _lastSendFailed;
+    private static readonly TimeSpan CommandInterval = TimeSpan.FromMilliseconds(100);
     public string? Field { get; set; }
     public string? Label { get; set; }
     public string? Command { get; set; }
@@ -539,105 +555,83 @@ public class SliderElementModel : UiElementModel
         if (RawValueBinding != null && RawValueBinding.StartsWith("$state"))
         {
             var val = StatePathResolver.ResolveValue(RawValueBinding, stateRoot);
-            if (val != null && double.TryParse(val.ToString(), out var d))
+            var number = val is double d ? d : double.TryParse(Convert.ToString(val, CultureInfo.InvariantCulture), NumberStyles.Float, CultureInfo.InvariantCulture, out var parsed) ? parsed : double.NaN;
+            if (double.IsFinite(number))
             {
-                AuthoritativeValue = d;
-                // External push jump suppression during dragging (SYS-06/AUDIO-06)
-                if (!IsDragging)
-                {
-                    CurrentValue = d;
-                }
+                AuthoritativeValue = number;
+                _authorityVersion++;
+                if (!IsDragging && _commandTask == null)
+                    CurrentValue = number;
             }
         }
     }
-
-    public override DesktopUiControlDescriptor DescribeControl() =>
-        new(typeof(Microsoft.UI.Xaml.Controls.Slider), nameof(Microsoft.UI.Xaml.Controls.Slider), "Input", this);
 
     public void OnDragStart()
     {
+        if (!IsEnabled) return;
+        _lastSentTarget = null;
         IsDragging = true;
     }
 
-    public void OnDragDelta(double newValue)
-    {
-        CurrentValue = newValue;
-        var now = DateTimeOffset.UtcNow;
-        if (now - _lastSentAt >= TimeSpan.FromMilliseconds(100))
-        {
-            _lastSentAt = now;
-            _ = SubmitValueAsync(newValue);
-        }
-        else
-        {
-            lock (_coalesceLock)
-            {
-                _pendingTargetValue = newValue;
-            }
-        }
-    }
+    public void OnDragDelta(double newValue) => _ = SubmitValueAsync(newValue);
 
-    public async Task<CommandResult?> OnDragEndAsync(double? finalValue = null)
+    public Task<CommandResult?> OnDragEndAsync(double? finalValue = null)
     {
+        var target = finalValue ?? CurrentValue;
+        var wasDragging = IsDragging;
         IsDragging = false;
-        var val = finalValue ?? CurrentValue;
-        _lastSentAt = DateTimeOffset.UtcNow;
-        return await SubmitValueAsync(val);
+        if (wasDragging && _lastSentTarget == target)
+        {
+            _pendingTargetValue = null;
+            if (_commandTask != null) return _commandTask;
+            if (_lastSendFailed || _lastSentAuthorityVersion != _authorityVersion) CurrentValue = AuthoritativeValue;
+            return Task.FromResult<CommandResult?>(null);
+        }
+        return SubmitValueAsync(target);
     }
 
-
-    public async Task<CommandResult?> SubmitValueAsync(double targetValue)
+    public Task<CommandResult?> SubmitValueAsync(double targetValue)
     {
+        if (!IsEnabled) return Task.FromResult<CommandResult?>(null);
         CurrentValue = targetValue;
+        if (string.IsNullOrWhiteSpace(Command) || Executor == null)
+            return Task.FromResult<CommandResult?>(null);
+        _pendingTargetValue = targetValue;
+        if (_commandTask != null) return _commandTask;
+        var completion = new TaskCompletionSource<CommandResult?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _commandTask = completion.Task;
+        _ = DrainPendingValuesAsync(completion);
+        return completion.Task;
+    }
 
-        lock (_coalesceLock)
-        {
-            if (_isCommandInFlight)
-            {
-                _pendingTargetValue = targetValue;
-                return null;
-            }
-            _isCommandInFlight = true;
-        }
-
+    private async Task DrainPendingValuesAsync(TaskCompletionSource<CommandResult?> completion)
+    {
         CommandResult? lastResult = null;
         try
         {
-            double currentToSend = targetValue;
-            while (true)
+            while (_pendingTargetValue.HasValue)
             {
-                lastResult = await SendValueCommandAsync(currentToSend);
-                if (lastResult != null && !lastResult.Success)
-                {
-                    CurrentValue = AuthoritativeValue;
-                    break;
-                }
-
-                double nextToSend;
-                lock (_coalesceLock)
-                {
-                    if (_pendingTargetValue.HasValue)
-                    {
-                        nextToSend = _pendingTargetValue.Value;
-                        _pendingTargetValue = null;
-                    }
-                    else
-                    {
-                        break;
-                    }
-                }
-                currentToSend = nextToSend;
+                var remaining = CommandInterval - Stopwatch.GetElapsedTime(_lastSentAt);
+                if (_lastSentAt != 0 && remaining > TimeSpan.Zero)
+                    await Task.Delay(remaining);
+                if (_pendingTargetValue is not { } target || !IsEnabled) break;
+                _pendingTargetValue = null;
+                _lastSentTarget = target;
+                _lastSentAt = Stopwatch.GetTimestamp();
+                _lastSentAuthorityVersion = _authorityVersion;
+                lastResult = await SendValueCommandAsync(target);
+                _lastSendFailed = lastResult is { Success: false };
+                if (_lastSendFailed && _pendingTargetValue == target) _pendingTargetValue = null;
             }
+            if (!IsDragging && (_lastSendFailed || _lastSentAuthorityVersion != _authorityVersion))
+                CurrentValue = AuthoritativeValue;
         }
         finally
         {
-            lock (_coalesceLock)
-            {
-                _isCommandInFlight = false;
-            }
+            _pendingTargetValue = null;
+            _commandTask = null;
+            completion.SetResult(lastResult);
         }
-
-        return lastResult;
     }
 
     private async Task<CommandResult?> SendValueCommandAsync(double value)
@@ -654,10 +648,9 @@ public class SliderElementModel : UiElementModel
         {
             return await Executor(PluginId, Command, payload);
         }
-        catch
+        catch (Exception ex)
         {
-            CurrentValue = AuthoritativeValue;
-            return CommandResult.Fail("COMMAND_ERROR", "Failed to dispatch slider command.");
+            return CommandResult.Fail(ex.Message, "COMMAND_ERROR");
         }
     }
 }

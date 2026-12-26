@@ -1,11 +1,8 @@
-import {
-  EzWinApiClient,
-  normalizeHostUrl,
-  validateLanAddress,
-} from "../api/ezwinApiClient";
+import { ApiError, EzWinApiClient, normalizeHostUrl } from "../api/ezwinApiClient";
 
 export interface DiscoveredServiceRaw {
   name: string;
+  serviceKey?: string;
   host: string;
   port: number;
   addresses?: string[];
@@ -18,7 +15,8 @@ export interface DiscoveredServiceRaw {
 export interface IMdnsScannerAdapter {
   startScan(
     onServiceFound: (service: DiscoveredServiceRaw) => void,
-    onServiceRemoved?: (serviceNameOrId: string) => void
+    onServiceRemoved?: (serviceNameOrId: string) => void,
+    onError?: (message: string) => void,
   ): () => void;
 }
 
@@ -37,146 +35,151 @@ export interface MdnsDiscoveryClientOptions {
 
 export type ServersChangedListener = (servers: DiscoveredServer[]) => void;
 
-export class MdnsDiscoveryClient {
-  private readonly adapter: IMdnsScannerAdapter;
-  private readonly fetchFn?: typeof fetch;
-  private stopScanHandle: (() => void) | null = null;
-  private currentScanId = 0;
-  private discoveredServers: Map<string, DiscoveredServer> = new Map();
-  private listeners: Set<ServersChangedListener> = new Set();
+type Probe = {
+  service: DiscoveredServiceRaw;
+  resolve: () => void;
+  abort: AbortController;
+};
 
-  constructor(options: MdnsDiscoveryClientOptions) {
-    this.adapter = options.scannerAdapter;
-    this.fetchFn = options.fetchFn;
-  }
+type Scan = {
+  stop?: () => void;
+  timeout?: ReturnType<typeof setTimeout>;
+  queue: Array<[string, Probe]>;
+  probes: Map<string, Probe>;
+  running: number;
+  warning?: string;
+};
+
+const SCAN_DURATION_MS = 8000;
+const MAX_CONCURRENT_PROBES = 3;
+
+export class MdnsDiscoveryClient {
+  private scan: Scan | null = null;
+  private candidates = new Map<string, DiscoveredServer>();
+  private listeners = new Set<ServersChangedListener>();
+  private verifiedListeners = new Set<(server: DiscoveredServer) => void>();
+  private scanListeners = new Set<(scanning: boolean, error: string | null) => void>();
+
+  constructor(private readonly options: MdnsDiscoveryClientOptions) {}
 
   public isDiscovering(): boolean {
-    return this.stopScanHandle !== null;
+    return this.scan !== null;
   }
 
   public getDiscoveredServers(): DiscoveredServer[] {
-    return Array.from(this.discoveredServers.values());
+    return Array.from(new Map([...this.candidates.values()].map((s) => [s.serverId, s])).values());
   }
 
   public onServersChanged(listener: ServersChangedListener): () => void {
     this.listeners.add(listener);
-    return () => {
-      this.listeners.delete(listener);
-    };
+    return () => { this.listeners.delete(listener); };
+  }
+
+  public onServerVerified(listener: (server: DiscoveredServer) => void): () => void {
+    this.verifiedListeners.add(listener);
+    return () => { this.verifiedListeners.delete(listener); };
+  }
+
+  public onScanChanged(listener: (scanning: boolean, error: string | null) => void): () => void {
+    this.scanListeners.add(listener);
+    return () => { this.scanListeners.delete(listener); };
   }
 
   private notifyListeners(): void {
     const list = this.getDiscoveredServers();
-    for (const listener of this.listeners) {
-      listener(list);
-    }
+    for (const listener of this.listeners) listener(list);
   }
 
   public startDiscovery(): void {
     this.stopDiscovery();
-    this.discoveredServers.clear();
+    this.candidates.clear();
+    const scan: Scan = { queue: [], probes: new Map(), running: 0 };
+    this.scan = scan;
     this.notifyListeners();
-
-    const scanId = ++this.currentScanId;
-
-    const stop = this.adapter.startScan(
-      async (service: DiscoveredServiceRaw) => {
-        // If scan has ended or been superseded, discard immediately (NET-15)
-        if (this.currentScanId !== scanId || !this.isDiscovering()) {
-          return;
-        }
-
-        await this.handleServiceFound(scanId, service);
+    for (const listener of this.scanListeners) listener(true, null);
+    scan.timeout = setTimeout(() => this.stopDiscovery(), SCAN_DURATION_MS);
+    const stop = this.options.scannerAdapter.startScan(
+      (service) => {
+        if (this.scan !== scan) return;
+        const key = (service.serviceKey || service.name).toLowerCase();
+        return new Promise<void>((resolve) => {
+          const previous = scan.probes.get(key);
+          previous?.abort.abort();
+          previous?.resolve();
+          const probe = { service, resolve, abort: new AbortController() };
+          scan.probes.set(key, probe);
+          scan.queue.push([key, probe]);
+          this.drain(scan);
+        });
       },
-      (serviceNameOrId: string) => {
-        if (this.currentScanId !== scanId || !this.isDiscovering()) {
-          return;
-        }
-
-        this.handleServiceRemoved(serviceNameOrId);
-      }
+      (serviceName) => {
+        if (this.scan !== scan) return;
+        const key = serviceName.toLowerCase();
+        const probe = scan.probes.get(key);
+        probe?.abort.abort();
+        probe?.resolve();
+        scan.probes.delete(key);
+        if (this.candidates.delete(key)) this.notifyListeners();
+      },
+      (error) => { if (this.scan === scan) this.stopDiscovery(error); },
     );
-
-    this.stopScanHandle = stop;
+    if (this.scan === scan) scan.stop = stop;
+    else stop();
   }
 
-  public stopDiscovery(): void {
-    // Invalidate any in-flight probes
-    this.currentScanId++;
-    if (this.stopScanHandle) {
-      try {
-        this.stopScanHandle();
-      } catch {
-        // ignore errors during cleanup
-      }
-      this.stopScanHandle = null;
+  public stopDiscovery(error: string | null = null): void {
+    const scan = this.scan;
+    if (!scan) return;
+    this.scan = null;
+    clearTimeout(scan.timeout);
+    scan.stop?.();
+    for (const probe of scan.probes.values()) {
+      probe.abort.abort();
+      probe.resolve();
     }
+    scan.queue.length = 0;
+    for (const listener of this.scanListeners) listener(false, error ?? scan.warning ?? null);
   }
 
-  private async handleServiceFound(
-    scanId: number,
-    service: DiscoveredServiceRaw
-  ): Promise<void> {
-    const host = service.host;
-    const port = service.port || 8080;
-    const rawUrl = `http://${host}:${port}`;
-
-    // 1. LAN security check (NET-10)
-    if (!validateLanAddress(rawUrl)) {
-      return;
-    }
-
-    const hostUrl = normalizeHostUrl(rawUrl);
-
-    try {
-      // 2. HTTP identity verification (NET-08, NET-11)
-      const probeClient = new EzWinApiClient({
-        baseUrl: hostUrl,
-        fetchFn: this.fetchFn,
+  private drain(scan: Scan): void {
+    while (this.scan === scan && scan.running < MAX_CONCURRENT_PROBES && scan.queue.length) {
+      const [key, probe] = scan.queue.shift()!;
+      if (probe.abort.signal.aborted) continue;
+      scan.running++;
+      void this.verify(scan, key, probe).finally(() => {
+        if (scan.probes.get(key) === probe) scan.probes.delete(key);
+        scan.running--;
+        probe.resolve();
+        this.drain(scan);
       });
+    }
+  }
 
-      const identity = await probeClient.getIdentity();
-
-      // 3. Scan generation check after async HTTP probe (NET-15)
-      if (this.currentScanId !== scanId || !this.isDiscovering()) {
-        return;
-      }
-
-      const discoveredServer: DiscoveredServer = {
+  private async verify(scan: Scan, key: string, { service, abort }: Probe): Promise<void> {
+    try {
+      const hostUrl = normalizeHostUrl(`http://${service.host}:${service.port || 8080}`);
+      const identity = await new EzWinApiClient({
+        baseUrl: hostUrl, fetchFn: this.options.fetchFn, signal: abort.signal,
+      }).getIdentity();
+      if (this.scan !== scan || abort.signal.aborted) return;
+      const server: DiscoveredServer = {
         serverId: identity.serverId,
         displayName: identity.displayName || service.name,
         protocolVersion: identity.protocolVersion,
         hostUrl,
-        port,
+        port: service.port || 8080,
       };
-
-      this.discoveredServers.set(identity.serverId, discoveredServer);
+      const previous = this.candidates.get(key);
+      if (previous?.hostUrl === server.hostUrl && previous.serverId === server.serverId &&
+          previous.displayName === server.displayName) return;
+      this.candidates.set(key, server);
+      for (const listener of this.verifiedListeners) listener(server);
       this.notifyListeners();
-    } catch {
-      // Identity probe failed or protocol version mismatch; ignore this candidate
-    }
-  }
-  private handleServiceRemoved(serviceNameOrId: string): void {
-    if (!serviceNameOrId) return;
-    const target = serviceNameOrId.trim().toLowerCase();
-    let removedAny = false;
-
-    for (const [id, server] of this.discoveredServers.entries()) {
-      const serverId = id.toLowerCase();
-      const displayName = (server.displayName || "").toLowerCase();
-      if (
-        serverId === target ||
-        displayName === target ||
-        target.includes(serverId) ||
-        target.includes(displayName)
-      ) {
-        this.discoveredServers.delete(id);
-        removedAny = true;
+    } catch (error) {
+      if (this.scan === scan && !abort.signal.aborted && error instanceof ApiError && error.status === 426) {
+        scan.warning = "发现协议版本不兼容的电脑，请更新电脑端或手机端。";
+        for (const listener of this.scanListeners) listener(true, scan.warning);
       }
-    }
-
-    if (removedAny) {
-      this.notifyListeners();
     }
   }
 }

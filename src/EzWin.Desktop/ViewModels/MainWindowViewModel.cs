@@ -3,6 +3,7 @@ using System.Runtime.CompilerServices;
 using System.Text.Json;
 using EzWin.Desktop.Clients;
 using EzWin.Desktop.Hosting;
+using EzWin.Protocol;
 
 namespace EzWin.Desktop.ViewModels;
 
@@ -23,6 +24,8 @@ public class MainWindowViewModel : INotifyPropertyChanged, IDisposable
     private bool _isConnected;
     private string _connectionStatusText = "未连接";
     private bool _isPairingBannerVisible;
+    private bool _disposed;
+    private string? _dismissedPairingId;
 
     public event Action? RequestClose;
     private CancellationTokenSource? _sseCts;
@@ -66,6 +69,7 @@ public class MainWindowViewModel : INotifyPropertyChanged, IDisposable
 
     public void DismissPairingBanner()
     {
+        _dismissedPairingId = Pairing.CurrentPairingId;
         IsPairingBannerVisible = false;
     }
     public DesktopNavigationPage CurrentPage
@@ -73,16 +77,10 @@ public class MainWindowViewModel : INotifyPropertyChanged, IDisposable
         get => _currentPage;
         set
         {
+            if (_currentPage == value) return;
             _currentPage = value;
             OnPropertyChanged();
-            if (value == DesktopNavigationPage.Pairing)
-            {
-                IsPairingBannerVisible = false;
-            }
-            else if (Pairing.HasActivePairing)
-            {
-                IsPairingBannerVisible = true;
-            }
+            UpdatePairingBanner();
         }
     }
 
@@ -94,28 +92,35 @@ public class MainWindowViewModel : INotifyPropertyChanged, IDisposable
         Plugins = new PluginManagementViewModel(client, supervisor: supervisor);
         Pairing = new DevicePairingViewModel(client);
         Settings = new SystemSettingsViewModel(client);
-        Pairing.PropertyChanged += (_, e) =>
+        Pairing.PropertyChanged += OnPairingChanged;
+        Settings.OnHostRestartedAsync = async () =>
         {
-            if (e.PropertyName is nameof(Pairing.HasActivePairing) or nameof(Pairing.CurrentPairingCode) or nameof(Pairing.RemainingSeconds))
-            {
-                OnPropertyChanged(nameof(PairingBannerText));
-                if (Pairing.HasActivePairing && CurrentPage != DesktopNavigationPage.Pairing)
-                {
-                    IsPairingBannerVisible = true;
-                }
-                else if (!Pairing.HasActivePairing)
-                {
-                    IsPairingBannerVisible = false;
-                }
-            }
+            await ReconnectWithUpdatedEndpointAsync();
+            if (!IsConnected) throw new InvalidOperationException(ConnectionStatusText);
         };
+    }
 
-        Settings.OnHostRestartedAsync = () => ReconnectWithUpdatedEndpointAsync();
+    private void OnPairingChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName is nameof(Pairing.HasActivePairing) or nameof(Pairing.CurrentPairingDeviceName)
+            or nameof(Pairing.CurrentPairingId) or nameof(Pairing.RemainingSeconds))
+            UpdatePairingBanner();
+    }
+
+    private void UpdatePairingBanner()
+    {
+        OnPropertyChanged(nameof(PairingBannerText));
+        IsPairingBannerVisible = Pairing.HasActivePairing && CurrentPage != DesktopNavigationPage.Pairing &&
+            Pairing.CurrentPairingId != _dismissedPairingId;
     }
 
     public async Task InitializeAsync()
     {
+        if (_disposed) return;
         StopSseStream();
+        _sseCts = new CancellationTokenSource();
+        var token = _sseCts.Token;
+        IsConnected = false;
         IsConnecting = true;
         ConnectionStatusText = "正在连接后台服务...";
 
@@ -123,131 +128,126 @@ public class MainWindowViewModel : INotifyPropertyChanged, IDisposable
         {
             if (_supervisor != null)
             {
-                await _supervisor.EnsureHostRunningAsync(_client.BaseAddress);
+                await _supervisor.EnsureHostRunningAsync(ct: token);
+                _client.UpdateBaseAddress(HostEndpointResolver.ResolveBaseAddress());
             }
 
-            await Dashboard.InitializeAsync();
-            IsConnected = true;
-            IsConnecting = false;
-            var hostDisplay = _client.BaseAddress.Replace("http://", "").Replace("https://", "").TrimEnd('/');
-            ConnectionStatusText = $"已连接 ({hostDisplay})";
-
-            StartSseStream();
+            await Dashboard.InitializeAsync(token, resetRevision: true);
+            token.ThrowIfCancellationRequested();
+            SetConnected();
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            return;
         }
         catch (Exception ex)
         {
+            if (token.IsCancellationRequested) return;
             IsConnected = false;
             IsConnecting = false;
             ConnectionStatusText = $"离线：{ex.Message}";
         }
+        if (!token.IsCancellationRequested)
+            _sseTask = RunSseLoopAsync(token, reconnecting: !IsConnected);
     }
 
-    private void StartSseStream()
+    private void SetConnected()
     {
-        StopSseStream();
-        _sseCts = new CancellationTokenSource();
-        var token = _sseCts.Token;
-        _sseTask = RunSseLoopAsync(token);
+        IsConnected = true;
+        IsConnecting = false;
+        ConnectionStatusText = $"已连接 ({new Uri(_client.BaseAddress).Authority})";
     }
 
     private void StopSseStream()
     {
-        if (_sseCts != null)
-        {
-            try
-            {
-                _sseCts.Cancel();
-                _sseCts.Dispose();
-            }
-            catch { }
-            _sseCts = null;
-        }
+        var source = _sseCts;
+        _sseCts = null;
+        source?.Cancel();
+        source?.Dispose();
     }
 
-    private async Task RunSseLoopAsync(CancellationToken token)
+    private async Task RunSseLoopAsync(CancellationToken token, bool reconnecting)
     {
+        var delay = ReconnectDelay;
         while (!token.IsCancellationRequested)
         {
             try
             {
-                await _client.StartEventStreamAsync(ProcessSseEventAsync, token);
+                if (reconnecting)
+                {
+                    await Task.Delay(delay, token);
+                    if (_supervisor != null)
+                        _client.UpdateBaseAddress(HostEndpointResolver.ResolveBaseAddress());
+                }
+
+                var canResetFromStream = !reconnecting;
+                await _client.StartEventStreamAsync(
+                    (eventType, dataJson) =>
+                    {
+                        var canReset = canResetFromStream;
+                        if (eventType is "state.changed" or "state_changed" or "state.snapshot" or "state_snapshot")
+                            canResetFromStream = false;
+                        return ProcessSseEventAsync(eventType, dataJson, token, canReset);
+                    },
+                    token, reconnecting ? null : Dashboard.LastRevision, async () =>
+                    {
+                        if (reconnecting)
+                        {
+                            await Dashboard.InitializeAsync(token, resetRevision: true);
+                            if (CurrentPage == DesktopNavigationPage.Plugins || Plugins.Plugins.Count > 0)
+                                await Plugins.InitializeAsync();
+                        }
+                        await Pairing.InitializeWithCancellationAsync(token);
+                        token.ThrowIfCancellationRequested();
+                        SetConnected();
+                        delay = ReconnectDelay;
+                    });
+                token.ThrowIfCancellationRequested();
+                ConnectionStatusText = "动态更新已断开，正在重连...";
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested)
             {
-                break;
+                return;
             }
-            catch (Exception)
+            catch (Exception ex)
             {
-                // Disconnected or network error
+                if (token.IsCancellationRequested) return;
+                ConnectionStatusText = $"正在重连：{ex.Message}";
             }
-
-            if (token.IsCancellationRequested)
-            {
-                break;
-            }
-
-            try
-            {
-                await Task.Delay(ReconnectDelay, token);
-                await Dashboard.RefreshStateSnapshotAsync();
-            }
-            catch (OperationCanceledException) when (token.IsCancellationRequested)
-            {
-                break;
-            }
-            catch (Exception)
-            {
-            }
+            IsConnected = false;
+            IsConnecting = false;
+            if (reconnecting) delay = TimeSpan.FromMilliseconds(Math.Min(delay.TotalMilliseconds * 2, 10000));
+            reconnecting = true;
         }
     }
 
-    public async Task ProcessSseEventAsync(string eventType, string dataJson)
+    private async Task ProcessSseEventAsync(string eventType, string dataJson, CancellationToken ct, bool allowRevisionReset)
     {
+        if (_disposed || ct.IsCancellationRequested) return;
         if (string.Equals(eventType, "state.changed", StringComparison.OrdinalIgnoreCase) ||
             string.Equals(eventType, "state_changed", StringComparison.OrdinalIgnoreCase))
         {
-            try
-            {
-                using var doc = JsonDocument.Parse(dataJson);
-                var root = doc.RootElement;
-
-                string pluginId = string.Empty;
-                if (root.TryGetProperty("pluginId", out var pIdProp) || root.TryGetProperty("plugin_id", out pIdProp))
-                {
-                    pluginId = pIdProp.GetString() ?? string.Empty;
-                }
-
-                long revision = -1;
-                if (root.TryGetProperty("revision", out var revProp))
-                {
-                    revision = revProp.GetInt64();
-                }
-
-                JsonElement stateElement;
-                if (root.TryGetProperty("state", out var stateProp) &&
-                    stateProp.ValueKind != JsonValueKind.Null &&
-                    stateProp.ValueKind != JsonValueKind.Undefined)
-                {
-                    stateElement = stateProp.Clone();
-                }
-                else
-                {
-                    stateElement = JsonDocument.Parse("{}").RootElement;
-                }
-
-                await Dashboard.HandleStateChangedEventAsync(pluginId, revision, stateElement);
-            }
-            catch (JsonException)
-            {
-                // Ignore malformed JSON event payload
-            }
+            StateChangedEvent? update;
+            try { update = JsonSerializer.Deserialize<StateChangedEvent>(dataJson); }
+            catch (JsonException) { return; }
+            if (update is { PluginId.Length: > 0, State: JsonElement state })
+                await Dashboard.HandleStateChangedEventAsync(update.PluginId, update.Revision, state, ct);
+        }
+        else if (string.Equals(eventType, "state.snapshot", StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(eventType, "state_snapshot", StringComparison.OrdinalIgnoreCase))
+        {
+            StateSnapshotResponse? snapshot;
+            try { snapshot = JsonSerializer.Deserialize<StateSnapshotResponse>(dataJson); }
+            catch (JsonException) { return; }
+            if (snapshot != null)
+                Dashboard.ApplyStateSnapshot(snapshot, resetRevision: allowRevisionReset);
         }
         else if (string.Equals(eventType, "catalog.changed", StringComparison.OrdinalIgnoreCase) ||
                  string.Equals(eventType, "catalog_changed", StringComparison.OrdinalIgnoreCase) ||
                  string.Equals(eventType, "plugin.catalog_changed", StringComparison.OrdinalIgnoreCase) ||
                  string.Equals(eventType, "plugin_catalog_changed", StringComparison.OrdinalIgnoreCase))
         {
-            await Dashboard.InitializeAsync();
+            await Dashboard.InitializeAsync(ct);
             if (CurrentPage == DesktopNavigationPage.Plugins || Plugins.Plugins.Count > 0)
             {
                 await Plugins.InitializeAsync();
@@ -258,7 +258,7 @@ public class MainWindowViewModel : INotifyPropertyChanged, IDisposable
                  eventType.StartsWith("device.", StringComparison.OrdinalIgnoreCase) ||
                  eventType.StartsWith("device_", StringComparison.OrdinalIgnoreCase))
         {
-            await Pairing.HandleEventAsync(eventType, dataJson);
+            await Pairing.HandleEventAsync(eventType, dataJson, ct);
         }
         else if (string.Equals(eventType, "host.shutting_down", StringComparison.OrdinalIgnoreCase) ||
                  string.Equals(eventType, "host_shutting_down", StringComparison.OrdinalIgnoreCase))
@@ -278,11 +278,12 @@ public class MainWindowViewModel : INotifyPropertyChanged, IDisposable
 
     protected virtual void Dispose(bool disposing)
     {
-        if (disposing)
-        {
-            StopSseStream();
-            Pairing.Dispose();
-        }
+        if (!disposing || _disposed) return;
+        _disposed = true;
+        StopSseStream();
+        Pairing.PropertyChanged -= OnPairingChanged;
+        Pairing.Dispose();
+        Settings.OnHostRestartedAsync = null;
     }
 
     public Task ReconnectAsync() => InitializeAsync();
@@ -302,7 +303,8 @@ public class MainWindowViewModel : INotifyPropertyChanged, IDisposable
         switch (page)
         {
             case DesktopNavigationPage.Dashboard:
-                await Dashboard.InitializeAsync();
+                if (Dashboard.LastRevision < 0 && !IsConnecting)
+                    await Dashboard.RefreshAllAsync();
                 break;
             case DesktopNavigationPage.Plugins:
                 await Plugins.InitializeAsync();

@@ -2,74 +2,51 @@ using EzWin.Plugin.ApplicationLauncher.Internal;
 
 namespace EzWin.Plugins.Tests.Fakes;
 
-public class FakeProcessLauncherBackend : IProcessLauncherBackend
+internal sealed class FakeProcessLauncherBackend(List<WindowsRequest>? requests = null) : IProcessLauncherBackend
 {
-    public Dictionary<string, (bool Valid, string? Path, string? Error)> UriHandlers { get; } = new(StringComparer.OrdinalIgnoreCase);
-    public List<(string ExecutablePath, string? Arguments)> LaunchedExecutables { get; } = new();
-    public List<string> OpenedUris { get; } = new();
-    public HashSet<string> RunningProcesses { get; } = new(StringComparer.OrdinalIgnoreCase);
-    public List<string> TerminatedProcesses { get; } = new();
-
-    public Func<string, string?, ProcessLaunchResult>? LaunchExecutableHandler { get; set; }
-    public Func<string, ProcessLaunchResult>? OpenUriHandler { get; set; }
-    public bool WaitForProcessReturnValue { get; set; } = true;
-
-    public bool ValidateUriHandler(string uriScheme, out string? resolvedExecutablePath)
-    {
-        return ValidateUriHandler(uriScheme, out resolvedExecutablePath, out _);
-    }
+    public List<WindowsRequest> Requests { get; } = requests ?? [];
+    public Dictionary<string, string> UriHandlers { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<string, int> RunningProcesses { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<string, ProcessTerminationResult> FailedTerminations { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public bool AcceptExecutableLaunch { get; set; } = true;
 
     public bool ValidateUriHandler(string uriScheme, out string? resolvedExecutablePath, out string? errorMessage)
     {
-        if (UriHandlers.TryGetValue(uriScheme, out var handler))
-        {
-            resolvedExecutablePath = handler.Path;
-            errorMessage = handler.Error;
-            return handler.Valid;
-        }
-
-        resolvedExecutablePath = @"C:\Mock\" + uriScheme + ".exe";
         errorMessage = null;
-        return true;
+        return UriHandlers.TryGetValue(uriScheme, out resolvedExecutablePath);
     }
 
     public ProcessLaunchResult LaunchExecutable(string executablePath, string? arguments = null)
     {
-        LaunchedExecutables.Add((executablePath, arguments));
-        if (LaunchExecutableHandler != null)
-        {
-            return LaunchExecutableHandler(executablePath, arguments);
-        }
-        return new ProcessLaunchResult(true, 1234);
+        Requests.Add(new LaunchRequest(executablePath, arguments));
+        return AcceptExecutableLaunch ? new(true) : new(false, Error: "Executable unavailable");
     }
 
     public ProcessLaunchResult OpenUri(string uri)
     {
-        OpenedUris.Add(uri);
-        if (OpenUriHandler != null)
+        Requests.Add(new OpenUriRequest(uri));
+        return new(true);
+    }
+
+    public bool IsProcessRunning(string processName) => RunningProcesses.ContainsKey(processName);
+
+    public Task<bool> WaitForProcessAsync(string processName, TimeSpan timeout, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        Requests.Add(new WaitForProcessRequest(processName, timeout));
+        return Task.FromResult(IsProcessRunning(processName));
+    }
+
+    public Task<ProcessTerminationResult> TerminateProcessByNameAsync(string processName, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        Requests.Add(new TerminateRequest(processName));
+        if (FailedTerminations.TryGetValue(processName, out var failure))
         {
-            return OpenUriHandler(uri);
+            RunningProcesses[processName] -= failure.Count;
+            return Task.FromResult(failure);
         }
-        return new ProcessLaunchResult(true, 5678);
-    }
-
-    public bool IsProcessRunning(string processName)
-    {
-        return RunningProcesses.Contains(processName);
-    }
-
-    public Task<bool> WaitForProcessAsync(string processName, TimeSpan timeout, CancellationToken cancellationToken = default)
-    {
-        return Task.FromResult(WaitForProcessReturnValue);
-    }
-
-    public int TerminateProcessByName(string processName)
-    {
-        TerminatedProcesses.Add(processName);
-        if (RunningProcesses.Remove(processName))
-        {
-            return 1;
-        }
-        return 1;
+        RunningProcesses.Remove(processName, out var count);
+        return Task.FromResult(new ProcessTerminationResult(count));
     }
 }

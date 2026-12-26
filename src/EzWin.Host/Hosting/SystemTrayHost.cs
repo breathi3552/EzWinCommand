@@ -87,31 +87,35 @@ public class DefaultDesktopProcessLauncher : IDesktopProcessLauncher
             }
         }
 
-        // 2. Check development directories (prefer net8.0-windows10.0.19041.0\win-x64 WinUI 3 build)
+        // 2. 开发源码树下收集所有已构建 WinUI 3 桌面端并取最新编译产物
+        var devMatches = new List<string>();
         var current = new DirectoryInfo(baseDir);
         while (current != null)
         {
             var devCandidates = new[]
             {
-                Path.Combine(current.FullName, "src", "EzWin.Desktop", "bin", "Debug", "net8.0-windows10.0.19041.0", "win-x64", "EzWin.Desktop.exe"),
-                Path.Combine(current.FullName, "src", "EzWin.Desktop", "bin", "Debug", "net8.0-windows10.0.19041.0", "EzWin.Desktop.exe"),
-                Path.Combine(current.FullName, "src", "EzWin.Desktop", "bin", "Debug", "net8.0-windows", "EzWin.Desktop.exe"),
                 Path.Combine(current.FullName, "artifacts", "publish", "desktop", "EzWin.Desktop.exe"),
                 Path.Combine(current.FullName, "artifacts", "publish", "EzWin.Desktop.exe"),
+                Path.Combine(current.FullName, "src", "EzWin.Desktop", "bin", "Release", "net8.0-windows10.0.19041.0", "win-x64", "EzWin.Desktop.exe"),
+                Path.Combine(current.FullName, "src", "EzWin.Desktop", "bin", "Release", "net8.0-windows10.0.19041.0", "EzWin.Desktop.exe"),
+                Path.Combine(current.FullName, "src", "EzWin.Desktop", "bin", "Debug", "net8.0-windows10.0.19041.0", "win-x64", "EzWin.Desktop.exe"),
+                Path.Combine(current.FullName, "src", "EzWin.Desktop", "bin", "Debug", "net8.0-windows10.0.19041.0", "EzWin.Desktop.exe")
             };
 
             foreach (var cand in devCandidates)
             {
                 if (File.Exists(cand))
                 {
-                    return cand;
+                    devMatches.Add(cand);
                 }
             }
 
             current = current.Parent;
         }
 
-        return null;
+        return devMatches
+            .OrderByDescending(File.GetLastWriteTimeUtc)
+            .FirstOrDefault();
     }
 
     private static string? FindDesktopExecutable() => ResolveDesktopExecutablePath();
@@ -227,16 +231,16 @@ public class SystemTrayHost : ISystemTrayHost, IHostedService
         try
         {
             _stateHub?.BroadcastEvent("host.shutting_down", new { reason = "System tray requested platform exit." }, loopbackOnly: true);
-            // 稍作等待，让 SSE 广播事件完整推送至桌面端，使其主动停止重连并开始优雅关闭
-            Thread.Sleep(250);
+            if (OperatingSystem.IsWindows() &&
+                EventWaitHandle.TryOpenExisting(@"Local\EzWinCommand.Desktop.Exit", out var exit))
+            {
+                using (exit) exit.Set();
+            }
         }
-        catch { }
-
-        try
+        catch (UnauthorizedAccessException ex)
         {
-            CloseRunningDesktopProcesses();
+            _logger.LogWarning(ex, "无法通知当前会话的管理窗口关闭。");
         }
-        catch { }
 
         _lifetime.StopApplication();
     }
@@ -250,30 +254,6 @@ public class SystemTrayHost : ISystemTrayHost, IHostedService
     {
         _logger.LogInformation("System tray requested host restart.");
         _restartCoordinator?.ScheduleRestart("Manual restart via system tray");
-    }
-
-    private static void CloseRunningDesktopProcesses()
-    {
-        try
-        {
-            var desktopProcesses = Process.GetProcessesByName("EzWin.Desktop");
-            foreach (var p in desktopProcesses)
-            {
-                try
-                {
-                    if (!p.HasExited)
-                    {
-                        p.CloseMainWindow();
-                        if (!p.WaitForExit(1000))
-                        {
-                            p.Kill();
-                        }
-                    }
-                }
-                catch { }
-            }
-        }
-        catch { }
     }
 
     private void RunTrayMessageLoop()
@@ -291,6 +271,7 @@ public class SystemTrayHost : ISystemTrayHost, IHostedService
 
             var className = $"EzWinCommand_TrayWindowClass_{Guid.NewGuid():N}";
             var hInstance = GetModuleHandleW(null);
+            var icon = LoadIconW(hInstance, IDI_APPLICATION);
 
             var wc = new WNDCLASSEXW
             {
@@ -300,7 +281,7 @@ public class SystemTrayHost : ISystemTrayHost, IHostedService
                 cbClsExtra = 0,
                 cbWndExtra = 0,
                 hInstance = hInstance,
-                hIcon = LoadIconW(IntPtr.Zero, IDI_APPLICATION),
+                hIcon = icon,
                 hCursor = IntPtr.Zero,
                 hbrBackground = IntPtr.Zero,
                 lpszMenuName = null,
@@ -342,7 +323,7 @@ public class SystemTrayHost : ISystemTrayHost, IHostedService
                 uID = 1,
                 uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP,
                 uCallbackMessage = WM_TRAYICON,
-                hIcon = LoadIconW(IntPtr.Zero, IDI_APPLICATION),
+                hIcon = icon,
                 szTip = "EzWinCommand 后台服务",
                 szInfo = string.Empty,
                 szInfoTitle = string.Empty

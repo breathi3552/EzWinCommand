@@ -6,10 +6,7 @@ export interface NativeZeroconfLike {
   on(event: string, listener: (...args: unknown[]) => void): unknown;
   removeListener?(event: string, listener: (...args: unknown[]) => void): unknown;
   removeAllListeners?(event?: string): unknown;
-}
-export interface IMulticastLockBridge {
-  acquire(): void | Promise<void>;
-  release(): void | Promise<void>;
+  removeDeviceListeners?(): void;
 }
 
 export interface NativeMdnsAdapterOptions {
@@ -17,8 +14,6 @@ export interface NativeMdnsAdapterOptions {
   protocol?: string;
   domain?: string;
   zeroconfFactory?: () => NativeZeroconfLike | null;
-  multicastLockFactory?: () => IMulticastLockBridge | null;
-  onResolved?: (host: string, port: number) => void;
 }
 
 function defaultZeroconfFactory(): NativeZeroconfLike | null {
@@ -33,21 +28,7 @@ function defaultZeroconfFactory(): NativeZeroconfLike | null {
   }
 }
 
-function defaultMulticastLockFactory(): IMulticastLockBridge | null {
-  try {
-    // eslint-disable-next-line @typescript-eslint/no-var-requires
-    const { NativeModules } = require("react-native");
-    const module = NativeModules?.EzWinMulticastLock ?? NativeModules?.MulticastLock;
-    if (module && typeof module.acquire === "function") {
-      return {
-        acquire: () => module.acquire(),
-        release: () => module.release?.(),
-      };
-    }
-  } catch {}
-  return null;
-}
-export function sanitizeServiceTypeParams(
+function sanitizeServiceTypeParams(
   rawType?: string,
   rawProtocol?: string,
   rawDomain?: string
@@ -83,7 +64,7 @@ export function sanitizeServiceTypeParams(
   };
 }
 
-export function isLanIPv4(ip: string): boolean {
+function isLanIPv4(ip: string): boolean {
   if (typeof ip !== "string") return false;
   const trimmed = ip.trim();
   const match = trimmed.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
@@ -99,7 +80,7 @@ export function isLanIPv4(ip: string): boolean {
   return true;
 }
 
-export function formatIPv6ForUrl(ip: string): string {
+function formatIPv6ForUrl(ip: string): string {
   // Strip scope/zone index (e.g. fe80::1%wlan0 -> fe80::1)
   const clean = ip.split("%")[0].trim();
   if (clean.startsWith("[") && clean.endsWith("]")) {
@@ -120,7 +101,7 @@ export interface RawZeroconfService {
   records?: Record<string, unknown> | Array<unknown>;
 }
 
-export function extractHostAddress(service: unknown): string {
+function extractHostAddress(service: unknown): string {
   if (!service || typeof service !== "object") return "";
   const s = service as RawZeroconfService;
   const addresses: string[] = Array.isArray(s.addresses)
@@ -170,8 +151,6 @@ export class NativeMdnsScannerAdapter implements IMdnsScannerAdapter {
   private readonly protocol: string;
   private readonly domain: string;
   private readonly zeroconfFactory: () => NativeZeroconfLike | null;
-  private readonly multicastLockFactory: () => IMulticastLockBridge | null;
-  private readonly onResolvedCallback?: (host: string, port: number) => void;
 
   constructor(options?: NativeMdnsAdapterOptions) {
     const sanitized = sanitizeServiceTypeParams(
@@ -183,30 +162,12 @@ export class NativeMdnsScannerAdapter implements IMdnsScannerAdapter {
     this.protocol = sanitized.protocol;
     this.domain = sanitized.domain;
     this.zeroconfFactory = options?.zeroconfFactory ?? defaultZeroconfFactory;
-    this.multicastLockFactory =
-      options?.multicastLockFactory ?? defaultMulticastLockFactory;
-    this.onResolvedCallback = options?.onResolved;
   }
   public startScan(
     onServiceFound: (service: DiscoveredServiceRaw) => void,
-    onServiceRemoved?: (serviceNameOrId: string) => void
+    onServiceRemoved?: (serviceNameOrId: string) => void,
+    onError?: (message: string) => void,
   ): () => void {
-    let lock: IMulticastLockBridge | null = null;
-    let lockReleased = false;
-    const releaseLock = () => {
-      if (!lockReleased) {
-        lockReleased = true;
-        try {
-          lock?.release();
-        } catch {}
-      }
-    };
-
-    try {
-      lock = this.multicastLockFactory();
-      lock?.acquire();
-    } catch {}
-
     let zeroconf: NativeZeroconfLike | null = null;
     try {
       zeroconf = this.zeroconfFactory();
@@ -215,7 +176,8 @@ export class NativeMdnsScannerAdapter implements IMdnsScannerAdapter {
     }
 
     if (!zeroconf) {
-      releaseLock();
+      // Native NSD owns the multicast lock and releases it when stopped.
+      onError?.("此版本不支持自动发现，请使用 Android 安装版，或手动输入电脑地址。");
       return () => {};
     }
     const resolvedHandler = (service: unknown) => {
@@ -244,14 +206,8 @@ export class NativeMdnsScannerAdapter implements IMdnsScannerAdapter {
         port = txtPort;
       }
 
-      if (!host || port <= 0) {
+      if (!host || !Number.isInteger(port) || port < 1 || port > 65535) {
         return;
-      }
-
-      try {
-        this.onResolvedCallback?.(host, port);
-      } catch {
-        // Safe callback handling
       }
 
       const serverName = txt["server_name"] || txt["servername"];
@@ -260,6 +216,7 @@ export class NativeMdnsScannerAdapter implements IMdnsScannerAdapter {
 
       const payload: DiscoveredServiceRaw = {
         name: serverName || s.name || s.fullName || "EzWinCommand Host",
+        serviceKey: s.name,
         host,
         port,
         addresses,
@@ -280,8 +237,10 @@ export class NativeMdnsScannerAdapter implements IMdnsScannerAdapter {
       }
     };
 
-    const errorHandler = () => {
-      // Safe error handling to prevent unhandled error event crashes
+    const errorHandler = (error: unknown) => {
+      // A single failed resolve must not discard the rest of the scan.
+      if (error && typeof error === "object" && "serviceName" in error) return;
+      onError?.("局域网扫描失败，请检查 Wi-Fi 或手动输入电脑地址。");
     };
 
     try {
@@ -295,12 +254,10 @@ export class NativeMdnsScannerAdapter implements IMdnsScannerAdapter {
         zeroconf.scan(this.serviceType, this.protocol, this.domain);
       }
     } catch {
-      // Safe degradation if scan fails at runtime
+      onError?.("局域网扫描无法启动，请手动输入电脑地址。");
     }
 
     return () => {
-      releaseLock();
-
       try {
         if (typeof zeroconf?.stop === "function") {
           zeroconf.stop();
@@ -315,6 +272,7 @@ export class NativeMdnsScannerAdapter implements IMdnsScannerAdapter {
           zeroconf.removeListener("remove", removeHandler);
           zeroconf.removeListener("error", errorHandler);
         }
+        zeroconf.removeDeviceListeners?.();
       } catch {}
     };
   }

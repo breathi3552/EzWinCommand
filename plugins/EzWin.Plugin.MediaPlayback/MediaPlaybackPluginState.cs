@@ -2,7 +2,7 @@ using System.Text.Json.Serialization;
 
 namespace EzWin.Plugin.MediaPlayback;
 
-public class MediaPlaybackPluginState
+public record MediaPlaybackPluginState
 {
     [JsonPropertyName("hasActiveSession")]
     public bool HasActiveSession { get; set; }
@@ -43,6 +43,12 @@ public class MediaPlaybackPluginState
 
     [JsonPropertyName("playbackStatus")]
     public string PlaybackStatus { get; set; } = "Stopped";
+
+    [JsonPropertyName("statusText")]
+    public string StatusText { get; set; } = "";
+
+    [JsonPropertyName("canTogglePlayPause")]
+    public bool CanTogglePlayPause => IsPlaying ? CanPause : CanPlay;
 
     [JsonPropertyName("playPauseIcon")]
     public string PlayPauseIcon { get; set; } = "play";

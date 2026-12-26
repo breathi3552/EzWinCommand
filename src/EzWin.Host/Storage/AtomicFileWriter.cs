@@ -29,17 +29,11 @@ public static class AtomicFileWriter
             {
                 try
                 {
-                    if (File.Exists(filePath))
-                    {
-                        File.Copy(tempFile, filePath, overwrite: true);
-                    }
-                    else
-                    {
-                        File.Move(tempFile, filePath);
-                    }
+                    // 临时文件与目标同目录，单次重命名保证读取者只看到完整的新旧版本。
+                    File.Move(tempFile, filePath, overwrite: true);
                     return;
                 }
-                catch (Exception) when (i < MaxRetries - 1)
+                catch (IOException ex) when ((ex.HResult & 0xffff) is 32 or 33 && i < MaxRetries - 1)
                 {
                     Thread.Sleep(RetryDelayMs);
                 }

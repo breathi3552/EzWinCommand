@@ -1,5 +1,5 @@
 {
-  "id": "test.plugin-b",
+  "id": "sample.plugin-b",
   "version": "1.0.0",
   "name": "Test Plugin B",
   "description": "A test plugin exposing an add calculation command",

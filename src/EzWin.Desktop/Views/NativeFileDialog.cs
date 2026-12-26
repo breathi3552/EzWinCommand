@@ -42,7 +42,7 @@ internal static class NativeFileDialog
     [DllImport("comdlg32.dll", SetLastError = true, CharSet = CharSet.Auto)]
     private static extern bool GetOpenFileName([In, Out] ref OpenFileName ofn);
 
-    public static string? ShowOpenFileDialog(string title, string filter = "EzWin Plugin (*.ezplugin;*.zip)\0*.ezplugin;*.zip\0All Files (*.*)\0*.*\0\0")
+    public static string? ShowOpenFileDialog(nint owner, string title, string filterName, string extensions)
     {
         const int maxFileLen = 2048;
         var fileBuffer = Marshal.AllocHGlobal(maxFileLen * Marshal.SystemDefaultCharSize);
@@ -57,12 +57,12 @@ internal static class NativeFileDialog
             var ofn = new OpenFileName
             {
                 lStructSize = Marshal.SizeOf<OpenFileName>(),
-                hwndOwner = IntPtr.Zero,
-                lpstrFilter = filter,
+                hwndOwner = owner,
+                lpstrFilter = $"{filterName}\0{extensions}\0\0",
                 lpstrFile = fileBuffer,
                 nMaxFile = maxFileLen,
                 lpstrTitle = title,
-                Flags = 0x00000800 | 0x00001000 // OFN_PATHMUSTEXIST | OFN_FILEMUSTEXIST
+                Flags = 0x00000800 | 0x00001000 | 0x00000008 // PATHMUSTEXIST | FILEMUSTEXIST | NOCHANGEDIR
             };
 
             if (GetOpenFileName(ref ofn))

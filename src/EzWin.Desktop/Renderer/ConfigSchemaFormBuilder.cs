@@ -43,23 +43,25 @@ public class ConfigBooleanFieldViewModel : ConfigFieldViewModel
 
 public class ConfigStringFieldViewModel : ConfigFieldViewModel
 {
-    private string _value = string.Empty;
+    private string? _value;
+    public bool IsNullable { get; init; }
     public string Value
     {
-        get => _value;
-        set { _value = value; OnPropertyChanged(); }
+        get => _value ?? string.Empty;
+        set { _value = IsNullable && value.Length == 0 ? null : value; OnPropertyChanged(); }
     }
 
-    public override object? GetValue() => Value;
+    public override object? GetValue() => IsNullable ? _value : Value;
     public override void SetValue(object? value)
     {
-        Value = value switch
+        _value = value switch
         {
-            JsonElement el when el.ValueKind == JsonValueKind.String => el.GetString() ?? string.Empty,
-            JsonElement el when el.ValueKind == JsonValueKind.Null => string.Empty,
-            null => string.Empty,
-            _ => value.ToString() ?? string.Empty
+            JsonElement el when el.ValueKind == JsonValueKind.String => el.GetString(),
+            JsonElement el when el.ValueKind == JsonValueKind.Null => null,
+            null => null,
+            _ => value.ToString()
         };
+        OnPropertyChanged(nameof(Value));
     }
 }
 
@@ -90,7 +92,7 @@ public class ConfigNumberFieldViewModel : ConfigFieldViewModel
         set { _value = value; OnPropertyChanged(); }
     }
 
-    public override object? GetValue() => IsInteger ? (long)Math.Round(Value) : Value;
+    public override object? GetValue() => IsInteger ? (object)(long)Math.Round(Value) : Value;
     public override void SetValue(object? value)
     {
         if (value is JsonElement el && el.TryGetDouble(out var d))
@@ -127,15 +129,14 @@ public class ConfigStringArrayFieldViewModel : ConfigFieldViewModel
 
 public class ConfigObjectRowViewModel : INotifyPropertyChanged
 {
+    internal JsonElement Source { get; set; }
     public ObservableCollection<ConfigFieldViewModel> Fields { get; } = new();
 
     public Dictionary<string, object?> ToDictionary()
     {
-        var dict = new Dictionary<string, object?>();
+        var dict = ConfigSchemaFormBuilder.CopyProperties(Source);
         foreach (var field in Fields)
-        {
-            dict[field.Key] = field.GetValue();
-        }
+            ConfigSchemaFormBuilder.WriteField(dict, field);
         return dict;
     }
 
@@ -149,15 +150,21 @@ public class ConfigObjectArrayFieldViewModel : ConfigFieldViewModel
     public string ItemSchemaJson { get; set; } = string.Empty;
     public ObservableCollection<ConfigObjectRowViewModel> Rows { get; } = new();
 
-    public ConfigObjectRowViewModel CreateRow()
+    public ConfigObjectRowViewModel CreateRow() => CreateRow(default);
+
+    private ConfigObjectRowViewModel CreateRow(JsonElement source)
     {
-        var row = new ConfigObjectRowViewModel();
+        var row = new ConfigObjectRowViewModel { Source = source.ValueKind == JsonValueKind.Object ? source.Clone() : source };
         if (!string.IsNullOrWhiteSpace(ItemSchemaJson))
         {
             var fields = ConfigSchemaFormBuilder.BuildFieldsFromObjectSchema(ItemSchemaJson);
             foreach (var f in fields)
             {
-                if (f.Key.Equals("id", StringComparison.OrdinalIgnoreCase) && string.IsNullOrWhiteSpace(f.GetValue()?.ToString()))
+                if (source.ValueKind == JsonValueKind.Object)
+                {
+                    if (source.TryGetProperty(f.Key, out var value)) f.SetValue(value);
+                }
+                else if (f.Key.Equals("id", StringComparison.OrdinalIgnoreCase) && string.IsNullOrWhiteSpace(f.GetValue()?.ToString()))
                 {
                     f.SetValue("app-" + Guid.NewGuid().ToString("N")[..6]);
                 }
@@ -165,7 +172,6 @@ public class ConfigObjectArrayFieldViewModel : ConfigFieldViewModel
                 {
                     f.SetValue("新应用程序");
                 }
-
                 f.PropertyChanged += (_, _) => OnPropertyChanged(nameof(Rows));
                 row.Fields.Add(f);
             }
@@ -204,15 +210,7 @@ public class ConfigObjectArrayFieldViewModel : ConfigFieldViewModel
             {
                 if (item.ValueKind == JsonValueKind.Object)
                 {
-                    var row = CreateRow();
-                    foreach (var f in row.Fields)
-                    {
-                        if (item.TryGetProperty(f.Key, out var prop))
-                        {
-                            f.SetValue(prop);
-                        }
-                    }
-                    Rows.Add(row);
+                    Rows.Add(CreateRow(item));
                 }
             }
         }
@@ -296,14 +294,29 @@ public static class ConfigSchemaFormBuilder
         return BuildForm(schemaJson);
     }
 
-    public static string FormToJson(IEnumerable<ConfigFieldViewModel> fields)
+    public static string FormToJson(IEnumerable<ConfigFieldViewModel> fields, string? sourceJson = null)
+    {
+        using var source = string.IsNullOrWhiteSpace(sourceJson) ? null : JsonDocument.Parse(sourceJson);
+        var dict = CopyProperties(source?.RootElement ?? default);
+        foreach (var field in fields)
+            WriteField(dict, field);
+        return JsonSerializer.Serialize(dict, IndentedJsonOptions);
+    }
+
+    internal static Dictionary<string, object?> CopyProperties(JsonElement source)
     {
         var dict = new Dictionary<string, object?>();
-        foreach (var field in fields)
-        {
-            dict[field.Key] = field.GetValue();
-        }
-        return JsonSerializer.Serialize(dict, IndentedJsonOptions);
+        if (source.ValueKind == JsonValueKind.Object)
+            foreach (var property in source.EnumerateObject())
+                dict[property.Name] = property.Value;
+        return dict;
+    }
+
+    internal static void WriteField(Dictionary<string, object?> target, ConfigFieldViewModel field)
+    {
+        var value = field.GetValue();
+        if (value != null || field.IsRequired || target.ContainsKey(field.Key))
+            target[field.Key] = value;
     }
 
     public static void PopulateFormFromJson(IEnumerable<ConfigFieldViewModel> fields, string json)
@@ -370,6 +383,7 @@ public static class ConfigSchemaFormBuilder
             bool isRequired = requiredKeys.Contains(key);
 
             string typeName = "string";
+            var nullable = false;
             if (def.TryGetProperty("type", out var typeProp))
             {
                 if (typeProp.ValueKind == JsonValueKind.String)
@@ -380,12 +394,9 @@ public static class ConfigSchemaFormBuilder
                 {
                     foreach (var t in typeProp.EnumerateArray())
                     {
-                        var ts = t.GetString();
-                        if (ts != null && ts != "null")
-                        {
-                            typeName = ts;
-                            break;
-                        }
+                        if (t.GetString() is not { } type) continue;
+                        if (type == "null") nullable = true;
+                        else typeName = type;
                     }
                 }
             }
@@ -450,7 +461,7 @@ public static class ConfigSchemaFormBuilder
                             };
                             field = objArrField;
                         }
-                        else
+                        else if (string.Equals(itemType, "string", StringComparison.OrdinalIgnoreCase))
                         {
                             var strArrField = new ConfigStringArrayFieldViewModel
                             {
@@ -499,12 +510,11 @@ public static class ConfigSchemaFormBuilder
                             Key = key,
                             Label = label,
                             Description = description,
-                            IsRequired = isRequired
+                            IsRequired = isRequired,
+                            IsNullable = nullable
                         };
                         if (def.TryGetProperty("default", out var defVal))
-                        {
-                            strField.Value = defVal.GetString() ?? string.Empty;
-                        }
+                            strField.SetValue(defVal);
                         field = strField;
                     }
                     break;
@@ -513,6 +523,9 @@ public static class ConfigSchemaFormBuilder
 
             if (field != null)
             {
+                if (field is ConfigObjectArrayFieldViewModel or ConfigStringArrayFieldViewModel &&
+                    def.TryGetProperty("default", out var defaultArray))
+                    field.SetValue(defaultArray);
                 result.Add(field);
             }
         }

@@ -1,6 +1,7 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
+  Keyboard,
   Modal,
   ScrollView,
   StyleSheet,
@@ -13,42 +14,26 @@ import type { ConnectionController } from "./ConnectionController";
 
 export interface ConnectionScreenProps {
   controller: ConnectionController;
-  onConnected?: () => void;
 }
 
 export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({
   controller,
-  onConnected,
 }) => {
   const [, setTick] = useState(0);
   const [isEditingDeviceName, setIsEditingDeviceName] = useState(false);
+  const [manualExpanded, setManualExpanded] = useState(false);
   const [deviceInputName, setDeviceInputName] = useState(controller.deviceName);
-  useEffect(() => {
-    controller.init();
-    const unsub = controller.subscribe(() => {
-      setTick((t) => t + 1);
-      if (controller.connectionRepo.getState().status === "connected") {
-        onConnected?.();
-      }
-    });
-
-    // Start auto scanning on mount
-    controller.startDiscovery();
-
-    return () => {
-      unsub();
-      controller.destroy();
-    };
-  }, [controller, onConnected]);
+  const codeInput = useRef<TextInput>(null);
+  useEffect(() => controller.subscribe(() => setTick((t) => t + 1)), [controller]);
 
   return (
-    <ScrollView style={styles.container} contentContainerStyle={styles.content}>
+    <ScrollView style={styles.container} contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
       <Text style={styles.title}>EzWinCommand</Text>
       <Text style={styles.subtitle}>Windows 远程自动化与控制</Text>
 
-      {controller.errorMessage ? (
+      {controller.errorMessage && !controller.isPairingDialogVisible ? (
         <View style={styles.errorBanner}>
-          <Text style={styles.errorText}>{controller.errorMessage}</Text>
+          <Text accessibilityLiveRegion="polite" style={styles.errorText}>{controller.errorMessage}</Text>
         </View>
       ) : null}
 
@@ -64,6 +49,7 @@ export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({
             </TouchableOpacity>
           )}
         </View>
+        {controller.discoveryMessage && <Text style={styles.emptyText}>{controller.discoveryMessage}</Text>}
 
         {controller.discoveredServers.length === 0 ? (
           <Text style={styles.emptyText}>
@@ -129,16 +115,30 @@ export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({
 
       {/* Manual Connection Section */}
       <View style={styles.section}>
-        <Text style={styles.sectionTitle}>手动连接</Text>
-        <TextInput
-          style={styles.input}
-          placeholder="电脑地址（例如 192.168.1.100:8080）"
-          placeholderTextColor="#94a3b8"
-          value={controller.manualHost}
-          onChangeText={(val) => controller.setManualHost(val)}
-          autoCapitalize="none"
-          keyboardType="url"
-        />
+        <TouchableOpacity accessibilityRole="button" accessibilityState={{ expanded: manualExpanded }}
+          onPress={() => setManualExpanded((expanded) => !expanded)}>
+          <Text style={styles.sectionTitle}>{manualExpanded ? "手动连接（收起）" : "手动连接（展开）"}</Text>
+        </TouchableOpacity>
+        {manualExpanded && (
+          <>
+            <TextInput
+              style={styles.input}
+              placeholder="电脑地址（例如 192.168.1.100:8080）"
+              placeholderTextColor="#64748b"
+              value={controller.manualHost}
+              onChangeText={(val) => controller.setManualHost(val)}
+              autoCapitalize="none"
+              keyboardType="url"
+              autoCorrect={false}
+              accessibilityLabel="电脑的局域网地址"
+            />
+            <TouchableOpacity style={styles.btnPrimaryLarge}
+              onPress={() => { Keyboard.dismiss(); void controller.startPairing(); }}
+              disabled={controller.isLoading} accessibilityRole="button">
+              <Text style={styles.btnTextLarge}>连接电脑</Text>
+            </TouchableOpacity>
+          </>
+        )}
 
         {/* Device Name Row: Default Read-only with Edit Button (APP-05) */}
         <View style={styles.deviceNameSection}>
@@ -149,6 +149,8 @@ export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({
                 style={styles.deviceNameInput}
                 value={deviceInputName}
                 onChangeText={setDeviceInputName}
+                maxLength={64}
+                accessibilityLabel="本机设备名称"
                 autoFocus
               />
               <TouchableOpacity
@@ -187,17 +189,11 @@ export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({
           )}
         </View>
 
-        <TouchableOpacity
-          style={styles.btnPrimaryLarge}
-          onPress={() => controller.startPairing()}
-          disabled={controller.isLoading}
-        >
-          {controller.isLoading ? (
-            <ActivityIndicator color="#fff" />
-          ) : (
-            <Text style={styles.btnTextLarge}>发起配对</Text>
-          )}
-        </TouchableOpacity>
+        {controller.isLoading || controller.connectionRepo.getState().status === "reconnecting" ? (
+          <TouchableOpacity onPress={() => controller.cancelPairing()} accessibilityRole="button">
+            <Text style={styles.actionText}>取消连接</Text>
+          </TouchableOpacity>
+        ) : null}
       </View>
 
       {/* 4-Digit Pairing Dialog Modal */}
@@ -205,6 +201,8 @@ export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({
         visible={controller.isPairingDialogVisible}
         transparent
         animationType="fade"
+        onRequestClose={() => controller.cancelPairing()}
+        onShow={() => codeInput.current?.focus()}
       >
         <View style={styles.modalOverlay}>
           <View style={styles.modalContent}>
@@ -215,7 +213,7 @@ export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({
 
             {/* 4 Separate PIN Code Boxes (APP-04) */}
             <View style={styles.codeBoxesContainer}>
-              <View style={styles.codeBoxesRow}>
+              <View style={styles.codeBoxesRow} importantForAccessibility="no-hide-descendants">
                 {[0, 1, 2, 3].map((idx) => {
                   const digit = controller.pairingCode[idx] || "";
                   const isCurrent = controller.pairingCode.length === idx;
@@ -236,12 +234,15 @@ export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({
 
               {/* Underlying Auto-Focused Numeric TextInput */}
               <TextInput
+                ref={codeInput}
                 style={styles.hiddenCodeInput}
                 maxLength={4}
                 keyboardType="number-pad"
                 value={controller.pairingCode}
                 onChangeText={(val) => controller.setPairingCode(val)}
-                autoFocus
+                accessibilityLabel="4 位配对码"
+                editable={!controller.isSubmittingCode && !controller.isPairingLocked &&
+                  !controller.pairingExpired && !controller.canRetrySaving}
               />
             </View>
 
@@ -251,14 +252,30 @@ export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({
                 <ActivityIndicator size="small" color="#2563eb" />
                 <Text style={styles.submittingText}>正在配对...</Text>
               </View>
+            ) : controller.pairingExpired && !controller.canRetrySaving ? (
+              <Text style={styles.modalErrorText} accessibilityLiveRegion="polite">配对码已过期，请重新获取。</Text>
             ) : controller.errorMessage ? (
-              <Text style={styles.modalErrorText}>{controller.errorMessage}</Text>
+              <Text style={styles.modalErrorText} accessibilityLiveRegion="polite">{controller.errorMessage}</Text>
             ) : null}
 
-            {/* Modal Buttons: Cancel Only (NO Confirm Button! APP-04) */}
+            {controller.canRetrySaving && !controller.isSubmittingCode ? (
+              <TouchableOpacity style={styles.btnPrimary} onPress={() => controller.confirmPairing()} accessibilityRole="button">
+                <Text style={styles.btnText}>重试保存</Text>
+              </TouchableOpacity>
+            ) : controller.pairingExpired && !controller.isSubmittingCode ? (
+              <TouchableOpacity style={styles.btnPrimary} onPress={() => controller.retryPairingRequest()} accessibilityRole="button">
+                <Text style={styles.btnText}>重新获取配对码</Text>
+              </TouchableOpacity>
+            ) : controller.pairingCode.length === 4 && !controller.isPairingLocked && !controller.isSubmittingCode ? (
+              <TouchableOpacity style={styles.btnPrimary} onPress={() => controller.confirmPairing()} accessibilityRole="button">
+                <Text style={styles.btnText}>重新验证</Text>
+              </TouchableOpacity>
+            ) : null}
             <View style={styles.modalCancelContainer}>
               <TouchableOpacity
                 style={styles.btnSecondary}
+                disabled={controller.isSubmittingCode}
+                accessibilityRole="button"
                 onPress={() => controller.cancelPairing()}
               >
                 <Text style={styles.btnSecondaryText}>取消配对</Text>

@@ -1,5 +1,4 @@
 using System.Text.Json;
-using Microsoft.UI.Xaml.Controls;
 
 namespace EzWin.Desktop.Renderer;
 
@@ -26,9 +25,6 @@ public class TextElementModel : UiElementModel
         RefreshConditions(stateRoot);
         ResolvedText = StatePathResolver.ResolveTemplate(RawTemplate, stateRoot);
     }
-
-    public override DesktopUiControlDescriptor DescribeControl() =>
-        new(typeof(TextBlock), nameof(TextBlock), "Display", this);
 }
 
 public class ImageElementModel : UiElementModel
@@ -100,9 +96,6 @@ public class ImageElementModel : UiElementModel
         var effectiveBase = !string.IsNullOrEmpty(hostBaseUrl) ? hostBaseUrl : BaseUrl;
         RefreshFromState(state, effectiveBase);
     }
-
-    public override DesktopUiControlDescriptor DescribeControl() =>
-        new(typeof(Microsoft.UI.Xaml.Controls.Image), nameof(Microsoft.UI.Xaml.Controls.Image), "Display", this);
 }
 
 public class ProgressElementModel : UiElementModel
@@ -225,7 +218,4 @@ public class ProgressElementModel : UiElementModel
             ResolvedLabel = StatePathResolver.ResolveTemplate(RawLabel, stateRoot);
         }
     }
-
-    public override DesktopUiControlDescriptor DescribeControl() =>
-        new(typeof(ProgressBar), nameof(ProgressBar), "Display", this);
 }

@@ -1,5 +1,3 @@
-using Microsoft.UI.Xaml.Controls;
-
 namespace EzWin.Desktop.Renderer;
 
 public class SectionElementModel : UiContainerElementModel
@@ -21,15 +19,6 @@ public class SectionElementModel : UiContainerElementModel
             IsCollapsed = !IsCollapsed;
         }
     }
-
-    public override DesktopUiControlDescriptor DescribeControl()
-    {
-        return new DesktopUiControlDescriptor(
-            Collapsible ? typeof(Expander) : typeof(Border),
-            Collapsible ? nameof(Expander) : nameof(Border),
-            "Layout",
-            this);
-    }
 }
 
 public class RowElementModel : UiContainerElementModel
@@ -37,9 +26,6 @@ public class RowElementModel : UiContainerElementModel
     public string? Justify { get; set; }
     public string? Align { get; set; }
     public string? Gap { get; set; }
-
-    public override DesktopUiControlDescriptor DescribeControl() =>
-        new(typeof(StackPanel), nameof(StackPanel), "Layout", this);
 }
 
 public class ColumnElementModel : UiContainerElementModel
@@ -47,7 +33,4 @@ public class ColumnElementModel : UiContainerElementModel
     public string? Justify { get; set; }
     public string? Align { get; set; }
     public string? Gap { get; set; }
-
-    public override DesktopUiControlDescriptor DescribeControl() =>
-        new(typeof(StackPanel), nameof(StackPanel), "Layout", this);
 }

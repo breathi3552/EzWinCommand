@@ -1,15 +1,12 @@
-using System.Runtime.InteropServices;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using System.Text.RegularExpressions;
-using EzWin.Plugin.EsportsMode.Internal;
 using EzWin.PluginAbstractions;
 using EzWin.PluginAbstractions.Ui;
 
 namespace EzWin.Plugin.EsportsMode;
 
-public class EsportsModeConfig
+public record EsportsModeConfig
 {
     [JsonPropertyName("yyRoomId")]
     public string? YyRoomId { get; set; }
@@ -42,10 +39,20 @@ public class EsportsModeConfig
     public string? ExitAudioDevice { get; set; }
 }
 
-public class EsportsModePluginState
+public record EsportsModePluginState
 {
     [JsonPropertyName("status")]
     public string Status { get; set; } = "idle";
+
+    [JsonPropertyName("statusText")]
+    public string StatusText => Status switch
+    {
+        "entering" => "正在进入电竞模式…",
+        "exiting" => "正在退出电竞模式…",
+        "running" => "已进入电竞模式",
+        "error" => LastError ?? "操作失败",
+        _ => "未启用"
+    };
 
     [JsonPropertyName("lastAction")]
     public string? LastAction { get; set; }
@@ -77,34 +84,19 @@ public class EsportsModePluginState
 
 public class EsportsModePlugin : IPlugin
 {
-    private static readonly JsonSerializerOptions JsonOptions = new()
+    private const string AudioPlugin = "ezwin.audio-device";
+    private const string LauncherPlugin = "ezwin.application-launcher";
+    private static readonly JsonSerializerOptions InvocationOptions = new()
     {
-        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
     };
 
-    private readonly IEsportsModeBackend _backend;
+    private readonly object _stateLock = new();
     private IPluginHostContext? _hostContext;
     private EsportsModeConfig _config = new();
-    private readonly EsportsModePluginState _state = new();
-    private string? _preEntryOutputDeviceId;
-
-    public EsportsModePlugin() : this(CreateDefaultBackend())
-    {
-    }
-
-    public EsportsModePlugin(IEsportsModeBackend backend)
-    {
-        _backend = backend ?? throw new ArgumentNullException(nameof(backend));
-    }
-
-    private static IEsportsModeBackend CreateDefaultBackend()
-    {
-        if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
-        {
-            return new WindowsEsportsModeBackend();
-        }
-        return new FallbackEsportsModeBackend();
-    }
+    private EsportsModePluginState _state = new();
+    private List<SelectOption> _audioOutputs = [];
 
     public PluginDescriptor Describe()
     {
@@ -114,14 +106,14 @@ public class EsportsModePlugin : IPlugin
             {
                 "type": "object",
                 "properties": {
-                    "yyRoomId": { "type": ["string", "null"] },
-                    "yyPath": { "type": ["string", "null"] },
-                    "steamPath": { "type": ["string", "null"] },
-                    "steamEntryId": { "type": "string" },
-                    "gameAppId": { "type": "string" },
-                    "gameLaunchArgs": { "type": "string" },
-                    "gameProcessName": { "type": "string" },
-                    "yyProcessName": { "type": "string" },
+                    "yyRoomId": { "type": ["string", "null"], "pattern": "^[0-9]*(?![\\s\\S])" },
+                    "yyPath": { "type": ["string", "null"], "description": "可选，必须与系统登记的 YY 协议处理程序路径一致。" },
+                    "steamPath": { "type": ["string", "null"], "description": "可选，必须与启动器白名单或系统登记的 Steam 客户端路径一致；留空自动查找。" },
+                    "steamEntryId": { "type": "string", "default": "steam", "description": "应用启动器中的白名单条目 ID。" },
+                    "gameAppId": { "type": "string", "default": "730" },
+                    "gameLaunchArgs": { "type": "string", "default": "-perfectworld", "description": "非默认的游戏启动参数需要在应用启动器中登记完整参数。" },
+                    "gameProcessName": { "type": "string", "default": "cs2" },
+                    "yyProcessName": { "type": "string", "default": "YY" },
                     "enterAudioDevice": { "type": ["string", "null"] },
                     "exitAudioDevice": { "type": ["string", "null"] }
                 }
@@ -138,6 +130,7 @@ public class EsportsModePlugin : IPlugin
                     ParametersSchema = """
                     {
                         "type": "object",
+                        "additionalProperties": false,
                         "properties": {}
                     }
                     """
@@ -151,6 +144,7 @@ public class EsportsModePlugin : IPlugin
                     ParametersSchema = """
                     {
                         "type": "object",
+                        "additionalProperties": false,
                         "properties": {}
                     }
                     """
@@ -159,20 +153,15 @@ public class EsportsModePlugin : IPlugin
                 {
                     Id = "update_settings",
                     Title = "更新电竞配置",
-                    Description = "热更新 YY 房间号、目标音频设备与应用路径",
+                    Description = "保存 YY 房间号和进出模式的音频目标",
                     ParametersSchema = """
                     {
                         "type": "object",
+                        "additionalProperties": false,
                         "properties": {
-                            "yyRoomId": { "type": ["string", "null"] },
-                            "yyPath": { "type": ["string", "null"] },
-                            "steamPath": { "type": ["string", "null"] },
-                            "steamEntryId": { "type": "string" },
+                            "yyRoomId": { "type": ["string", "null"], "pattern": "^[0-9]*(?![\\s\\S])" },
                             "enterAudioDevice": { "type": ["string", "null"] },
-                            "exitAudioDevice": { "type": ["string", "null"] },
-                            "gameAppId": { "type": "string" },
-                            "gameLaunchArgs": { "type": "string" },
-                            "gameProcessName": { "type": "string" }
+                            "exitAudioDevice": { "type": ["string", "null"] }
                         }
                     }
                     """
@@ -212,7 +201,7 @@ public class EsportsModePlugin : IPlugin
                         },
                         new TextNode
                         {
-                            Value = "$state.status",
+                            Value = "$state.statusText",
                             Variant = "caption"
                         },
                         new SectionNode
@@ -229,40 +218,31 @@ public class EsportsModePlugin : IPlugin
                                     Placeholder = "YY 房间号（纯数字）",
                                     DefaultValue = "$state.yyRoomId"
                                 },
-                                new InputNode
-                                {
-                                    Field = "yyPath",
-                                    Label = "YY 可执行文件路径（可选）",
-                                    Placeholder = "YY.exe 路径（可选，留空使用系统协议）",
-                                    DefaultValue = "$state.yyPath"
-                                },
-                                new InputNode
-                                {
-                                    Field = "steamPath",
-                                    Label = "Steam 路径（留空自动探测）",
-                                    Placeholder = "Steam.exe 完整路径（留空自动探测）",
-                                    DefaultValue = "$state.steamPath"
-                                },
                                 new SelectNode
                                 {
                                     Field = "enterAudioDevice",
                                     Label = "进入音频设备",
                                     Value = "$state.enterAudioDevice",
-                                    OptionsBinding = "$state.audioOutputDevices",
-                                    Options = new List<SelectOption>(_state.AudioOutputDevices)
+                                    OptionsBinding = "$state.audioOutputDevices"
                                 },
                                 new SelectNode
                                 {
                                     Field = "exitAudioDevice",
                                     Label = "退出音频设备",
                                     Value = "$state.exitAudioDevice",
-                                    OptionsBinding = "$state.audioOutputDevices",
-                                    Options = new List<SelectOption>(_state.AudioOutputDevices)
+                                    OptionsBinding = "$state.audioOutputDevices"
                                 },
                                 new ButtonNode
                                 {
                                     Label = "保存设置",
                                     Command = "update_settings"
+                                },
+                                new RowNode
+                                {
+                                    Children = new List<UiNode>
+                                    {
+                                        new ButtonNode { Label = "刷新音频设备", Command = "refresh_devices" }
+                                    }
                                 }
                             }
                         }
@@ -274,531 +254,380 @@ public class EsportsModePlugin : IPlugin
 
     public Task InitializeAsync(IPluginHostContext hostContext, CancellationToken cancellationToken)
     {
-        _hostContext = hostContext;
-        _hostContext.PeerStateChanged += OnPeerStateChanged;
-
-        var configJson = hostContext.GetConfigJson();
-        if (!string.IsNullOrWhiteSpace(configJson))
+        lock (_stateLock)
         {
-            try
-            {
-                var parsed = JsonSerializer.Deserialize<EsportsModeConfig>(configJson);
-                if (parsed != null) _config = parsed;
-            }
-            catch
-            {
-                // Ignore invalid initial config
-            }
+            _hostContext = hostContext;
+            _hostContext.PeerStateChanged += OnPeerStateChanged;
+            ApplyConfigJson(hostContext.GetConfigJson(), hostContext, publishInitial: true);
         }
-
-        SyncStateFromConfig();
-        PublishState();
-
         return Task.CompletedTask;
     }
 
     public Task OnConfigChangedAsync(string configJson, CancellationToken cancellationToken)
     {
-        if (!string.IsNullOrWhiteSpace(configJson))
+        lock (_stateLock)
         {
-            try
-            {
-                var parsed = JsonSerializer.Deserialize<EsportsModeConfig>(configJson);
-                if (parsed != null)
-                {
-                    _config = parsed;
-                    SyncStateFromConfig();
-                    PublishState();
-                }
-            }
-            catch
-            {
-                // Ignore invalid config
-            }
+            if (_hostContext is { } host) ApplyConfigJson(configJson, host);
         }
-
         return Task.CompletedTask;
+    }
+
+    private void ApplyConfigJson(string? configJson, IPluginHostContext host, bool publishInitial = false)
+    {
+        try
+        {
+            _config = string.IsNullOrWhiteSpace(configJson)
+                ? new EsportsModeConfig()
+                : JsonSerializer.Deserialize<EsportsModeConfig>(configJson) ?? new EsportsModeConfig();
+        }
+        catch (JsonException ex)
+        {
+            _config = new EsportsModeConfig();
+            host.ReportFault("电竞模式配置无效。", ex);
+        }
+        PublishConfigState(host.GetPeerPluginState(AudioPlugin), publishInitial);
     }
 
     public async Task<CommandResult> ExecuteAsync(string commandId, string? argsJson, CancellationToken cancellationToken)
     {
-        return commandId switch
-        {
-            "enter_esports" => await HandleEnterEsportsAsync(cancellationToken),
-            "exit_esports" => await HandleExitEsportsAsync(cancellationToken),
-            "update_settings" => await HandleUpdateSettingsAsync(argsJson, cancellationToken),
-            "refresh_devices" => HandleRefreshDevices(),
-            _ => CommandResult.Fail($"未知命令：{commandId}", "COMMAND_NOT_FOUND")
-        };
-    }
+        cancellationToken.ThrowIfCancellationRequested();
+        if (_hostContext is not { } host)
+            return CommandResult.Fail("电竞模式尚未启动。", "PLUGIN_UNAVAILABLE");
 
-    private CommandResult HandleRefreshDevices()
-    {
-        SyncStateFromConfig();
-        PublishState();
-        _hostContext?.NotifyCatalogChanged();
-        return CommandResult.Ok("已从音频设备插件刷新设备列表。");
+        var config = _config;
+        try
+        {
+            return commandId switch
+            {
+                "enter_esports" => await EnterAsync(host, config, cancellationToken),
+                "exit_esports" => await ExitAsync(host, config, cancellationToken),
+                "update_settings" => await UpdateSettingsAsync(host, config, argsJson, cancellationToken),
+                "refresh_devices" => RefreshDevices(host),
+                _ => CommandResult.Fail($"未知命令：{commandId}", "COMMAND_NOT_FOUND")
+            };
+        }
+        catch (OperationCanceledException) when (commandId is "enter_esports" or "exit_esports")
+        {
+            FailStage("cancelled", "电竞模式操作已取消。", "CANCELLED");
+            throw;
+        }
     }
 
     public Task StopAsync(CancellationToken cancellationToken)
     {
-        if (_hostContext != null)
+        lock (_stateLock)
         {
-            _hostContext.PeerStateChanged -= OnPeerStateChanged;
+            if (_hostContext is { } host) host.PeerStateChanged -= OnPeerStateChanged;
+            _hostContext = null;
+            _state = new EsportsModePluginState();
+            _audioOutputs = [];
         }
         return Task.CompletedTask;
     }
 
+    private CommandResult RefreshDevices(IPluginHostContext host)
+    {
+        var state = host.GetPeerPluginState(AudioPlugin);
+        lock (_stateLock) PublishConfigState(state);
+        return state.HasValue ? CommandResult.Ok() : CommandResult.Fail("音频设备插件当前不可用。", "AUDIO_UNAVAILABLE");
+    }
+
     private void OnPeerStateChanged(string pluginId, JsonElement state)
     {
-        if (string.Equals(pluginId, "ezwin.audio-device", StringComparison.OrdinalIgnoreCase))
+        if (!string.Equals(pluginId, AudioPlugin, StringComparison.OrdinalIgnoreCase)) return;
+
+        lock (_stateLock)
         {
-            UpdateAudioOutputDevicesFromPeerState(state);
-            PublishState();
-            _hostContext?.NotifyCatalogChanged();
+            if (_hostContext != null && !AudioOutputsUnchanged(state)) PublishConfigState(state);
         }
     }
 
-    private async Task<CommandResult> HandleEnterEsportsAsync(CancellationToken cancellationToken)
+    private async Task<CommandResult> EnterAsync(IPluginHostContext host, EsportsModeConfig config, CancellationToken cancellationToken)
     {
-        // 1. Validation Stage: YY Room ID must be numeric
-        if (string.IsNullOrWhiteSpace(_config.YyRoomId) || !Regex.IsMatch(_config.YyRoomId, @"^\d+$"))
+        var room = config.YyRoomId;
+        if (!IsDigits(room))
+            return FailStage("validate_yy_room_id", "YY 房间号必须为纯数字字符串。", "VALIDATION_ERROR");
+        var steamEntryId = NonEmpty(config.SteamEntryId);
+        if (steamEntryId == null || !IsDigits(config.GameAppId))
+            return FailStage("validate_steam_path", "必须配置 Steam 白名单条目和数字游戏 App ID。", "VALIDATION_ERROR");
+        if (NonEmpty(config.YyProcessName) == null)
+            return FailStage("launch_yy", "必须配置已登记的 YY 进程名。", "VALIDATION_ERROR");
+
+        var audioState = host.GetPeerPluginState(AudioPlugin);
+        var endpointId = ResolveEndpoint(audioState, config.EnterAudioDevice);
+        if (endpointId == null)
+            return FailStage("switch_audio", "请选择唯一且当前可用的进入音频设备。", "AUDIO_SWITCH_FAILED");
+
+        SetStatus("entering");
+        var result = await SwitchAudioAsync(host, endpointId, cancellationToken);
+        if (!result.Success)
+            return FailStage("switch_audio", $"切换进入音频设备失败：{result.Message}", "AUDIO_SWITCH_FAILED");
+        result = await InvokeAsync(host, LauncherPlugin, "open_uri", new
         {
-            _state.Status = "error";
-            _state.FailedStage = "validate_yy_room_id";
-            _state.LastError = "YY 房间号必须为纯数字字符串。";
-            PublishState();
-            return CommandResult.Fail("YY 房间号必须为纯数字字符串。", "VALIDATION_ERROR", new { failedStage = "validate_yy_room_id" });
-        }
-
-        // 2. Validation Stage: Resolve Steam Path (decoupled, supports auto-detecting from registry)
-        bool hasExplicitEmptySteamPath = _config.SteamPath != null && string.IsNullOrWhiteSpace(_config.SteamPath);
-        bool hasValidSteamPath = !string.IsNullOrWhiteSpace(_config.SteamPath);
-        bool hasValidSteamEntry = !string.IsNullOrWhiteSpace(_config.SteamEntryId);
-
-        string? resolvedSteamPath = hasValidSteamPath ? _config.SteamPath : null;
-
-        if (hasExplicitEmptySteamPath)
-        {
-            _state.Status = "error";
-            _state.FailedStage = "validate_steam_path";
-            _state.LastError = "必须配置 Steam 启动条目或可执行文件路径。";
-            PublishState();
-            return CommandResult.Fail("必须配置 Steam 启动条目或可执行文件路径。", "VALIDATION_ERROR", new { failedStage = "validate_steam_path" });
-        }
-
-        if (!hasValidSteamPath && !hasValidSteamEntry)
-        {
-            _state.Status = "error";
-            _state.FailedStage = "validate_steam_path";
-            _state.LastError = "必须配置 Steam 启动条目或可执行文件路径。";
-            PublishState();
-            return CommandResult.Fail("必须配置 Steam 启动条目或可执行文件路径。", "VALIDATION_ERROR", new { failedStage = "validate_steam_path" });
-        }
-
-        _state.Status = "entering";
-        _state.FailedStage = null;
-        _state.LastError = null;
-        PublishState();
-
-        // Snapshot pre-entry default audio device before switching
-        if (_hostContext != null)
-        {
-            var audioState = _hostContext.GetPeerPluginState("ezwin.audio-device");
-            if (audioState.HasValue && audioState.Value.ValueKind == JsonValueKind.Object)
-            {
-                if (audioState.Value.TryGetProperty("defaultOutputId", out var defOutElem) &&
-                    defOutElem.ValueKind == JsonValueKind.String)
-                {
-                    _preEntryOutputDeviceId = defOutElem.GetString();
-                }
-                else if (audioState.Value.TryGetProperty("defaultOutputDeviceId", out var defOutDevElem) &&
-                         defOutDevElem.ValueKind == JsonValueKind.String)
-                {
-                    _preEntryOutputDeviceId = defOutDevElem.GetString();
-                }
-            }
-        }
-
-        // 3. Audio Switch Stage
-        if (!string.IsNullOrWhiteSpace(_config.EnterAudioDevice))
-        {
-            if (_hostContext != null)
-            {
-                var audioArgs = JsonSerializer.Serialize(new
-                {
-                    endpointId = _config.EnterAudioDevice,
-                    roleScope = "all"
-                }, JsonOptions);
-
-                var audioRes = await _hostContext.InvokeCommandAsync("ezwin.audio-device", "set_default_output", audioArgs, cancellationToken);
-                if (!audioRes.Success)
-                {
-                    _state.Status = "error";
-                    _state.FailedStage = "switch_audio";
-                    _state.LastError = audioRes.Message ?? "Audio switch failed";
-                    PublishState();
-                    return CommandResult.Fail($"切换到进入设备 '{_config.EnterAudioDevice}' 失败：{audioRes.Message}", "AUDIO_SWITCH_FAILED", new { failedStage = "switch_audio" });
-                }
-            }
-        }
-
-        // 4. Launch YY Stage (Cold/Warm start sequence per GAME-05~08)
-        // If YyPath is configured and YY process is not running, pre-launch it for reliable cold start
-        if (!string.IsNullOrWhiteSpace(_config.YyPath) && File.Exists(_config.YyPath))
-        {
-            if (!_backend.IsProcessRunning(_config.YyProcessName))
-            {
-                _backend.LaunchProcess(_config.YyPath);
-                await _backend.WaitForProcessAsync(_config.YyProcessName, TimeSpan.FromMilliseconds(2000), cancellationToken);
-            }
-        }
-
-        var yyUri = $"yy://join:room_id={_config.YyRoomId}&sub_room_id={_config.YyRoomId}/";
-        var yyArgs = JsonSerializer.Serialize(new
-        {
-            uri = yyUri,
-            waitForProcessName = _config.YyProcessName,
+            uri = $"yy://join:room_id={room}&sub_room_id={room}/",
+            expectedExecutablePath = NonEmpty(config.YyPath),
+            waitForProcessName = config.YyProcessName,
             timeoutMs = 15000
-        }, JsonOptions);
+        }, cancellationToken);
+        if (!result.Success)
+            return FailStage("launch_yy", $"唤起 YY 进房失败：{result.Message}", "YY_LAUNCH_FAILED");
 
-        if (_hostContext != null)
+        result = await InvokeAsync(host, LauncherPlugin, "launch_app", new
         {
-            var yyRes = await _hostContext.InvokeCommandAsync("ezwin.application-launcher", "open_uri", yyArgs, cancellationToken);
-            if (!yyRes.Success)
-            {
-                _state.Status = "error";
-                _state.FailedStage = "launch_yy";
-                _state.LastError = yyRes.Message ?? "YY 启动失败";
-                PublishState();
-                return CommandResult.Fail($"唤起 YY 进房失败: {yyRes.Message}", "YY_LAUNCH_FAILED", new { failedStage = "launch_yy" });
-            }
-        }
-        else
-        {
-            if (!_backend.OpenUri(yyUri))
-            {
-                _state.Status = "error";
-                _state.FailedStage = "launch_yy";
-                _state.LastError = "无法打开 YY 进房协议链接";
-                PublishState();
-                return CommandResult.Fail("唤起 YY 进房失败", "YY_LAUNCH_FAILED", new { failedStage = "launch_yy" });
-            }
-        }
+            entryId = steamEntryId,
+            expectedExecutablePath = NonEmpty(config.SteamPath),
+            arguments = $"-applaunch {config.GameAppId} {config.GameLaunchArgs}".TrimEnd()
+        }, cancellationToken);
+        if (!result.Success)
+            return FailStage("launch_game", $"通过 Steam 启动游戏失败：{result.Message}", "GAME_LAUNCH_FAILED");
 
-        // 5. Launch Steam / Game Stage (Do NOT wait for cs2 to load; command delivery is success per GAME-16)
-        var steamArgs = $"-applaunch {_config.GameAppId} {_config.GameLaunchArgs}".Trim();
-        if (_hostContext != null && !string.IsNullOrWhiteSpace(_config.SteamEntryId))
-        {
-            var steamPayload = JsonSerializer.Serialize(new
-            {
-                entryId = _config.SteamEntryId,
-                arguments = steamArgs
-            }, JsonOptions);
-
-            var steamRes = await _hostContext.InvokeCommandAsync("ezwin.application-launcher", "launch_app", steamPayload, cancellationToken);
-            if (!steamRes.Success)
-            {
-                _state.Status = "error";
-                _state.FailedStage = "launch_game";
-                _state.LastError = steamRes.Message ?? "游戏启动失败";
-                PublishState();
-                return CommandResult.Fail($"通过 Steam 启动游戏失败: {steamRes.Message}", "GAME_LAUNCH_FAILED", new { failedStage = "launch_game" });
-            }
-        }
-        else
-        {
-            resolvedSteamPath ??= _backend.DetectSteamPath();
-            if (string.IsNullOrWhiteSpace(resolvedSteamPath) || !_backend.LaunchProcess(resolvedSteamPath, steamArgs))
-            {
-                _state.Status = "error";
-                _state.FailedStage = "launch_game";
-                _state.LastError = "启动 Steam 失败";
-                PublishState();
-                return CommandResult.Fail("启动 Steam 失败", "GAME_LAUNCH_FAILED", new { failedStage = "launch_game" });
-            }
-        }
-
-        _state.Status = "running";
-        _state.LastAction = "enter_esports";
-        _state.FailedStage = null;
-        _state.LastError = null;
-        PublishState();
-
-        return CommandResult.Ok(new { success = true, stage = "completed" });
+        SetStatus("running", "enter_esports");
+        return CommandResult.Ok(new { success = true, stage = "completed" },
+            "已提交 YY 进房和 Steam 启动；实际进房及游戏加载请在电脑上确认。");
     }
 
-    private async Task<CommandResult> HandleExitEsportsAsync(CancellationToken cancellationToken)
+    private async Task<CommandResult> ExitAsync(IPluginHostContext host, EsportsModeConfig config, CancellationToken cancellationToken)
     {
-        _state.Status = "exiting";
-        _state.FailedStage = null;
-        _state.LastError = null;
-        PublishState();
+        SetStatus("exiting");
+        int count = 0;
+        var game = await TerminateAsync(config.GameProcessName);
+        var yy = await TerminateAsync(config.YyProcessName);
 
-        int totalTerminated = 0;
+        var audioState = host.GetPeerPluginState(AudioPlugin);
+        var endpointId = ResolveEndpoint(audioState, config.ExitAudioDevice);
+        var audio = endpointId == null
+            ? CommandResult.Fail("请选择唯一且当前可用的退出音频设备。")
+            : await SwitchAudioAsync(host, endpointId, cancellationToken);
+        if (!game.Success) return FailStage("close_game", $"关闭游戏失败：{game.Message}", "GAME_CLOSE_FAILED", count);
+        if (!yy.Success) return FailStage("close_yy", $"关闭 YY 失败：{yy.Message}", "YY_CLOSE_FAILED", count);
+        if (!audio.Success) return FailStage("restore_audio", $"恢复退出音频设备失败：{audio.Message}", "AUDIO_RESTORE_FAILED", count);
 
-        // 1. Terminate Game process (cs2)
-        if (!string.IsNullOrWhiteSpace(_config.GameProcessName))
+        SetStatus("idle", "exit_esports");
+        return CommandResult.Ok(new { success = true, terminatedCount = count });
+
+        async Task<CommandResult> TerminateAsync(string? configuredProcess)
         {
-            if (_hostContext != null)
+            var processName = NonEmpty(configuredProcess);
+            if (processName == null || processName.Equals("steam", StringComparison.OrdinalIgnoreCase) ||
+                processName.Equals("steam.exe", StringComparison.OrdinalIgnoreCase))
+                return CommandResult.Fail("必须配置受控进程，并且退出电竞模式不会关闭 Steam。");
+            var result = await InvokeAsync(host, LauncherPlugin, "terminate_process", new { processName }, cancellationToken);
+            if (result.Data != null)
             {
-                var termGameArgs = JsonSerializer.Serialize(new { processName = _config.GameProcessName }, JsonOptions);
-                var termGameRes = await _hostContext.InvokeCommandAsync("ezwin.application-launcher", "terminate_process", termGameArgs, cancellationToken);
-                totalTerminated += ExtractTerminatedCount(termGameRes);
+                var data = JsonSerializer.SerializeToElement(result.Data);
+                if (data.ValueKind == JsonValueKind.Object && data.TryGetProperty("terminatedCount", out var amount) &&
+                    amount.ValueKind == JsonValueKind.Number && amount.TryGetInt32(out var terminated))
+                    count += terminated;
             }
-            else
-            {
-                totalTerminated += _backend.TerminateProcessesByName(_config.GameProcessName);
-            }
+            return result;
         }
-
-        // 2. Terminate YY process (YY) - NOTE: Steam is preserved (GAME-13)
-        if (!string.IsNullOrWhiteSpace(_config.YyProcessName))
-        {
-            if (_hostContext != null)
-            {
-                var termYyArgs = JsonSerializer.Serialize(new { processName = _config.YyProcessName }, JsonOptions);
-                var termYyRes = await _hostContext.InvokeCommandAsync("ezwin.application-launcher", "terminate_process", termYyArgs, cancellationToken);
-                totalTerminated += ExtractTerminatedCount(termYyRes);
-            }
-            else
-            {
-                totalTerminated += _backend.TerminateProcessesByName(_config.YyProcessName);
-            }
-        }
-
-        // 3. Restore audio device to exitAudioDevice or pre-entry device with roleScope = "all"
-        var targetRestoreDevice = !string.IsNullOrWhiteSpace(_config.ExitAudioDevice)
-            ? _config.ExitAudioDevice
-            : _preEntryOutputDeviceId;
-        if (!string.IsNullOrWhiteSpace(targetRestoreDevice))
-        {
-            if (_hostContext != null)
-            {
-                var restoreArgs = JsonSerializer.Serialize(new
-                {
-                    endpointId = targetRestoreDevice,
-                    roleScope = "all"
-                }, JsonOptions);
-
-                var restoreRes = await _hostContext.InvokeCommandAsync("ezwin.audio-device", "set_default_output", restoreArgs, cancellationToken);
-                if (!restoreRes.Success)
-                {
-                    _state.Status = "error";
-                    _state.FailedStage = "restore_audio";
-                    _state.LastError = restoreRes.Message ?? "Audio restore failed";
-                    PublishState();
-                    return CommandResult.Fail($"恢复退出音频设备 '{targetRestoreDevice}' 失败：{restoreRes.Message}", "AUDIO_RESTORE_FAILED", new
-                    {
-                        terminatedCount = totalTerminated,
-                        failedStage = "restore_audio"
-                    });
-                }
-            }
-        }
-        _preEntryOutputDeviceId = null;
-
-        _state.Status = "idle";
-        _state.LastAction = "exit_esports";
-        _state.FailedStage = null;
-        _state.LastError = null;
-        PublishState();
-
-        return CommandResult.Ok(new
-        {
-            success = true,
-            terminatedCount = totalTerminated
-        });
     }
 
-    private async Task<CommandResult> HandleUpdateSettingsAsync(string? argsJson, CancellationToken cancellationToken)
+    private async Task<CommandResult> UpdateSettingsAsync(IPluginHostContext host, EsportsModeConfig config,
+        string? argsJson, CancellationToken cancellationToken)
     {
-        if (string.IsNullOrWhiteSpace(argsJson))
-        {
-            return CommandResult.Fail("缺少参数 JSON。", "INVALID_ARGUMENTS");
-        }
-
+        JsonDocument doc;
         try
         {
-            using var doc = JsonDocument.Parse(argsJson);
-            var root = doc.RootElement;
-
-            if (root.TryGetProperty("yyRoomId", out var roomProp))
-            {
-                if (roomProp.ValueKind == JsonValueKind.String)
-                {
-                    var val = roomProp.GetString();
-                    if (!string.IsNullOrEmpty(val) && !Regex.IsMatch(val, @"^\d+$"))
-                    {
-                        return CommandResult.Fail("YY 房间号必须为纯数字字符串。", "INVALID_ARGUMENTS");
-                    }
-                    _config.YyRoomId = val;
-                }
-                else if (roomProp.ValueKind == JsonValueKind.Null)
-                {
-                    _config.YyRoomId = null;
-                }
-            }
-
-            if (root.TryGetProperty("yyPath", out var yyPathProp))
-            {
-                _config.YyPath = yyPathProp.ValueKind == JsonValueKind.String ? yyPathProp.GetString() : null;
-            }
-
-            if (root.TryGetProperty("steamPath", out var steamProp))
-            {
-                _config.SteamPath = steamProp.ValueKind == JsonValueKind.String ? steamProp.GetString() : null;
-            }
-
-            if (root.TryGetProperty("steamEntryId", out var entryProp) && entryProp.ValueKind == JsonValueKind.String)
-            {
-                var val = entryProp.GetString();
-                if (!string.IsNullOrEmpty(val))
-                {
-                    _config.SteamEntryId = val;
-                }
-            }
-
-            if (root.TryGetProperty("enterAudioDevice", out var enterProp))
-            {
-                _config.EnterAudioDevice = enterProp.ValueKind == JsonValueKind.String ? enterProp.GetString() : null;
-            }
-
-            if (root.TryGetProperty("exitAudioDevice", out var exitProp))
-            {
-                _config.ExitAudioDevice = exitProp.ValueKind == JsonValueKind.String ? exitProp.GetString() : null;
-            }
-
-            if (root.TryGetProperty("gameAppId", out var appProp) && appProp.ValueKind == JsonValueKind.String)
-            {
-                _config.GameAppId = appProp.GetString() ?? "730";
-            }
-
-            if (root.TryGetProperty("gameLaunchArgs", out var argsProp) && argsProp.ValueKind == JsonValueKind.String)
-            {
-                _config.GameLaunchArgs = argsProp.GetString() ?? "-perfectworld";
-            }
-
-            if (root.TryGetProperty("gameProcessName", out var procProp) && procProp.ValueKind == JsonValueKind.String)
-            {
-                _config.GameProcessName = procProp.GetString() ?? "cs2";
-            }
-
-            SyncStateFromConfig();
-            PublishState();
-
-            if (_hostContext != null)
-            {
-                var configElem = JsonSerializer.SerializeToElement(_config, JsonOptions);
-                await _hostContext.SaveConfigAsync(configElem, cancellationToken);
-                _hostContext.NotifyCatalogChanged();
-            }
-
-            return CommandResult.Ok();
+            doc = JsonDocument.Parse(argsJson ?? "{}");
         }
         catch (JsonException)
         {
             return CommandResult.Fail("JSON 负载格式无效。", "INVALID_ARGUMENTS");
         }
-    }
 
-    private static int ExtractTerminatedCount(CommandResult result)
-    {
-        if (result.Data == null) return 0;
-        try
+        using (doc)
         {
-            var json = JsonSerializer.Serialize(result.Data);
-            using var doc = JsonDocument.Parse(json);
-            if (doc.RootElement.TryGetProperty("terminatedCount", out var countProp) && countProp.TryGetInt32(out var count))
+            if (doc.RootElement.ValueKind != JsonValueKind.Object)
+                return CommandResult.Fail("配置参数必须为对象。", "INVALID_ARGUMENTS");
+
+            var candidate = config;
+            var audioState = host.GetPeerPluginState(AudioPlugin);
+            foreach (var property in doc.RootElement.EnumerateObject())
             {
-                return count;
-            }
-        }
-        catch
-        {
-            // Ignore
-        }
-        return 0;
-    }
-
-    private void SyncStateFromConfig()
-    {
-        _state.YyRoomId = _config.YyRoomId;
-        _state.YyPath = _config.YyPath;
-        _state.SteamPath = _config.SteamPath;
-        _state.EnterAudioDevice = _config.EnterAudioDevice;
-        _state.ExitAudioDevice = _config.ExitAudioDevice;
-
-        var peerState = _hostContext?.GetPeerPluginState("ezwin.audio-device");
-        if (peerState.HasValue && peerState.Value.ValueKind == JsonValueKind.Object)
-        {
-            UpdateAudioOutputDevicesFromPeerState(peerState.Value);
-        }
-        else
-        {
-            EnsureConfiguredDevicesInList();
-        }
-    }
-
-    private void UpdateAudioOutputDevicesFromPeerState(JsonElement peerState)
-    {
-        var options = new List<SelectOption>();
-        var seenNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
-        if (peerState.TryGetProperty("outputDevices", out var outProp) && outProp.ValueKind == JsonValueKind.Array)
-        {
-            foreach (var item in outProp.EnumerateArray())
-            {
-                var name = item.TryGetProperty("name", out var n) ? n.GetString() : null;
-                var id = item.TryGetProperty("id", out var idProp) ? idProp.GetString() : name;
-                if (!string.IsNullOrWhiteSpace(name) && seenNames.Add(name))
+                if (property.Value.ValueKind is not (JsonValueKind.String or JsonValueKind.Null))
+                    return CommandResult.Fail("配置值必须为字符串或空值。", "INVALID_ARGUMENTS");
+                var value = property.Value.GetString();
+                if (property.Name == "yyRoomId")
                 {
-                    options.Add(new SelectOption { Label = name, Value = name });
+                    if (!string.IsNullOrEmpty(value) && !IsDigits(value))
+                        return CommandResult.Fail("YY 房间号必须为纯数字字符串。", "INVALID_ARGUMENTS");
+                    candidate = candidate with { YyRoomId = NonEmpty(value) };
+                }
+                else if (property.Name is "enterAudioDevice" or "exitAudioDevice")
+                {
+                    var previous = property.Name == "enterAudioDevice" ? config.EnterAudioDevice : config.ExitAudioDevice;
+                    value = NonEmpty(value);
+                    var endpointId = ResolveEndpoint(audioState, value);
+                    if (value != null && endpointId == null && !string.Equals(value, previous, StringComparison.OrdinalIgnoreCase))
+                        return CommandResult.Fail("请选择当前可用的输出设备。", "DEVICE_NOT_FOUND");
+                    candidate = property.Name == "enterAudioDevice"
+                        ? candidate with { EnterAudioDevice = endpointId ?? value }
+                        : candidate with { ExitAudioDevice = endpointId ?? value };
+                }
+                else
+                {
+                    return CommandResult.Fail("此字段只允许在电脑的插件管理页内配置。", "INVALID_ARGUMENTS");
+                }
+            }
+
+            if (candidate == config) return CommandResult.Ok();
+            try
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                await host.SaveConfigAsync(JsonSerializer.SerializeToElement(candidate), cancellationToken);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+            {
+                host.ReportFault("无法保存电竞设置。", ex);
+                return CommandResult.Fail("电竞设置保存失败；此前保存的设置未变更。", "CONFIG_SAVE_FAILED");
+            }
+
+            lock (_stateLock)
+            {
+                if (_hostContext == host)
+                {
+                    _config = candidate;
+                    PublishConfigState(host.GetPeerPluginState(AudioPlugin));
+                    host.NotifyCatalogChanged();
                 }
             }
         }
-
-        if (!string.IsNullOrWhiteSpace(_config.EnterAudioDevice) && seenNames.Add(_config.EnterAudioDevice))
-        {
-            options.Add(new SelectOption { Label = _config.EnterAudioDevice, Value = _config.EnterAudioDevice });
-        }
-
-        if (!string.IsNullOrWhiteSpace(_config.ExitAudioDevice) && seenNames.Add(_config.ExitAudioDevice))
-        {
-            options.Add(new SelectOption { Label = _config.ExitAudioDevice, Value = _config.ExitAudioDevice });
-        }
-
-        _state.AudioOutputDevices = options;
+        return CommandResult.Ok();
     }
 
-    private void EnsureConfiguredDevicesInList()
-    {
-        var options = new List<SelectOption>();
-        var seenNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+    private static Task<CommandResult> SwitchAudioAsync(IPluginHostContext host, string endpointId, CancellationToken cancellationToken) =>
+        InvokeAsync(host, AudioPlugin, "set_default_output", new { endpointId, roleScope = "all" }, cancellationToken);
 
-        foreach (var opt in _state.AudioOutputDevices)
+    private static Task<CommandResult> InvokeAsync(IPluginHostContext host, string pluginId, string command, object args,
+        CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        return host.InvokeCommandAsync(pluginId, command, JsonSerializer.Serialize(args, InvocationOptions), cancellationToken);
+    }
+
+    private static string? ResolveEndpoint(JsonElement? state, string? value) =>
+        ResolveEndpoint(ReadOutputs(state), value);
+
+    private static string? ResolveEndpoint(List<SelectOption> outputs, string? value)
+    {
+        value = NonEmpty(value);
+        if (value == null) return null;
+        string? byName = null;
+        var ambiguous = false;
+        foreach (var output in outputs)
         {
-            if (!string.IsNullOrWhiteSpace(opt.Value) && seenNames.Add(opt.Value))
+            if (string.Equals(output.Value, value, StringComparison.OrdinalIgnoreCase)) return output.Value;
+            if (string.Equals(output.Label, value, StringComparison.Ordinal))
             {
-                options.Add(opt);
+                ambiguous |= byName != null;
+                byName = output.Value;
             }
         }
-
-        if (!string.IsNullOrWhiteSpace(_config.EnterAudioDevice) && seenNames.Add(_config.EnterAudioDevice))
-        {
-            options.Add(new SelectOption { Label = _config.EnterAudioDevice, Value = _config.EnterAudioDevice });
-        }
-
-        if (!string.IsNullOrWhiteSpace(_config.ExitAudioDevice) && seenNames.Add(_config.ExitAudioDevice))
-        {
-            options.Add(new SelectOption { Label = _config.ExitAudioDevice, Value = _config.ExitAudioDevice });
-        }
-
-        _state.AudioOutputDevices = options;
+        return ambiguous ? null : byName;
     }
 
-    private void PublishState()
+    private static List<SelectOption> ReadOutputs(JsonElement? peerState)
     {
-        _hostContext?.PublishState(_state);
+        var outputs = new List<SelectOption>();
+        if (peerState is not { ValueKind: JsonValueKind.Object } state ||
+            !state.TryGetProperty("outputDevices", out var array) || array.ValueKind != JsonValueKind.Array)
+            return outputs;
+
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var item in array.EnumerateArray())
+        {
+            var id = GetString(item, "id");
+            if (!string.IsNullOrWhiteSpace(id) && id != "none" && seen.Add(id))
+                outputs.Add(new SelectOption { Label = GetString(item, "name") ?? id, Value = id });
+        }
+        return outputs;
     }
+
+    private bool AudioOutputsUnchanged(JsonElement state)
+    {
+        if (state.ValueKind != JsonValueKind.Object || !state.TryGetProperty("outputDevices", out var outputs) ||
+            outputs.ValueKind != JsonValueKind.Array)
+            return _audioOutputs.Count == 0;
+        if (outputs.GetArrayLength() != _audioOutputs.Count) return false;
+
+        var index = 0;
+        foreach (var output in outputs.EnumerateArray())
+        {
+            var previous = _audioOutputs[index++];
+            if (output.ValueKind != JsonValueKind.Object ||
+                !output.TryGetProperty("id", out var id) || id.ValueKind != JsonValueKind.String || !id.ValueEquals(previous.Value) ||
+                !output.TryGetProperty("name", out var name) || name.ValueKind != JsonValueKind.String || !name.ValueEquals(previous.Label))
+                return false;
+        }
+        return true;
+    }
+
+    private void PublishConfigState(JsonElement? peerState, bool publishInitial = false)
+    {
+        _audioOutputs = ReadOutputs(peerState);
+        var outputs = new List<SelectOption>(_audioOutputs);
+        var enter = ResolveEndpoint(outputs, _config.EnterAudioDevice) ?? NonEmpty(_config.EnterAudioDevice);
+        var exit = ResolveEndpoint(outputs, _config.ExitAudioDevice) ?? NonEmpty(_config.ExitAudioDevice);
+        var duplicates = outputs.GroupBy(option => option.Label, StringComparer.Ordinal)
+            .Where(group => group.Count() > 1).Select(group => group.Key).ToHashSet(StringComparer.Ordinal);
+        for (int i = 0; i < outputs.Count; i++)
+        {
+            var option = outputs[i];
+            if (duplicates.Contains(option.Label))
+                outputs[i] = new SelectOption { Value = option.Value, Label = $"{option.Label} ({option.Value})" };
+        }
+        AddConfiguredOption(enter);
+        AddConfiguredOption(exit);
+        if (!publishInitial && _state.YyRoomId == _config.YyRoomId && _state.YyPath == _config.YyPath && _state.SteamPath == _config.SteamPath &&
+            _state.EnterAudioDevice == enter && _state.ExitAudioDevice == exit &&
+            _state.AudioOutputDevices.Select(option => (option.Label, option.Value)).SequenceEqual(outputs.Select(option => (option.Label, option.Value))))
+            return;
+
+        PublishState(_state with
+        {
+            YyRoomId = _config.YyRoomId,
+            YyPath = _config.YyPath,
+            SteamPath = _config.SteamPath,
+            EnterAudioDevice = enter,
+            ExitAudioDevice = exit,
+            AudioOutputDevices = outputs
+        });
+
+        void AddConfiguredOption(string? value)
+        {
+            if (value != null && !outputs.Exists(option => option.Value == value))
+                outputs.Add(new SelectOption { Label = $"未连接：{value}", Value = value });
+        }
+    }
+
+    private void SetStatus(string status, string? action = null)
+    {
+        lock (_stateLock)
+            PublishState(_state with { Status = status, LastAction = action ?? _state.LastAction, LastError = null, FailedStage = null });
+    }
+
+    private CommandResult FailStage(string stage, string message, string code, int? terminatedCount = null)
+    {
+        lock (_stateLock) PublishState(_state with { Status = "error", FailedStage = stage, LastError = message });
+        return terminatedCount.HasValue
+            ? CommandResult.Fail(message, code, new { failedStage = stage, terminatedCount = terminatedCount.Value })
+            : CommandResult.Fail(message, code, new { failedStage = stage });
+    }
+
+    private void PublishState(EsportsModePluginState state)
+    {
+        if (_hostContext == null) return;
+        _state = state;
+        _hostContext.PublishState(state);
+    }
+
+    private static string? GetString(JsonElement? element, string name) =>
+        element is { ValueKind: JsonValueKind.Object } value && value.TryGetProperty(name, out var property) &&
+        property.ValueKind == JsonValueKind.String ? property.GetString() : null;
+
+    private static bool IsDigits(string? value) =>
+        value is { Length: > 0 } && value.All(static digit => digit is >= '0' and <= '9');
+
+    private static string? NonEmpty(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
 }

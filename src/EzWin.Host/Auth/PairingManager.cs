@@ -46,7 +46,7 @@ public class PairingManager : IPairingManager, IDisposable
         _deviceStore = deviceStore;
         _stateHub = stateHub;
         _logger = logger;
-        _cleanupLoopTask = Task.Run(() => RunCleanupLoopAsync(_cts.Token));
+        _cleanupLoopTask = RunCleanupLoopAsync(_cts.Token);
     }
 
     public PairingRequestResponse CreateRequest(string deviceName)
@@ -70,16 +70,8 @@ public class PairingManager : IPairingManager, IDisposable
         _logger.LogInformation("Created pairing request {PairingId} for '{DeviceName}', expires at {ExpiresAt}",
             pairingId, session.DeviceName, expiresAt);
 
-        // PAIR-03: pairing.code_generated MUST only be broadcast to local loopback management subscribers!
-        _stateHub.BroadcastEvent("pairing.code_generated", new
-        {
-            requestId = pairingId,
-            pairingId = pairingId,
-            code = code,
-            deviceName = session.DeviceName,
-            clientType = "mobile",
-            expiresAt = expiresAt
-        }, loopbackOnly: true);
+        // 推送只提示本机重新读取，明文码只由本机管理接口返回。
+        _stateHub.BroadcastEvent("pairing.code_generated", new { pairingId }, loopbackOnly: true);
         return new PairingRequestResponse
         {
             PairingId = pairingId,
@@ -96,38 +88,22 @@ public class PairingManager : IPairingManager, IDisposable
 
         foreach (var session in _sessions.Values)
         {
-            // Determine active/effective status
-            var status = session.Status;
-            if (status != "Cancelled" && status != "Consumed")
+            lock (session)
             {
-                if (now > session.ExpiresAt)
+                RefreshStatus(session, now);
+                list.Add(new AdminPairingRequestDto
                 {
-                    status = "Expired";
-                }
-                else if (session.LockedUntil.HasValue && session.LockedUntil.Value > now)
-                {
-                    status = "Locked";
-                }
-                else
-                {
-                    status = "Pending";
-                }
+                    PairingId = session.PairingId,
+                    DeviceName = session.DeviceName,
+                    Code = session.Code,
+                    Status = session.Status,
+                    CreatedAt = session.CreatedAt,
+                    ExpiresAt = session.ExpiresAt,
+                    SecondsRemaining = (int)Math.Max(0, Math.Ceiling((session.ExpiresAt - now).TotalSeconds)),
+                    FailedAttempts = session.FailedAttempts,
+                    LockedUntil = session.LockedUntil
+                });
             }
-
-            var remaining = (int)Math.Max(0, (session.ExpiresAt - now).TotalSeconds);
-
-            list.Add(new AdminPairingRequestDto
-            {
-                PairingId = session.PairingId,
-                DeviceName = session.DeviceName,
-                Code = session.Code,
-                Status = status,
-                CreatedAt = session.CreatedAt,
-                ExpiresAt = session.ExpiresAt,
-                SecondsRemaining = remaining,
-                FailedAttempts = session.FailedAttempts,
-                LockedUntil = session.LockedUntil
-            });
         }
 
         return list.OrderByDescending(r => r.CreatedAt).ToList();
@@ -142,6 +118,7 @@ public class PairingManager : IPairingManager, IDisposable
             lock (session)
             {
                 // PAIR-10: allow cancelling Pending AND Locked requests
+                RefreshStatus(session, DateTimeOffset.UtcNow);
                 if (session.Status is "Pending" or "Locked")
                 {
                     session.Status = "Cancelled";
@@ -154,7 +131,7 @@ public class PairingManager : IPairingManager, IDisposable
                         pairingId = pairingId,
                         deviceName = session.DeviceName,
                         message = "Pairing request cancelled."
-                    });
+                    }, loopbackOnly: true);
 
                     return true;
                 }
@@ -176,10 +153,10 @@ public class PairingManager : IPairingManager, IDisposable
             };
         }
 
-        var now = DateTimeOffset.UtcNow;
-
         lock (session)
         {
+            var now = DateTimeOffset.UtcNow;
+            RefreshStatus(session, now);
             if (session.Status == "Cancelled")
             {
                 session.Code = string.Empty;
@@ -200,18 +177,8 @@ public class PairingManager : IPairingManager, IDisposable
                 };
             }
 
-            if (now > session.ExpiresAt || session.Status == "Expired")
+            if (session.Status == "Expired")
             {
-                session.Status = "Expired";
-                session.Code = string.Empty; // PAIR-11: wipe plaintext code
-                _stateHub.BroadcastEvent("pairing.expired", new
-                {
-                    requestId = pairingId,
-                    pairingId = pairingId,
-                    deviceName = session.DeviceName,
-                    message = "配对会话已过期。"
-                });
-
                 return new PairingCompletionResult
                 {
                     Status = PairingCompletionStatus.Expired,
@@ -264,7 +231,7 @@ public class PairingManager : IPairingManager, IDisposable
                         deviceName = session.DeviceName,
                         lockedUntil = session.LockedUntil,
                         message = $"输入错误次数过多，已临时锁定 {lockDuration} 秒。"
-                    });
+                    }, loopbackOnly: true);
 
                     return new PairingCompletionResult
                     {
@@ -284,7 +251,7 @@ public class PairingManager : IPairingManager, IDisposable
                     remainingAttempts = remaining,
                     failedAttempts = session.FailedAttempts,
                     message = "配对码无效或不正确。"
-                });
+                }, loopbackOnly: true);
 
                 return new PairingCompletionResult
                 {
@@ -293,10 +260,6 @@ public class PairingManager : IPairingManager, IDisposable
                     ErrorMessage = "配对码无效或不正确。"
                 };
             }
-
-            // Successful pairing!
-            session.Status = "Consumed";
-            session.Code = string.Empty; // PAIR-11: wipe plaintext code immediately
 
             var keyBytes = RandomNumberGenerator.GetBytes(32);
             var deviceKey = Convert.ToHexString(keyBytes).ToLowerInvariant();
@@ -316,6 +279,9 @@ public class PairingManager : IPairingManager, IDisposable
             };
 
             _deviceStore.AddDevice(deviceRecord);
+            // 凭据持久化成功才消费验证码，磁盘故障时可以用同一请求重试。
+            session.Status = "Consumed";
+            session.Code = string.Empty;
             _logger.LogInformation("Successfully paired device '{DeviceName}' ({DeviceId})", session.DeviceName, deviceId);
 
             _stateHub.BroadcastEvent("pairing.succeeded", new
@@ -325,7 +291,8 @@ public class PairingManager : IPairingManager, IDisposable
                 deviceId = deviceId,
                 deviceName = session.DeviceName,
                 message = "设备配对成功。"
-            });
+            }, loopbackOnly: true);
+            _stateHub.BroadcastEvent("device.paired", new { deviceId });
 
             return new PairingCompletionResult
             {
@@ -355,25 +322,37 @@ public class PairingManager : IPairingManager, IDisposable
         }
     }
 
+    private void RefreshStatus(SessionState session, DateTimeOffset now)
+    {
+        if (session.Status is not ("Pending" or "Locked")) return;
+        if (now >= session.ExpiresAt)
+        {
+            session.Status = "Expired";
+            session.Code = string.Empty;
+            _stateHub.BroadcastEvent("pairing.expired", new
+            {
+                requestId = session.PairingId,
+                pairingId = session.PairingId,
+                deviceName = session.DeviceName,
+                message = "配对会话已过期。"
+            }, loopbackOnly: true);
+        }
+        else if (session.LockedUntil <= now)
+        {
+            session.Status = "Pending";
+            session.LockedUntil = null;
+            session.FailedAttempts = 0;
+        }
+    }
+
     private void CheckExpirationsAndPrune(DateTimeOffset now)
     {
         foreach (var session in _sessions.Values)
         {
             lock (session)
             {
-                if ((session.Status is "Pending" or "Locked") && now > session.ExpiresAt)
-                {
-                    session.Status = "Expired";
-                    session.Code = string.Empty; // PAIR-11: wipe plaintext code
-                    _stateHub.BroadcastEvent("pairing.expired", new
-                    {
-                        requestId = session.PairingId,
-                        pairingId = session.PairingId,
-                        deviceName = session.DeviceName,
-                        message = "Pairing request expired."
-                    });
-                }
-                else if (session.Status is "Consumed" or "Cancelled" or "Expired")
+                RefreshStatus(session, now);
+                if (session.Status is "Consumed" or "Cancelled" or "Expired")
                 {
                     session.Code = string.Empty;
                     // Prune historical terminal records after 5 minutes or if too many
