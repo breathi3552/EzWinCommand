@@ -134,14 +134,20 @@ it.each(["write rejected", "corrupt readback"])("PAIR-12/14: %s preserves the ol
     deviceId: "other-device", deviceKey: "previous-test-credential", pairedAt: "", lastConnectedAt: "",
   });
   const write = h.secure.setItemAsync.getMockImplementation()!;
+  const saving = Promise.withResolvers<void>();
   h.secure.setItemAsync.mockImplementation(async (key, data) => {
     if (!data.includes(issued.deviceKey)) return write(key, data);
+    await saving.promise;
     if (fault === "write rejected") throw new Error("Keystore unavailable");
     return write(key, data.replace(issued.deviceKey, "corrupted"));
   });
   h.respond(pc, "pairing/complete", () => Response.json(issued));
   await h.controller.startPairing(pc);
   h.controller.setPairingCode("0123");
+  await finishInput();
+  expect(h.controller.isSubmittingCode).toBe(true);
+  expect(h.controller.canRetrySaving).toBe(false);
+  saving.resolve();
   await finishInput();
 
   expect(h.repo.getState().status).toBe("pairing");

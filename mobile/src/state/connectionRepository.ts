@@ -27,6 +27,7 @@ export type ConnectionStatus = "idle" | "connecting" | "pairing" | "connected" |
 export interface ConnectionState {
   status: ConnectionStatus;
   pairingPhase: PairingPhase["kind"] | null;
+  pairingBusy: boolean;
   session: PairedSession | null;
   catalog: CatalogResponse | null;
   states: Record<string, any>;
@@ -66,6 +67,7 @@ export class ConnectionRepository {
     ...disconnected,
     status: "idle",
     pairingPhase: null,
+    pairingBusy: false,
     errorMessage: null,
     isBackgrounded: false,
   };
@@ -102,7 +104,11 @@ export class ConnectionRepository {
   }
 
   private updateState(partial: Partial<ConnectionState>): void {
-    this.state = { ...this.state, ...partial, pairingPhase: this.pairingAttempt?.phase.kind ?? null };
+    this.state = {
+      ...this.state, ...partial,
+      pairingPhase: this.pairingAttempt?.phase.kind ?? null,
+      pairingBusy: this.pairingAttempt?.submitting ?? false,
+    };
     for (const listener of this.listeners) listener(this.state);
   }
 
@@ -264,9 +270,7 @@ export class ConnectionRepository {
         serverId: result.serverId, serverDisplayName: pending.serverDisplayName, hostUrl: pending.hostUrl,
         deviceId: result.deviceId, deviceKey: result.deviceKey, pairedAt: now, lastConnectedAt: now,
       };
-      attempt.phase = { kind: "save", session };
-      this.updateState({});
-      await this.savePairing(session, signal);
+      await this.savePairing(attempt, session, signal);
     });
   }
 
@@ -274,7 +278,7 @@ export class ConnectionRepository {
     const attempt = this.pairingAttempt;
     if (!attempt || attempt.submitting || attempt.phase.kind !== "save") return;
     const { session } = attempt.phase;
-    await this.runPairingStep(attempt, (signal) => this.savePairing(session, signal));
+    await this.runPairingStep(attempt, (signal) => this.savePairing(attempt, session, signal));
   }
 
   private async runPairingStep(attempt: PairingAttempt, run: (signal: AbortSignal) => Promise<void>): Promise<void> {
@@ -284,18 +288,19 @@ export class ConnectionRepository {
     try {
       await run(signal);
     } catch (error) {
+      attempt.submitting = false;
       if (!signal.aborted) this.updateState({ errorMessage: error instanceof Error ? error.message : "配对失败" });
       throw error;
-    } finally {
-      attempt.submitting = false;
     }
   }
 
-  private async savePairing(session: PairedSession, signal: AbortSignal): Promise<void> {
+  private async savePairing(attempt: PairingAttempt, session: PairedSession, signal: AbortSignal): Promise<void> {
     // PAIR-13: no page cancellation between verifying the code and committing its credentials.
     try {
       await this.sessionStore.saveSession(session);
     } catch {
+      // 首次写入期间仍显示配对进度，只有保存失败才提供重试。
+      attempt.phase = { kind: "save", session };
       throw new Error("电脑已授予本次配对的访问授权，但手机无法保存配对信息。请重试保存，无需再次输入配对码。");
     }
     if (signal.aborted) return;

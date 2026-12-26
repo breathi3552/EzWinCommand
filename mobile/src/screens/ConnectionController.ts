@@ -28,7 +28,9 @@ export class ConnectionController {
   public errorMessage: string | null = null;
   public discoveryMessage: string | null = null;
   public isLoading = false;
-  public isSubmittingCode = false;
+  public get isSubmittingCode(): boolean {
+    return this.connectionRepo.getState().pairingBusy;
+  }
   public pairingExpired = false;
   public isPairingLocked = false;
   private pairingPhase: ConnectionState["pairingPhase"] = null;
@@ -115,7 +117,6 @@ export class ConnectionController {
     for (const unsub of this.unsubs) unsub();
     this.unsubs.length = 0;
     this.discoveryClient.stopDiscovery();
-    this.isSubmittingCode = false;
     this.pairingPhase = null;
     this.resetPairingInput();
   }
@@ -212,46 +213,32 @@ export class ConnectionController {
     const code = this.pairingCode;
     this.lastSubmittedCode = code;
     const selection = this.targetSelection;
-    await this.runPairingAction(async () => {
-      try {
-        await this.connectionRepo.submitPairingCode(code);
-      } catch (error) {
-        if (selection !== this.targetSelection || !(error instanceof ApiError) || error.status !== 429) return;
-        const body = error.errorBody as { lockedUntil?: string } | undefined;
-        const until = Date.parse(body?.lockedUntil ?? "");
-        const waitMs = Number.isFinite(until) ? Math.max(0, until - Date.now()) : 30000;
-        this.isPairingLocked = true;
-        this.errorMessage = `错误次数过多，配对已被锁定，请在 ${Math.ceil(waitMs / 1000)} 秒后重试。`;
-        this.unlockTimer = setTimeout(() => {
-          this.isPairingLocked = false;
-          this.pairingCode = "";
-          this.lastSubmittedCode = "";
-          this.errorMessage = null;
-          this.notify();
-        }, waitMs);
-      }
-    });
+    try {
+      await this.connectionRepo.submitPairingCode(code);
+    } catch (error) {
+      if (selection !== this.targetSelection || !(error instanceof ApiError) || error.status !== 429) return;
+      const body = error.errorBody as { lockedUntil?: string } | undefined;
+      const until = Date.parse(body?.lockedUntil ?? "");
+      const waitMs = Number.isFinite(until) ? Math.max(0, until - Date.now()) : 30000;
+      this.isPairingLocked = true;
+      this.errorMessage = `错误次数过多，配对已被锁定，请在 ${Math.ceil(waitMs / 1000)} 秒后重试。`;
+      this.unlockTimer = setTimeout(() => {
+        this.isPairingLocked = false;
+        this.pairingCode = "";
+        this.lastSubmittedCode = "";
+        this.errorMessage = null;
+        this.notify();
+      }, waitMs);
+      this.notify();
+    }
   }
 
   public async retrySave(): Promise<void> {
     if (!this.canRetrySaving || this.isSubmittingCode) return;
-    await this.runPairingAction(() => this.connectionRepo.retrySave());
-  }
-
-  private async runPairingAction(action: () => Promise<void>): Promise<void> {
-    const selection = this.targetSelection;
-    this.isSubmittingCode = true;
-    this.errorMessage = null;
-    this.notify();
     try {
-      await action();
+      await this.connectionRepo.retrySave();
     } catch {
       // The repository publishes save errors without returning to the code phase.
-    } finally {
-      if (selection === this.targetSelection) {
-        this.isSubmittingCode = false;
-        this.notify();
-      }
     }
   }
 
