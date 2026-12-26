@@ -34,10 +34,7 @@ public static class PluginPackages
     {
         // Never leave a staged update behind to be installed on the next startup.
         DeleteDirectoryRobust(dir + StagingSuffix);
-        if (!Directory.Exists(dir)) return;
-        var quarantine = dir + DeleteSuffix;
-        Directory.Move(dir, quarantine);
-        DeleteDirectoryRobust(quarantine);
+        DeleteDirectoryRobust(dir);
     }
 
     internal static string CreateImportDirectory(string rootDir) =>
@@ -97,20 +94,38 @@ public static class PluginPackages
 
         foreach (var dir in packages)
         {
+            var backup = dir + BackupSuffix;
             try
             {
-                var backup = dir + BackupSuffix;
                 if (Directory.Exists(backup))
                 {
                     if (Directory.Exists(dir)) DeleteDirectoryRobust(backup);
                     else Directory.Move(backup, dir);
                 }
-                DeleteDirectoryRobust(dir + DeleteSuffix);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // 未清理的备份留待下次启动，不阻止卸载。
+            }
 
+            var quarantine = dir + DeleteSuffix;
+            try
+            {
+                DeleteDirectoryRobust(quarantine);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // 隔离目录不参与加载，清理失败不影响新版本。
+            }
+
+            try
+            {
                 switch (GetPendingChange(dir))
                 {
                     case PendingPackageChange.Uninstall:
-                        RemovePackage(dir);
+                        DeleteDirectoryRobust(dir + StagingSuffix);
+                        Directory.Move(dir, quarantine);
+                        DeleteDirectoryRobust(quarantine);
                         break;
                     case PendingPackageChange.Update:
                         ReplaceDirectory(dir + StagingSuffix, dir, backup);

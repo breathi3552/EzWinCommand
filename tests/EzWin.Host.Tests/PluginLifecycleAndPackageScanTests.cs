@@ -50,6 +50,10 @@ public class PluginLifecycleAndPackageScanTests
         Assert.True(update["restartRequired"]!.GetValue<bool>());
         Assert.Equal("1.0.0", Assert.Single(await CatalogAsync(before))!["version"]!.GetValue<string>());
 
+        // 上次卸载留下的文件仍被占用，不应阻止新版本生效。
+        var quarantine = Directory.CreateDirectory(Path.Combine(host.TempPluginsDir, A + ".deleting"));
+        using var locked = File.Create(Path.Combine(quarantine.FullName, "in-use"));
+
         host.Restart();
         using var after = host.CreateLoopbackClient();
         Assert.Equal("2.0.0", Assert.Single(await CatalogAsync(after))!["version"]!.GetValue<string>());
