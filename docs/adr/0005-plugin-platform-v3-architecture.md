@@ -1,9 +1,21 @@
-# 采用插件驱动的 v3 平台架构、统一长等待命令模型与 11 通用声明式 UI 原语
+# 由可信插件提供能力，双端共用控制协议
 
-- **状态：** Accepted（Supersedes [ADR-0002](0002-http-task-polling-for-long-commands.md)，Extends [ADR-0001](0001-per-device-credentials.md)、[ADR-0003](0003-single-mta-thread-for-windows-media.md)、[ADR-0004](0004-snapshot-and-sse-media-sync.md)）
+把每项 Windows 能力分别写进宿主、桌面端和手机端，会让一次功能扩展依赖三端同步发布。v3 将业务交给插件，宿主统一负责授权、插件生命周期、命令调度和状态分发。
 
-EzWinCommand v3 将服务端内核收敛为对具体业务零感知的通用插件宿主（`EzWin.Host`），所有自动化能力（媒体、音频、OLED 护屏、应用启动与电竞模式）均实现 `EzWin.PluginAbstractions` 契约并通过独立 `AssemblyLoadContext` 加载；命令执行统一采用服务端等待完成直接返回 `CommandResult` 的单一同步语义（`CancellationToken` 仅绑定命令自身超时与宿主停机，不绑定客户端 HTTP `RequestAborted`）；状态同步采用 `GET /api/v3/state` 全局快照与 `GET /api/v3/events` 单条多路复用 SSE 流；双端 UI 统一由 11 个通用声明式原语（3 个容器 `Section`/`Row`/`Column`、3 个展示组件 `Text`/`Image`/`Progress`、5 个交互组件 `Button`/`Input`/`Switch`/`Select`/`Slider`）动态组合渲染。相比旧版硬编码路由与 202 任务轮询双轨制，该设计消除了客户端轮询状态机复杂度与插件专属卡片耦合，使新增或更新插件无需重编宿主或发版移动端。
+## 插件边界
 
-## Consequences
+插件在宿主进程内运行，各自加载私有依赖，共享插件契约。相比为每个插件启动进程，这样减少了常驻开销和跨进程通信，但只能隔离依赖版本，无法防止恶意代码或进程级崩溃。因此只加载本机信任的插件。
 
-所有插件必须严格只依赖 `EzWin.PluginAbstractions`，复合插件（如 `ezwin.esports-mode`）必须通过 `IPluginHostContext.InvokeCommandAsync` 跨插件调度能力。插件代码目录（`plugins/<id>/`）与本机持久化配置（`%LocalAppData%\EzWinCommand\data\config\<id>.json`）物理分离；新插件导入与启停支持运行期零重启生效，已加载插件的覆盖更新与卸载通过 `.staging` / `.pending-delete` 配合 `IHostRestartCoordinator` 秒级自重启完成安全替换。
+复合插件通过宿主调用其他插件的命令，沿用相同的参数校验和可用性检查。例如，电竞模式组合音频切换和应用控制，无需复制两者的 Windows 实现。
+
+每个插件负责自己使用的系统资源。媒体和音频可以独立启停，各自管理监听、回调和释放时机。此约定取代 ADR-0003 要求两者共用单一 Windows 多线程单元（MTA）线程的做法。
+
+## 命令与状态
+
+**命令直接返回最终结果。** ADR-0002 的任务轮询允许客户端断线后查询结果，但要求双方维护任务的所有权、状态和过期规则。v3 取消这套额外协议。宿主受理后，执行期限独立于请求连接；客户端断线可能收不到最终结果，不能据此判断失败或自动重复执行。
+
+**状态通过快照与事件流同步。** ADR-0004 的媒体专用方案扩展到全部插件。客户端读取当前快照，再通过一条服务端推送事件流（SSE）接收变化，避免定时查询未变化的状态。连接恢复时重新校准快照，不依赖客户端收到每一条中间事件。
+
+## 双端界面
+
+插件声明可用命令、参数和状态绑定，桌面与手机用各自的原生控件呈现。使用现有控件的插件可以独立发布；新增控件类型仍需要客户端支持。客户端不下载或运行插件提供的界面代码。
