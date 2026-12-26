@@ -2,7 +2,7 @@
 
 所有分支统一使用 [GitHub Issues](https://github.com/breathi3552/EzWinCommand/issues) 追踪任务。重构分支已提前完成切换，不再维护本地工单或决策地图。
 
-创建前检查是否已有相同事项。分诊按[标签约定](triage-labels.md)执行。已确认的产品行为与架构取舍记录在[产品契约与架构决策](../adr/README.md)。
+创建前检查是否已有相同事项。分诊按[标签约定](triage-labels.md)执行。已确认的产品行为写入[产品契约](../product.md)，架构取舍记录在[架构决策](../adr/README.md)中。
 
 ## 操作授权
 

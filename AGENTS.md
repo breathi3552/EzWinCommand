@@ -1,7 +1,7 @@
 # EzWinCommand
 
 讨论架构或准备实现时，先读取 `docs/architecture.md`，区分已确定、初步共识、建议与待设计。
-确定功能范围、修改产品行为或审阅架构决策前，读取 `docs/adr/README.md`。
+确定功能范围或修改产品行为前，读取 `docs/product.md`。审阅架构决策前，沿 `docs/adr/README.md` 查阅相关 ADR。
 
 ## Agent skills
 

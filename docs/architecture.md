@@ -1,6 +1,6 @@
 # EzWinCommand 架构地图
 
-Windows 宿主管理授权、插件和状态。桌面管理端与 Android 通过同一套控制协议使用插件。产品范围与选型理由见[产品契约和架构决策](adr/README.md)，业务用词见[领域索引](../GLOSSARY-MAP.md)。
+Windows 宿主管理授权、插件和状态。桌面管理端与 Android 通过同一套控制协议使用插件。产品范围见[产品契约](product.md)，选型理由见[架构决策](adr/README.md)，业务用词见[领域索引](../GLOSSARY-MAP.md)。
 
 ## 运行边界
 

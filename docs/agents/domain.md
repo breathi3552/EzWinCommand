@@ -6,7 +6,8 @@
 - GLOSSARY：领域术语、定义、关系与排除项。
 - ADR：已确认且具有实际权衡的架构决策。
 - `docs/architecture.md`：当前架构方向与选型状态。
-- `docs/adr/README.md`：当前产品契约与架构决策索引。
+- [产品契约](../product.md)：确认功能范围和用户可见行为。
+- [架构决策索引](../adr/README.md)：按主题查阅已确认的取舍。
 - [GitHub Issues](issue-tracker.md)：讨论、候选方案、调查与工单。
 
 命名领域概念前，读取索引和相关词汇表。
