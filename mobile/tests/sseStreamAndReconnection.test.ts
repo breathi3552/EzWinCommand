@@ -84,7 +84,7 @@ function control(reply?: HttpReply, secureStore = new InMemorySecureKeyValueStor
   });
   const dashboard = new ControlDashboardController(repo);
   const closeCards = dashboard.openCards();
-  onTestFinished(() => { closeCards(); repo.destroy(); });
+  onTestFinished(() => { dashboard.destroy(); repo.destroy(); });
   return { store, repo, dashboard, closeCards };
 }
 
@@ -368,11 +368,17 @@ describe("remote control session recovery", () => {
   });
 
   it("retains the last state on a failed manual refresh and lets the user try again", async () => {
-    let reply = Response.json(snapshot(4, 35));
-    const { repo, dashboard } = control(({ pathname }) => pathname === "/api/v3/state" ? reply : undefined);
+    const failed = Promise.withResolvers<Response>();
+    let reply: Response | Promise<Response> = Response.json(snapshot(4, 35));
+    const { repo, dashboard, closeCards } = control(({ pathname }) => pathname === "/api/v3/state" ? reply : undefined);
     await repo.connectWithSession(pc);
-    reply = Response.json({ message: "服务暂时不可用" }, { status: 503 });
-    await dashboard.refreshAll();
+    reply = failed.promise;
+    const refresh = dashboard.refreshAll();
+    closeCards();
+    onTestFinished(dashboard.openCards());
+    expect(dashboard.isRefreshing).toBe(true);
+    failed.resolve(Response.json({ message: "服务暂时不可用" }, { status: 503 }));
+    await refresh;
     expect(dashboard).toMatchObject({ isRefreshing: false, errorMessage: expect.any(String) });
     expect(repo.getState()).toMatchObject(snapshot(4, 35));
 

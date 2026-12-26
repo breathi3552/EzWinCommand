@@ -78,6 +78,7 @@ describe("Host-declared audio controls", () => {
         close();
       }
     } finally {
+      dashboard.destroy();
       repo.destroy();
       stream.close();
       vi.useRealTimers();

@@ -27,6 +27,7 @@ export class ControlDashboardController {
   private repoState: ConnectionState;
   private onChange?: () => void;
   private closeCards?: () => void;
+  private unsubscribe?: () => void;
   private dismissedRepoError: string | null = null;
   private actionError: string | null = null;
   private refreshOperation?: object;
@@ -69,27 +70,33 @@ export class ControlDashboardController {
 
   public openCards(onChange?: () => void): () => void {
     this.closeCards?.();
-    this.onChange = onChange;
-    let opening = true;
-    const unsubscribe = this.connectionRepo.subscribe((state) => {
-      this.syncCards(state, opening);
-      opening = false;
-      onChange?.();
+    // 刷新和错误属于当前授权，离开控制页时只停用卡片。
+    this.unsubscribe ??= this.connectionRepo.subscribe((state) => {
+      this.syncCards(state);
+      this.onChange?.();
     });
     const close = () => {
       if (this.closeCards !== close) return;
       this.closeCards = undefined;
       this.onChange = undefined;
-      unsubscribe();
       this.retireCards();
-      this.refreshOperation = undefined;
-      this.isRefreshing = false;
     };
     this.closeCards = close;
+    this.onChange = onChange;
+    this.syncCards(this.repoState, true);
+    onChange?.();
     return close;
   }
 
-  private syncCards(state: ConnectionState, opening: boolean): void {
+  public destroy(): void {
+    this.closeCards?.();
+    this.unsubscribe?.();
+    this.unsubscribe = undefined;
+    this.refreshOperation = undefined;
+    this.isRefreshing = false;
+  }
+
+  private syncCards(state: ConnectionState, opening = false): void {
     const previous = this.repoState;
     const session = state.session;
     const authorizationChanged = previous.session?.serverId !== session?.serverId ||
@@ -103,6 +110,7 @@ export class ControlDashboardController {
       this.isRefreshing = false;
     }
     if (previous.errorMessage !== state.errorMessage) this.dismissedRepoError = null;
+    if (!this.closeCards) return;
 
     if (scopeChanged) this.retireCards();
     if (opening || scopeChanged || previous.catalog !== state.catalog) {
