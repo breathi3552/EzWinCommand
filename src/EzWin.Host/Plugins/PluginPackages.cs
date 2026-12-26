@@ -1,109 +1,126 @@
 using System.Text.Json;
+using EzWin.Host.Storage;
 using EzWin.PluginAbstractions;
 
 namespace EzWin.Host.Plugins;
 
-public static class PluginPackageScanner
+internal enum PendingPackageChange { None, Update, Uninstall }
+
+public static class PluginPackages
 {
-    internal const string StagingSuffix = ".staging";
+    private const string StagingSuffix = ".staging";
     private const string BackupSuffix = ".previous";
     private const string DeleteSuffix = ".deleting";
-    internal const string PendingDeleteMarker = ".pending-delete";
+    private const string PendingDeleteMarker = ".pending-delete";
     private static readonly JsonSerializerOptions ManifestJsonOptions = new() { PropertyNameCaseInsensitive = true };
-    private static readonly Version HostVersion = typeof(PluginPackageScanner).Assembly.GetName().Version!;
+    private static readonly Version HostVersion = typeof(PluginPackages).Assembly.GetName().Version!;
+
+    private static string DeleteMarker(string dir) => Path.Combine(dir, PendingDeleteMarker);
+
+    internal static bool IsPendingDelete(string dir) => File.Exists(DeleteMarker(dir));
+
+    internal static bool HasStagingUpdate(string dir) => Directory.Exists(dir + StagingSuffix);
+
+    private static PendingPackageChange GetPendingChange(string dir)
+    {
+        if (IsPendingDelete(dir)) return PendingPackageChange.Uninstall;
+        return HasStagingUpdate(dir) ? PendingPackageChange.Update : PendingPackageChange.None;
+    }
+
+    internal static void MarkForUninstall(string dir) =>
+        AtomicFileWriter.WriteAllText(DeleteMarker(dir), DateTime.UtcNow.ToString("O"));
+
+    internal static void RemovePackage(string dir)
+    {
+        // Never leave a staged update behind to be installed on the next startup.
+        DeleteDirectoryRobust(dir + StagingSuffix);
+        if (!Directory.Exists(dir)) return;
+        var quarantine = dir + DeleteSuffix;
+        Directory.Move(dir, quarantine);
+        DeleteDirectoryRobust(quarantine);
+    }
+
+    internal static string CreateImportDirectory(string rootDir) =>
+        Directory.CreateDirectory(Path.Combine(rootDir, ".import-" + Guid.NewGuid().ToString("N"))).FullName;
+
+    internal static PendingPackageChange InstallOrStage(
+        string sourceDir, string targetDir, string tempDir, bool alreadyKnown)
+    {
+        if (IsPendingDelete(targetDir))
+        {
+            throw new InvalidDataException("插件正在等待卸载，请在后台服务重启后重新导入。");
+        }
+
+        if (!alreadyKnown && !Directory.Exists(targetDir))
+        {
+            Directory.Move(sourceDir, targetDir);
+            return PendingPackageChange.None;
+        }
+
+        // The import's temporary directory owns any superseded stage.
+        ReplaceDirectory(sourceDir, targetDir + StagingSuffix, Path.Combine(tempDir, "previous"));
+        return PendingPackageChange.Update;
+    }
+
+    private static void ReplaceDirectory(string source, string target, string backup)
+    {
+        var hadTarget = Directory.Exists(target);
+        if (hadTarget) Directory.Move(target, backup);
+        try
+        {
+            Directory.Move(source, target);
+        }
+        catch when (hadTarget)
+        {
+            Directory.Move(backup, target);
+            throw;
+        }
+    }
+
+    private static bool IsMaintenanceSuffix(ReadOnlySpan<char> suffix) =>
+        suffix.Equals(StagingSuffix, StringComparison.OrdinalIgnoreCase) ||
+        suffix.Equals(BackupSuffix, StringComparison.OrdinalIgnoreCase) ||
+        suffix.Equals(DeleteSuffix, StringComparison.OrdinalIgnoreCase);
 
     public static void ApplyPreStartupMaintenance(string rootDir)
     {
-        if (!Directory.Exists(rootDir))
+        if (!Directory.Exists(rootDir)) return;
+
+        // Snapshot before renaming: a package may exist only as a backup or a staged override.
+        var packages = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var dir in Directory.EnumerateDirectories(rootDir))
         {
-            return;
+            var suffix = Path.GetExtension(dir.AsSpan());
+            var mainDir = IsMaintenanceSuffix(suffix) ? dir[..^suffix.Length] : dir;
+            if (IsValidPluginId(Path.GetFileName(mainDir))) packages.Add(mainDir);
         }
 
-        // Resolve an interrupted swap before discovering a single package. A rename
-        // keeps the previous package intact until its replacement is in place.
-        foreach (var backupDir in Directory.GetDirectories(rootDir, "*" + BackupSuffix))
+        foreach (var dir in packages)
         {
-            var mainDir = backupDir[..^BackupSuffix.Length];
-            if (!IsValidPluginId(Path.GetFileName(mainDir))) continue;
             try
             {
-                if (!Directory.Exists(mainDir))
+                var backup = dir + BackupSuffix;
+                if (Directory.Exists(backup))
                 {
-                    Directory.Move(backupDir, mainDir);
+                    if (Directory.Exists(dir)) DeleteDirectoryRobust(backup);
+                    else Directory.Move(backup, dir);
                 }
-                else
+                DeleteDirectoryRobust(dir + DeleteSuffix);
+
+                switch (GetPendingChange(dir))
                 {
-                    DeleteDirectoryRobust(backupDir);
+                    case PendingPackageChange.Uninstall:
+                        RemovePackage(dir);
+                        break;
+                    case PendingPackageChange.Update:
+                        ReplaceDirectory(dir + StagingSuffix, dir, backup);
+                        DeleteDirectoryRobust(backup);
+                        break;
                 }
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                // Leave the backup for the next startup.
-            }
-        }
-
-        foreach (var deleteDir in Directory.GetDirectories(rootDir, "*" + DeleteSuffix))
-        {
-            if (!IsValidPluginId(Path.GetFileName(deleteDir[..^DeleteSuffix.Length]))) continue;
-            try
-            {
-                DeleteDirectoryRobust(deleteDir);
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                // A quarantined directory stays out of discovery even if cleanup fails.
-            }
-        }
-
-        foreach (var mainDir in Directory.GetDirectories(rootDir))
-        {
-            if (!IsValidPluginId(Path.GetFileName(mainDir)) || !File.Exists(Path.Combine(mainDir, PendingDeleteMarker))) continue;
-            try
-            {
-                // A later uninstall supersedes a previously staged update.
-                DeleteDirectoryRobust(mainDir + StagingSuffix);
-                var deleteDir = mainDir + DeleteSuffix;
-                Directory.Move(mainDir, deleteDir);
-                DeleteDirectoryRobust(deleteDir);
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                // Keep the marker or the quarantine name so the package stays unavailable.
-            }
-        }
-
-        foreach (var stagingDir in Directory.GetDirectories(rootDir, "*" + StagingSuffix))
-        {
-            var mainDir = stagingDir[..^StagingSuffix.Length];
-            if (!IsValidPluginId(Path.GetFileName(mainDir)) || File.Exists(Path.Combine(mainDir, PendingDeleteMarker))) continue;
-            var backupDir = mainDir + BackupSuffix;
-            var movedOldPackage = false;
-            try
-            {
-                if (Directory.Exists(mainDir))
-                {
-                    Directory.Move(mainDir, backupDir);
-                    movedOldPackage = true;
-                }
-
-                try
-                {
-                    Directory.Move(stagingDir, mainDir);
-                }
-                catch when (movedOldPackage)
-                {
-                    Directory.Move(backupDir, mainDir);
-                    throw;
-                }
-
-                if (movedOldPackage)
-                {
-                    DeleteDirectoryRobust(backupDir);
-                }
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                // A failed swap leaves the old package or its recoverable backup.
+                // Keep interrupted changes recoverable without blocking other plugins.
             }
         }
     }
@@ -129,9 +146,7 @@ public static class PluginPackageScanner
     internal static bool IsValidPluginId(string id)
     {
         if (string.IsNullOrEmpty(id) || !char.IsAsciiLetterOrDigit(id[0]) || id.EndsWith('.') ||
-            id.EndsWith(StagingSuffix, StringComparison.OrdinalIgnoreCase) ||
-            id.EndsWith(BackupSuffix, StringComparison.OrdinalIgnoreCase) ||
-            id.EndsWith(DeleteSuffix, StringComparison.OrdinalIgnoreCase) ||
+            IsMaintenanceSuffix(Path.GetExtension(id.AsSpan())) ||
             id.Equals("host", StringComparison.OrdinalIgnoreCase))
         {
             return false;
@@ -199,7 +214,7 @@ public static class PluginPackageScanner
         foreach (var subDir in Directory.EnumerateDirectories(rootDir))
         {
             var id = Path.GetFileName(subDir);
-            if (!IsValidPluginId(id) || File.Exists(Path.Combine(subDir, PendingDeleteMarker))) continue;
+            if (!IsValidPluginId(id) || IsPendingDelete(subDir)) continue;
             var manifestFile = Path.Combine(subDir, "plugin.json");
             if (!File.Exists(manifestFile)) continue;
 

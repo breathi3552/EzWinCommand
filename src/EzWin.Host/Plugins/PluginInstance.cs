@@ -29,8 +29,6 @@ public class PluginInstance
     public bool IsBundled { get; set; }
     public string Status { get; set; } = "Ready";
     public string? FaultReason { get; set; }
-    public bool HasStagingUpdate { get; set; }
-    public bool IsPendingDelete { get; set; }
 
     internal Task<CommandResult>? TryStartCommand(
         CommandDescriptor command, Func<Task<CommandResult>> execute, out bool enabled)

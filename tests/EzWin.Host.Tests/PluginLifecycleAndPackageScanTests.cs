@@ -58,6 +58,18 @@ public class PluginLifecycleAndPackageScanTests
     }
 
     [Fact]
+    public async Task InterruptedReplacementRestoresThePreviousPackageWhenNoNewVersionRemains()
+    {
+        using var host = new TestHostFixture();
+        var installed = host.DeployPlugin(A);
+        Directory.Move(installed, installed + ".previous");
+
+        using var desktop = host.CreateLoopbackClient();
+        Assert.Equal("1.0.0", Assert.Single(await CatalogAsync(desktop))!["version"]!.GetValue<string>());
+        await AssertEchoAsync(desktop);
+    }
+
+    [Fact]
     public async Task BundledPluginsStayAvailableButAnUninstalledExternalPluginDoesNotReturn()
     {
         using var fixture = new TestHostFixture();
@@ -65,19 +77,29 @@ public class PluginLifecycleAndPackageScanTests
         // Use a separate host data root so the bundled package is outside its writable plugin directory.
         using var host = new TestHostFixture(new Dictionary<string, string?> { ["Plugins:BundledDirectory"] = bundledRoot });
         fixture.DeployPlugin(B, Path.Combine(bundledRoot, B));
-        var external = host.DeployPlugin(A);
+        host.DeployPlugin(A);
         using var before = host.CreateLoopbackClient();
         using var bundled = await before.PostAsync($"{Admin}/{B}/uninstall", null);
         Assert.Equal(HttpStatusCode.BadRequest, bundled.StatusCode);
         await AssertAdditionAsync(before);
 
         await AssertEchoAsync(before);
+        var update = await ImportAsync(before, fixture.DeployPlugin(A));
+        Assert.True(update["restartRequired"]!.GetValue<bool>());
+        var staged = await AdminPluginAsync(before, A);
+        Assert.True(staged["hasStagingUpdate"]!.GetValue<bool>());
+        Assert.False(staged["isPendingDelete"]!.GetValue<bool>());
+
         using var removed = await before.PostAsync($"{Admin}/{A}/uninstall", null);
         Assert.True((await removed.JsonAsync())["restartRequired"]!.GetValue<bool>());
-        Assert.Equal(B, Assert.Single(await CatalogAsync(before))!["id"]!.GetValue<string>());
+        var pending = await AdminPluginAsync(before, A);
+        Assert.True(pending["isPendingDelete"]!.GetValue<bool>());
+        Assert.True(pending["hasStagingUpdate"]!.GetValue<bool>());
+        await AssertDisabledAsync(before);
+
         host.Restart();
         using var after = host.CreateLoopbackClient();
-        Assert.False(Directory.Exists(external));
+        Assert.Empty(Directory.EnumerateDirectories(host.TempPluginsDir));
         Assert.Equal(B, Assert.Single(await CatalogAsync(after))!["id"]!.GetValue<string>());
         await AssertAdditionAsync(after);
     }
@@ -140,8 +162,7 @@ public class PluginLifecycleAndPackageScanTests
         host.DeployPlugin(B);
         using var desktop = host.CreateLoopbackClient();
         Assert.Equal(B, Assert.Single(await CatalogAsync(desktop))!["id"]!.GetValue<string>());
-        var admin = (await desktop.GetFromJsonAsync<JsonNode>(Admin))!["plugins"]!.AsArray();
-        var failed = Assert.Single(admin, plugin => plugin!["id"]!.GetValue<string>() == A)!;
+        var failed = await AdminPluginAsync(desktop, A);
         Assert.Equal("Faulted", failed["status"]!.GetValue<string>());
         using var notCallable = await desktop.PluginCommandAsync(A, "echo", """{"message":"check"}""");
         Assert.Equal("PLUGIN_DISABLED", (await notCallable.JsonAsync(HttpStatusCode.BadRequest))["errorCode"]!.GetValue<string>());
@@ -156,6 +177,12 @@ public class PluginLifecycleAndPackageScanTests
         using var upload = new StreamContent(zip);
         using var response = await client.PostAsync(Admin + "/import", upload);
         return await response.JsonAsync();
+    }
+
+    private static async Task<JsonNode> AdminPluginAsync(HttpClient client, string id)
+    {
+        var plugins = (await client.GetFromJsonAsync<JsonNode>(Admin))!["plugins"]!.AsArray();
+        return Assert.Single(plugins, plugin => plugin!["id"]!.GetValue<string>() == id)!;
     }
 
     private static async Task<JsonArray> CatalogAsync(HttpClient client) =>

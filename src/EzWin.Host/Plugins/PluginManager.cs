@@ -84,7 +84,7 @@ public class PluginManager : IHostedService
     {
         var userDir = GetPluginsDirectory();
         Directory.CreateDirectory(userDir);
-        var userPlugins = PluginPackageScanner.Scan(userDir, isBundled: false, LogInvalidManifest);
+        var userPlugins = PluginPackages.Scan(userDir, isBundled: false, LogInvalidManifest);
         userPlugins.RemoveAll(p => !IsAllowedPluginId(p.Manifest.Id));
 
         if (!ShouldIncludeBundledPlugins())
@@ -94,7 +94,7 @@ public class PluginManager : IHostedService
 
         var bundledDir = GetBundledPluginsDirectory();
         var bundledPlugins = Directory.Exists(bundledDir)
-            ? PluginPackageScanner.Scan(bundledDir, isBundled: true, LogInvalidManifest)
+            ? PluginPackages.Scan(bundledDir, isBundled: true, LogInvalidManifest)
             : new List<(string PluginDir, PluginManifest Manifest, bool IsBundled)>();
 
         var discovered = new List<(string PluginDir, PluginManifest Manifest, bool IsBundled)>(userPlugins);
@@ -126,7 +126,7 @@ public class PluginManager : IHostedService
         _logger.LogWarning(ex, "Invalid plugin manifest at '{Path}'", path);
 
     private static bool IsAllowedPluginId(string id) =>
-        PluginPackageScanner.IsValidPluginId(id) &&
+        PluginPackages.IsValidPluginId(id) &&
         !id.StartsWith("test.", StringComparison.OrdinalIgnoreCase);
 
     public string GetConfigDirectory() => HostStoragePaths.ResolveConfigDirectory(_options);
@@ -175,7 +175,7 @@ public class PluginManager : IHostedService
             Directory.CreateDirectory(scanDir);
             if (!_started)
             {
-                PluginPackageScanner.ApplyPreStartupMaintenance(scanDir);
+                PluginPackages.ApplyPreStartupMaintenance(scanDir);
                 _started = true;
                 StartWatcher(scanDir);
             }
@@ -272,7 +272,7 @@ public class PluginManager : IHostedService
         {
             cancellationToken.ThrowIfCancellationRequested();
             var previous = GetPlugin(manifest.Id);
-            if (previous?.Plugin != null || previous?.IsPendingDelete == true) continue;
+            if (previous?.Plugin != null) continue;
 
             try
             {
@@ -405,7 +405,7 @@ public class PluginManager : IHostedService
         {
             throw new InvalidDataException("Plugin id is not allowed in this directory.");
         }
-        var entryAssemblyPath = PluginPackageScanner.ValidatePackage(pluginDir, manifest);
+        var entryAssemblyPath = PluginPackages.ValidatePackage(pluginDir, manifest);
 
         var loadContext = new PluginLoadContext(entryAssemblyPath);
         try
@@ -494,15 +494,17 @@ public class PluginManager : IHostedService
 
     public IReadOnlyCollection<PluginInstance> GetAllPlugins() => _plugins.Values.ToList();
 
+    private static string UserPackageDirectory(string rootDir, string pluginId, PluginInstance? existing) =>
+        existing is { IsBundled: false } ? existing.PluginDir : Path.Combine(rootDir, pluginId);
+
     public AdminPluginListResponse GetAdminPlugins()
     {
         var list = new List<AdminPluginItemDto>();
         var userPluginsDirectory = GetPluginsDirectory();
         foreach (var inst in _plugins.Values)
         {
-            var isPendingDelete = File.Exists(Path.Combine(inst.PluginDir, PluginPackageScanner.PendingDeleteMarker));
             var manifest = inst.Manifest;
-            var hasStagingUpdate = Directory.Exists(Path.Combine(userPluginsDirectory, manifest.Id + PluginPackageScanner.StagingSuffix));
+            var userDir = UserPackageDirectory(userPluginsDirectory, manifest.Id, inst);
 
             list.Add(new AdminPluginItemDto
             {
@@ -513,8 +515,8 @@ public class PluginManager : IHostedService
                 Status = inst.Status,
                 IsEnabled = inst.IsEnabled,
                 IsBundled = inst.IsBundled,
-                IsPendingDelete = isPendingDelete,
-                HasStagingUpdate = hasStagingUpdate,
+                IsPendingDelete = PluginPackages.IsPendingDelete(inst.PluginDir),
+                HasStagingUpdate = PluginPackages.HasStagingUpdate(userDir),
                 FaultReason = inst.FaultReason,
                 ConfigSchema = inst.Descriptor.ConfigSchema
             });
@@ -540,7 +542,7 @@ public class PluginManager : IHostedService
 
         if (!instance.IsEnabled)
         {
-            if (instance.Status == "Faulted" && !instance.IsPendingDelete)
+            if (instance.Status == "Faulted" && !PluginPackages.IsPendingDelete(instance.PluginDir))
             {
                 SavePluginEnabledState(instance.Manifest.Id, enabled: false);
             }
@@ -594,7 +596,7 @@ public class PluginManager : IHostedService
             };
         }
 
-        if (instance.IsPendingDelete)
+        if (PluginPackages.IsPendingDelete(instance.PluginDir))
         {
             return new PluginLifecycleResponse
             {
@@ -609,7 +611,7 @@ public class PluginManager : IHostedService
         {
             if (instance.Plugin == null)
             {
-                var manifest = PluginPackageScanner.ReadManifest(Path.Combine(instance.PluginDir, "plugin.json"));
+                var manifest = PluginPackages.ReadManifest(Path.Combine(instance.PluginDir, "plugin.json"));
                 if (!string.Equals(manifest.Id, instance.Manifest.Id, StringComparison.OrdinalIgnoreCase))
                 {
                     throw new InvalidDataException("The package directory name must match the manifest id.");
@@ -668,9 +670,9 @@ public class PluginManager : IHostedService
     private async Task<PluginUninstallResponse> UninstallPluginCoreAsync(string pluginId)
     {
         var validId = IsAllowedPluginId(pluginId);
-        var targetPluginDir = validId ? Path.Combine(GetPluginsDirectory(), pluginId) : null;
         var instance = validId ? GetPlugin(pluginId) : null;
-        if (instance == null && !Directory.Exists(targetPluginDir))
+        var pluginDir = validId ? UserPackageDirectory(GetPluginsDirectory(), pluginId, instance) : null;
+        if (pluginDir == null || (instance == null && !Directory.Exists(pluginDir)))
         {
             return new PluginUninstallResponse
             {
@@ -692,11 +694,9 @@ public class PluginManager : IHostedService
             };
         }
 
-        var pluginDir = instance?.PluginDir ?? targetPluginDir!;
         if (instance?.Plugin == null)
         {
-            PluginPackageScanner.DeleteDirectoryRobust(pluginDir + PluginPackageScanner.StagingSuffix);
-            PluginPackageScanner.DeleteDirectoryRobust(pluginDir);
+            PluginPackages.RemovePackage(pluginDir);
             _plugins.TryRemove(pluginId, out _);
             _stateHub.NotifyCatalogChanged(pluginId);
             return new PluginUninstallResponse
@@ -708,10 +708,8 @@ public class PluginManager : IHostedService
             };
         }
 
-        // Persist the operation before changing the live instance. The restart will
-        // remove the folder (and any older queued update) without touching config.
-        AtomicWriteFile(Path.Combine(pluginDir, PluginPackageScanner.PendingDeleteMarker), DateTime.UtcNow.ToString("O"));
-        instance.IsPendingDelete = true;
+        // Persist the operation before changing the live instance.
+        PluginPackages.MarkForUninstall(pluginDir);
         instance.Status = "Disabled";
         await StopPluginAsync(instance, CancellationToken.None);
         _stateHub.NotifyCatalogChanged(pluginId);
@@ -977,9 +975,8 @@ public class PluginManager : IHostedService
     {
         const long maxExpandedBytes = 256L * 1024 * 1024;
         var scanDir = GetPluginsDirectory();
-        var tempDir = Path.Combine(scanDir, ".import-" + Guid.NewGuid().ToString("N"));
+        var tempDir = PluginPackages.CreateImportDirectory(scanDir);
         var extractedDir = Path.Combine(tempDir, "package");
-        Directory.CreateDirectory(tempDir);
         try
         {
             await using var buffered = zipStream.CanSeek ? null : new FileStream(
@@ -1023,14 +1020,14 @@ public class PluginManager : IHostedService
             PluginManifest manifest;
             try
             {
-                manifest = PluginPackageScanner.ReadManifest(manifestPath);
+                manifest = PluginPackages.ReadManifest(manifestPath);
                 if (!IsAllowedPluginId(manifest.Id))
                 {
                     throw new InvalidDataException("Plugin id is not allowed in this directory.");
                 }
-                var entryAssemblyPath = PluginPackageScanner.ValidatePackage(pluginRootDir, manifest);
+                var entryAssemblyPath = PluginPackages.ValidatePackage(pluginRootDir, manifest);
                 _ = AssemblyName.GetAssemblyName(entryAssemblyPath);
-                if (File.Exists(Path.Combine(pluginRootDir, PluginPackageScanner.PendingDeleteMarker)))
+                if (PluginPackages.IsPendingDelete(pluginRootDir))
                 {
                     throw new InvalidDataException("Plugin package contains a reserved maintenance marker.");
                 }
@@ -1043,32 +1040,10 @@ public class PluginManager : IHostedService
             return await WithLifecycleAsync(async () =>
             {
                 var existing = GetPlugin(manifest.Id);
-                var targetPluginDir = existing is { IsBundled: false } ? existing.PluginDir : Path.Combine(scanDir, manifest.Id);
-                if (existing?.IsPendingDelete == true ||
-                    File.Exists(Path.Combine(targetPluginDir, PluginPackageScanner.PendingDeleteMarker)))
+                var targetPluginDir = UserPackageDirectory(scanDir, manifest.Id, existing);
+                var pending = PluginPackages.InstallOrStage(pluginRootDir, targetPluginDir, tempDir, alreadyKnown: existing != null);
+                if (pending == PendingPackageChange.Update)
                 {
-                    throw new InvalidDataException("插件正在等待卸载，请在后台服务重启后重新导入。");
-                }
-
-                if (existing != null || Directory.Exists(targetPluginDir))
-                {
-                    var stagingDir = targetPluginDir + PluginPackageScanner.StagingSuffix;
-                    var previousStage = Path.Combine(tempDir, "previous");
-                    var hadPreviousStage = Directory.Exists(stagingDir);
-                    if (hadPreviousStage)
-                    {
-                        Directory.Move(stagingDir, previousStage);
-                    }
-                    try
-                    {
-                        Directory.Move(pluginRootDir, stagingDir);
-                    }
-                    catch when (hadPreviousStage)
-                    {
-                        Directory.Move(previousStage, stagingDir);
-                        throw;
-                    }
-                    if (existing != null) existing.HasStagingUpdate = true;
                     _stateHub.NotifyCatalogChanged(manifest.Id);
                     _restartCoordinator?.ScheduleRestart($"Plugin '{manifest.Id}' staged for update");
                     return new PluginImportResponse
@@ -1080,7 +1055,6 @@ public class PluginManager : IHostedService
                     };
                 }
 
-                Directory.Move(pluginRootDir, targetPluginDir);
                 var isDisabled = LoadHostConfig().DisabledPlugins.Contains(manifest.Id, StringComparer.OrdinalIgnoreCase);
                 try
                 {
@@ -1109,7 +1083,7 @@ public class PluginManager : IHostedService
         {
             try
             {
-                PluginPackageScanner.DeleteDirectoryRobust(tempDir);
+                PluginPackages.DeleteDirectoryRobust(tempDir);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
