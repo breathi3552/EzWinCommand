@@ -121,14 +121,14 @@ export class ConnectionRepository {
     try {
       const session = await this.sessionStore.getActiveSession();
       if (!signal.aborted && session) await this.connectWithSession(session);
-    } catch (error) {
-      if (!signal.aborted) this.updateState({ errorMessage: `无法读取已保存的会话：${String(error)}` });
+    } catch {
+      if (!signal.aborted) this.updateState({ errorMessage: "无法读取已保存的电脑。请重新打开应用后重试。" });
     }
   }
 
   public async connectWithSession(session: PairedSession, useLatestAddress = false): Promise<void> {
     if (this.pendingPairing?.submitting) return;
-    this.cancelPendingRequest();
+    this.discardPairingAttempt();
     const signal = this.newOwner();
     this.reconnectAttempt = 0;
     const sameHost = this.state.session?.serverId === session.serverId &&
@@ -142,7 +142,7 @@ export class ConnectionRepository {
       const target = useLatestAddress ? await this.sessionStore.getSession(session.serverId) : session;
       if (signal.aborted) return;
       if (!target) {
-        this.updateState({ ...disconnected, status: "idle", errorMessage: "该电脑的本地配对已被移除。" });
+        this.updateState({ ...disconnected, status: "idle", errorMessage: "这台电脑的配对信息已从手机清除。" });
         return;
       }
       this.updateState({ session: target });
@@ -207,7 +207,7 @@ export class ConnectionRepository {
 
   public async initiatePairing(hostInput: string, deviceName: string, expectedServerId?: string): Promise<PairingRequestResponse | null> {
     if (this.pendingPairing?.submitting) return null;
-    this.cancelPendingRequest();
+    this.discardPairingAttempt();
     const signal = this.newOwner();
     this.updateState({ ...disconnected, status: "connecting", errorMessage: null });
     try {
@@ -272,8 +272,8 @@ export class ConnectionRepository {
       // PAIR-13: no page cancellation between verifying the code and committing its credentials.
       try {
         await this.sessionStore.saveSession(pending.issued);
-      } catch (error) {
-        throw new Error(`保存配对凭据失败，可重试保存：${String(error)}`);
+      } catch {
+        throw new Error("电脑已授予本次配对的访问授权，但手机无法保存配对信息。请重试保存，无需再次输入配对码。");
       }
       if (signal.aborted) return;
       this.pendingPairing = null;
@@ -287,7 +287,7 @@ export class ConnectionRepository {
     }
   }
 
-  private cancelPendingRequest(): void {
+  private discardPairingAttempt(): void {
     const pending = this.pendingPairing;
     this.pendingPairing = null;
     if (!pending) return;
@@ -304,17 +304,17 @@ export class ConnectionRepository {
     }
   }
 
-  public cancelPairing(): void {
+  public leavePairingFlow(): void {
     if (this.pendingPairing?.submitting) return;
     this.newOwner();
-    this.cancelPendingRequest();
+    this.discardPairingAttempt();
     this.updateState({ ...disconnected, status: "idle", errorMessage: null });
   }
 
   public disconnect(): void {
     if (this.pendingPairing?.submitting) return;
     const signal = this.newOwner();
-    this.cancelPendingRequest();
+    this.discardPairingAttempt();
     this.reconnectAttempt = 0;
     this.updateState({ ...disconnected, status: "idle", errorMessage: null });
     void this.sessionStore.setActiveServerId(null).catch((error) => {
@@ -328,7 +328,7 @@ export class ConnectionRepository {
 
   public destroy(): void {
     this.newOwner();
-    if (!this.pendingPairing?.submitting) this.cancelPendingRequest();
+    if (!this.pendingPairing?.submitting) this.discardPairingAttempt();
     this.unsubDiscovery?.();
     this.unsubDiscovery = undefined;
   }
@@ -436,7 +436,7 @@ export class ConnectionRepository {
   private async handleAuthFailure(session: PairedSession, previous: AbortSignal): Promise<void> {
     if (previous.aborted || this.selfRevoking === session) return;
     const signal = this.newOwner();
-    this.updateState({ status: "reconnecting", errorMessage: "正在复核电脑身份和本机授权…" });
+    this.updateState({ status: "reconnecting", errorMessage: "正在复核电脑身份和当前配对的访问授权…" });
     try {
       const identity = await this.api(session.hostUrl, signal).getIdentity();
       if (signal.aborted) return;
@@ -449,11 +449,11 @@ export class ConnectionRepository {
       return;
     }
 
-    let errorMessage = "此设备的访问授权已被电脑端移除或已失效";
+    let errorMessage = "当前配对的访问授权已被撤销或已失效";
     try {
       await this.sessionStore.removeSession(session.serverId, session.deviceId);
-    } catch (error) {
-      errorMessage += `；未能清理本地凭据：${String(error)}`;
+    } catch {
+      errorMessage += "；未能清除此配对在手机上的信息。";
     }
     if (!signal.aborted) this.updateState({ ...disconnected, session, status: "terminated", errorMessage });
   }
@@ -534,11 +534,11 @@ export class ConnectionRepository {
 
   public async renameDevice(deviceId: string, newName: string): Promise<DeviceDto> {
     const name = newName.trim();
-    if (!name || name.length > 64) throw new Error("设备名称必须为 1 至 64 个字符。");
+    if (!name || name.length > 64) throw new Error("配对名称必须为 1 至 64 个字符。");
     return this.connectedRequest((client) => client.updateDevice(deviceId, name));
   }
 
-  public async revokeDevice(deviceId: string): Promise<void> {
+  public async revokeDeviceAuthorization(deviceId: string): Promise<void> {
     const session = this.state.session;
     if (!session || this.state.status !== "connected" || this.state.isBackgrounded || this.selfRevoking) {
       throw new Error("当前未连接到电脑。");

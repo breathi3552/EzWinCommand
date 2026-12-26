@@ -56,8 +56,8 @@ export const ControlDashboardScreen: React.FC<ControlDashboardScreenProps> = ({
         </TouchableOpacity>
         <View style={styles.terminatedContainer}>
           <Text accessibilityRole="header" style={styles.terminatedTitle}>访问授权已失效</Text>
-          <Text style={styles.terminatedSubtitle}>
-            此设备的访问授权已被电脑端移除或已失效。
+          <Text accessibilityLiveRegion="polite" style={styles.terminatedSubtitle}>
+            {controller.errorMessage}
           </Text>
         </View>
       </ScrollView>
@@ -110,7 +110,7 @@ export const ControlDashboardScreen: React.FC<ControlDashboardScreenProps> = ({
               {onOpenDevices && (
                 <TouchableOpacity
                   accessibilityRole="button"
-                  accessibilityLabel="设备管理"
+                  accessibilityLabel="管理已配对设备"
                   style={styles.headerBtn}
                   onPress={onOpenDevices}
                 >

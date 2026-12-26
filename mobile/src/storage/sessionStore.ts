@@ -1,5 +1,6 @@
 import { normalizeHostUrl } from "../api/ezwinApiClient";
 
+/** Locally saved pairing information for a PC, independent of its connection status. */
 export interface PairedSession {
   serverId: string;
   serverDisplayName: string;

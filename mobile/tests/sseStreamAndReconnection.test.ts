@@ -1,6 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { XhrSseClient, type SseEvent } from "../src/api/sseClient";
+import {
+  ButtonElementModel, ColumnElementModel, DeclarativeUiEngine, RowElementModel, TextElementModel,
+} from "../src/renderer/declarativeUiEngine";
+import type { UiNode } from "../src/renderer/uiNodes";
 import { ControlDashboardController } from "../src/screens/ControlDashboardController";
+import { DeviceManagementController } from "../src/screens/DeviceManagementController";
 import { ConnectionRepository } from "../src/state/connectionRepository";
 import { SessionStore, type PairedSession } from "../src/storage/sessionStore";
 import { InMemorySecureKeyValueStore } from "./memorySecureStore";
@@ -59,8 +64,8 @@ const identity = (session: PairedSession) => Response.json({
 });
 
 type HttpReply = (url: URL, init: RequestInit | undefined) => Response | Promise<Response> | undefined;
-function control(reply?: HttpReply) {
-  const store = new SessionStore(new InMemorySecureKeyValueStore());
+function control(reply?: HttpReply, secureStore = new InMemorySecureKeyValueStore()) {
+  const store = new SessionStore(secureStore);
   const repo = new ConnectionRepository({
     sessionStore: store,
     fetchFn: async (input, init) => {
@@ -130,6 +135,47 @@ describe("SSE transport", () => {
     expect(events).toEqual([{ id: "5", data: "before" }, { id: "6", data: "after" }]);
     expect(fail.mock.calls).toEqual([]);
   });
+});
+
+it("executes the parameterless esports card action without JSON null and displays Host state", async () => {
+  const id = "ezwin.esports-mode";
+  const path = `/api/v3/commands/${id}/enter_esports`;
+  const idle = { status: "idle", statusText: "未进入电竞模式" };
+  const requests: (BodyInit | null | undefined)[] = [];
+  const { repo, dashboard } = control(({ pathname }, init) => {
+    if (pathname === "/api/v3/catalog") return Response.json({ plugins: [{
+      id, ui: { root: { type: "Column", children: [
+        { type: "Row", children: [{ type: "Button", label: "进入电竞模式", command: "enter_esports", args: null }] },
+        { type: "Text", value: "$state.statusText" },
+      ] } },
+    }] });
+    if (pathname === "/api/v3/state") return Response.json({ revision: 4, states: { [id]: idle } });
+    if (pathname !== path || init?.method !== "POST") return;
+    requests.push(init.body);
+    return init.body === "null"
+      ? Response.json({ success: false, errorCode: "INVALID_ARGUMENTS",
+        message: 'Schema validation failed: type: Value is "null" but should be "object"' }, { status: 400 })
+      : Response.json({ success: true });
+  });
+  await repo.connectWithSession(pc);
+  const [plugin] = dashboard.plugins;
+  const card = new DeclarativeUiEngine().buildElement(plugin.ui!.root as UiNode, id, dashboard.states[id],
+    dashboard.executeCommand.bind(dashboard), dashboard.hostUrl, dashboard.setErrorMessage.bind(dashboard),
+  ) as ColumnElementModel;
+  onTestFinished(dashboard.subscribe(() => card.updateState(dashboard.states[id])));
+  const [actions, status] = card.children as [RowElementModel, TextElementModel];
+  const [enter] = actions.children as [ButtonElementModel];
+
+  expect(status.resolvedText).toBe(idle.statusText);
+  const result = await enter.execute();
+  expect(dashboard.errorMessage).toBeNull();
+  expect(result).toMatchObject({ success: true });
+  expect(requests).toEqual([undefined]);
+  expect(status.resolvedText).toBe(idle.statusText);
+
+  streams[0].event("state.changed", { revision: 5, pluginId: id,
+    state: { status: "running", statusText: "已进入电竞模式（YY 进房请求已提交）" } });
+  expect(status.resolvedText).toBe("已进入电竞模式（YY 进房请求已提交）");
 });
 
 describe("remote control session recovery", () => {
@@ -283,7 +329,7 @@ describe("authorization loss", () => {
     expect(probes).toEqual([null]);
     expect(streams[0].aborted).toBe(true);
     expect(dashboard.status).toBe(retained ? "reconnecting" : "terminated");
-    expect(dashboard.errorMessage).toMatch(retained ? /已保留原配对/ : /访问授权已被电脑端移除/);
+    expect(dashboard.errorMessage).toMatch(retained ? /已保留原配对/ : /当前配对的访问授权已被撤销或已失效/);
     expect((await store.getSession(pc.serverId))?.deviceId ?? null).toBe(retained ? pc.deviceId : null);
   });
 
@@ -312,21 +358,51 @@ describe("authorization loss", () => {
     expect(dashboard.status).toBe("idle");
   });
 
-  it("manages other devices with this phone's authorization and only clears the pair on self-revocation", async () => {
+  it("shows a termination cleanup failure instead of an earlier action error", async () => {
+    const secureStore = new InMemorySecureKeyValueStore();
+    const { repo, dashboard, store } = control(undefined, secureStore);
+    await repo.connectWithSession(pc);
+    dashboard.setErrorMessage("操作失败");
+    vi.spyOn(secureStore, "setItemAsync").mockRejectedValueOnce(new Error("Keystore unavailable"));
+
+    streams[0].event("device.revoked", { deviceId: pc.deviceId });
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(dashboard.status).toBe("terminated");
+    expect(dashboard.errorMessage).toBe("当前配对的访问授权已被撤销或已失效；未能清除此配对在手机上的信息。");
+    expect((await store.getSession(pc.serverId))?.deviceId).toBe(pc.deviceId);
+  });
+
+  it("targets same-named authorizations by device ID and only clears the local pair on self-revocation", async () => {
     const requests: unknown[] = [];
     const { repo, dashboard, store } = control(({ pathname }, init) => {
+      if (pathname === "/api/v3/devices") {
+        return Response.json({ devices: [
+          { deviceId: "phone", deviceName: "Phone", isCurrent: true },
+          { deviceId: "tablet", deviceName: "Phone", isCurrent: false },
+        ] });
+      }
       if (!pathname.startsWith("/api/v3/devices/")) return;
       requests.push([pathname, init?.method, new Headers(init?.headers).get("Authorization"), init?.body]);
       return init?.method === "DELETE" ? new Response(null, { status: 204 }) : Response.json({ deviceId: "tablet", deviceName: "Office tablet" });
     });
+    const controller = new DeviceManagementController(repo);
     await repo.connectWithSession(pc);
-    await repo.renameDevice("tablet", "Office tablet");
-    await repo.revokeDevice("tablet");
+    await store.saveSession(other);
+    await store.setActiveServerId(pc.serverId);
+    await controller.loadDevices();
+    await controller.renameDevice("tablet", "Office tablet");
+    expect(controller.pairedDevices.map(({ deviceId, deviceName }) => [deviceId, deviceName])).toEqual([
+      ["phone", "Phone"], ["tablet", "Office tablet"],
+    ]);
+    await controller.revokeDeviceAuthorization("tablet");
+    expect(controller.pairedDevices.map(({ deviceId }) => deviceId)).toEqual(["phone"]);
     expect(dashboard.status).toBe("connected");
     expect((await store.getActiveSession())?.deviceId).toBe(pc.deviceId);
-    await repo.revokeDevice(pc.deviceId);
+    await controller.revokeDeviceAuthorization(pc.deviceId);
     expect(dashboard.status).toBe("idle");
     expect(await store.getSession("office")).toBeNull();
+    expect((await store.getSession("studio"))?.deviceId).toBe(other.deviceId);
     expect(requests).toEqual([
       ["/api/v3/devices/tablet", "PUT", "Bearer fixture-token", '{"deviceName":"Office tablet"}'],
       ["/api/v3/devices/tablet", "DELETE", "Bearer fixture-token", undefined],

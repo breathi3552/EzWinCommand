@@ -104,6 +104,9 @@ export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({
                 <TouchableOpacity
                   style={styles.btnDanger}
                   onPress={() => controller.deleteSavedSession(session.serverId)}
+                  accessibilityRole="button"
+                  accessibilityLabel={`忘记已保存的电脑“${session.serverDisplayName}”`}
+                  accessibilityHint="仅清除手机上的配对信息，不撤销授权"
                 >
                   <Text style={styles.btnDangerText}>忘记</Text>
                 </TouchableOpacity>
@@ -142,7 +145,7 @@ export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({
 
         {/* Device Name Row: Default Read-only with Edit Button (APP-05) */}
         <View style={styles.deviceNameSection}>
-          <Text style={styles.deviceNameLabel}>本机设备名称：</Text>
+          <Text style={styles.deviceNameLabel}>配对名称：</Text>
           {isEditingDeviceName ? (
             <View style={styles.deviceNameEditRow}>
               <TextInput
@@ -150,7 +153,7 @@ export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({
                 value={deviceInputName}
                 onChangeText={setDeviceInputName}
                 maxLength={64}
-                accessibilityLabel="本机设备名称"
+                accessibilityLabel="配对名称"
                 autoFocus
               />
               <TouchableOpacity
@@ -178,6 +181,8 @@ export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({
               <Text style={styles.deviceNameText}>{controller.deviceName}</Text>
               <TouchableOpacity
                 style={styles.btnEditName}
+                accessibilityRole="button"
+                accessibilityLabel="编辑配对名称"
                 onPress={() => {
                   setDeviceInputName(controller.deviceName);
                   setIsEditingDeviceName(true);
@@ -190,7 +195,7 @@ export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({
         </View>
 
         {controller.isLoading || controller.connectionRepo.getState().status === "reconnecting" ? (
-          <TouchableOpacity onPress={() => controller.cancelPairing()} accessibilityRole="button">
+          <TouchableOpacity onPress={() => controller.leavePairingFlow()} accessibilityRole="button">
             <Text style={styles.actionText}>取消连接</Text>
           </TouchableOpacity>
         ) : null}
@@ -201,56 +206,64 @@ export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({
         visible={controller.isPairingDialogVisible}
         transparent
         animationType="fade"
-        onRequestClose={() => controller.cancelPairing()}
+        onRequestClose={() => controller.leavePairingFlow()}
         onShow={() => codeInput.current?.focus()}
       >
         <View style={styles.modalOverlay}>
           <View style={styles.modalContent}>
-            <Text style={styles.modalTitle}>输入配对码</Text>
-            <Text style={styles.modalSubtitle}>
-              请输入 Windows 电脑屏幕上显示的 4 位临时配对码：
+            <Text accessibilityRole="header" style={styles.modalTitle}>
+              {controller.canRetrySaving ? "保存配对信息" : "输入配对码"}
             </Text>
+            {!controller.canRetrySaving && (
+              <>
+                <Text style={styles.modalSubtitle}>请输入 Windows 电脑屏幕上显示的 4 位临时配对码。</Text>
+                {controller.pairingRequestId ? (
+                  <Text style={styles.modalSubtitle}>配对请求 ID：{controller.pairingRequestId}</Text>
+                ) : null}
+              </>
+            )}
 
             {/* 4 Separate PIN Code Boxes (APP-04) */}
-            <View style={styles.codeBoxesContainer}>
-              <View style={styles.codeBoxesRow} importantForAccessibility="no-hide-descendants">
-                {[0, 1, 2, 3].map((idx) => {
-                  const digit = controller.pairingCode[idx] || "";
-                  const isCurrent = controller.pairingCode.length === idx;
-                  return (
-                    <View
-                      key={idx}
-                      style={[
-                        styles.codeBox,
-                        isCurrent && styles.codeBoxFocused,
-                        Boolean(digit) && styles.codeBoxFilled,
-                      ]}
-                    >
-                      <Text style={styles.codeBoxDigit}>{digit}</Text>
-                    </View>
-                  );
-                })}
-              </View>
+            {!controller.canRetrySaving && (
+              <View style={styles.codeBoxesContainer}>
+                <View style={styles.codeBoxesRow} importantForAccessibility="no-hide-descendants">
+                  {[0, 1, 2, 3].map((idx) => {
+                    const digit = controller.pairingCode[idx] || "";
+                    const isCurrent = controller.pairingCode.length === idx;
+                    return (
+                      <View
+                        key={idx}
+                        style={[
+                          styles.codeBox,
+                          isCurrent && styles.codeBoxFocused,
+                          Boolean(digit) && styles.codeBoxFilled,
+                        ]}
+                      >
+                        <Text style={styles.codeBoxDigit}>{digit}</Text>
+                      </View>
+                    );
+                  })}
+                </View>
 
-              {/* Underlying Auto-Focused Numeric TextInput */}
-              <TextInput
-                ref={codeInput}
-                style={styles.hiddenCodeInput}
-                maxLength={4}
-                keyboardType="number-pad"
-                value={controller.pairingCode}
-                onChangeText={(val) => controller.setPairingCode(val)}
-                accessibilityLabel="4 位配对码"
-                editable={!controller.isSubmittingCode && !controller.isPairingLocked &&
-                  !controller.pairingExpired && !controller.canRetrySaving}
-              />
-            </View>
+                {/* Underlying Auto-Focused Numeric TextInput */}
+                <TextInput
+                  ref={codeInput}
+                  style={styles.hiddenCodeInput}
+                  maxLength={4}
+                  keyboardType="number-pad"
+                  value={controller.pairingCode}
+                  onChangeText={(val) => controller.setPairingCode(val)}
+                  accessibilityLabel="4 位配对码"
+                  editable={!controller.isSubmittingCode && !controller.isPairingLocked && !controller.pairingExpired}
+                />
+              </View>
+            )}
 
             {/* In-Flight Spinner / Error Text */}
             {controller.isLoading || controller.isSubmittingCode ? (
               <View style={styles.submittingRow}>
                 <ActivityIndicator size="small" color="#2563eb" />
-                <Text style={styles.submittingText}>正在配对...</Text>
+                <Text style={styles.submittingText}>{controller.canRetrySaving ? "正在保存配对信息…" : "正在配对…"}</Text>
               </View>
             ) : controller.pairingExpired && !controller.canRetrySaving ? (
               <Text style={styles.modalErrorText} accessibilityLiveRegion="polite">配对码已过期，请重新获取。</Text>
@@ -272,13 +285,21 @@ export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({
               </TouchableOpacity>
             ) : null}
             <View style={styles.modalCancelContainer}>
+              <Text style={styles.modalSubtitle}>
+                {controller.canRetrySaving
+                  ? "放弃保存会尝试撤销本次新授权，不影响其他授权。"
+                  : "取消仅终止本次配对请求，不影响已有授权。"}
+              </Text>
               <TouchableOpacity
                 style={styles.btnSecondary}
                 disabled={controller.isSubmittingCode}
                 accessibilityRole="button"
-                onPress={() => controller.cancelPairing()}
+                accessibilityHint={controller.canRetrySaving
+                  ? "尝试撤销本次新授权，不影响其他授权"
+                  : "仅终止本次配对请求，不影响已有授权"}
+                onPress={() => controller.leavePairingFlow()}
               >
-                <Text style={styles.btnSecondaryText}>取消配对</Text>
+                <Text style={styles.btnSecondaryText}>{controller.canRetrySaving ? "放弃保存" : "取消配对请求"}</Text>
               </TouchableOpacity>
             </View>
           </View>

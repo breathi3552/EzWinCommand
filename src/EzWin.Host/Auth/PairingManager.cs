@@ -109,11 +109,11 @@ public class PairingManager : IPairingManager, IDisposable
         return list.OrderByDescending(r => r.CreatedAt).ToList();
     }
 
-    public bool CancelRequest(string pairingId)
+    public bool CancelRequest(string pairingRequestId)
     {
-        if (string.IsNullOrWhiteSpace(pairingId)) return false;
+        if (string.IsNullOrWhiteSpace(pairingRequestId)) return false;
 
-        if (_sessions.TryGetValue(pairingId, out var session))
+        if (_sessions.TryGetValue(pairingRequestId, out var session))
         {
             lock (session)
             {
@@ -123,12 +123,12 @@ public class PairingManager : IPairingManager, IDisposable
                 {
                     session.Status = "Cancelled";
                     session.Code = string.Empty; // PAIR-11: wipe plaintext code
-                    _logger.LogInformation("Cancelled pairing request {PairingId}", pairingId);
+                    _logger.LogInformation("Cancelled pairing request {PairingRequestId}", pairingRequestId);
 
                     _stateHub.BroadcastEvent("pairing.cancelled", new
                     {
-                        requestId = pairingId,
-                        pairingId = pairingId,
+                        requestId = pairingRequestId,
+                        pairingId = pairingRequestId,
                         deviceName = session.DeviceName,
                         message = "Pairing request cancelled."
                     }, loopbackOnly: true);
@@ -149,7 +149,7 @@ public class PairingManager : IPairingManager, IDisposable
             return new PairingCompletionResult
             {
                 Status = PairingCompletionStatus.NotFound,
-                ErrorMessage = "配对会话不存在或已过期。"
+                ErrorMessage = "配对请求不存在或已过期。"
             };
         }
 
@@ -163,7 +163,7 @@ public class PairingManager : IPairingManager, IDisposable
                 return new PairingCompletionResult
                 {
                     Status = PairingCompletionStatus.Cancelled,
-                    ErrorMessage = "配对会话已被取消。"
+                    ErrorMessage = "配对请求已取消。"
                 };
             }
 
@@ -173,7 +173,7 @@ public class PairingManager : IPairingManager, IDisposable
                 return new PairingCompletionResult
                 {
                     Status = PairingCompletionStatus.NotFound,
-                    ErrorMessage = "配对会话已被完成。"
+                    ErrorMessage = "配对请求已完成。"
                 };
             }
 
@@ -182,7 +182,7 @@ public class PairingManager : IPairingManager, IDisposable
                 return new PairingCompletionResult
                 {
                     Status = PairingCompletionStatus.Expired,
-                    ErrorMessage = "配对会话已过期。"
+                    ErrorMessage = "配对请求已过期。"
                 };
             }
 
@@ -334,7 +334,7 @@ public class PairingManager : IPairingManager, IDisposable
                 requestId = session.PairingId,
                 pairingId = session.PairingId,
                 deviceName = session.DeviceName,
-                message = "配对会话已过期。"
+                message = "配对请求已过期。"
             }, loopbackOnly: true);
         }
         else if (session.LockedUntil <= now)

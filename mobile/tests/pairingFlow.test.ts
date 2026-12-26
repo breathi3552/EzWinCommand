@@ -31,7 +31,7 @@ it("PAIR-04/06: only four ASCII digits submit, once, to the verified PC's pendin
   }
   h.controller.setPairingCode("0123");
   h.controller.setPairingCode("0123");
-  h.controller.cancelPairing();
+  h.controller.leavePairingFlow();
   expect(h.controller.isSubmittingCode).toBe(true);
   completed.resolve(Response.json(issued));
   await finishInput();
@@ -93,24 +93,25 @@ it("PAIR-08: the lockout prevents sending another code until the PC permits retr
   expect(h.repo.getState().status).toBe("connected");
 });
 
-it.each(["visible", "late"])("PAIR-10/NET-15: cancelling a %s request releases it on the PC", async (arrival) => {
+it.each(["visible", "late"])("PAIR-10/NET-15: cancelling a %s request targets only its request ID", async (arrival) => {
   const result = Promise.withResolvers<Response>();
   if (arrival === "late") h.respond(pc, "pairing/request", () => result.promise);
   const started = h.controller.startPairing(pc);
   if (arrival === "visible") {
     await started;
+    expect(h.controller.pairingRequestId).toBe(pairingId);
     expect(h.controller.isPairingDialogVisible).toBe(true);
   } else {
     await finishInput(); // Deliver the request to the PC but keep its response in flight.
     expect(h.requests.some(({ path }) => path === "pairing/request")).toBe(true);
   }
 
-  h.controller.cancelPairing();
+  h.controller.leavePairingFlow();
   result.resolve(pendingPairing());
   await started;
 
-  expect(h.requests.filter(({ path }) => path === "pairing/cancel")).toMatchObject([
-    { host: pc, method: "POST", body: { pairingId } },
+  expect(h.requests.filter(({ path, method }) => path === "pairing/cancel" || method === "DELETE")).toMatchObject([
+    { host: pc, path: "pairing/cancel", method: "POST", body: { pairingId } },
   ]);
   expect(h.controller.isPairingDialogVisible).toBe(false);
   expect(h.repo.getState().status).toBe("idle");
@@ -145,6 +146,8 @@ it.each(["write rejected", "corrupt readback"])("PAIR-12/14: %s preserves the ol
 
   expect(h.repo.getState().status).toBe("pairing");
   expect(h.controller.canRetrySaving).toBe(true);
+  expect(h.controller.errorMessage).toContain("手机无法保存配对信息");
+  expect(h.controller.errorMessage).toContain("无需再次输入配对码");
   expect(await h.store.getActiveSession()).toMatchObject({ serverId: "other-pc", deviceKey: "previous-test-credential" });
   expect(await h.store.getSession("office-pc")).toBeNull();
   expect(h.requests.filter(({ authorization }) => authorization !== null)).toEqual([]);
@@ -155,4 +158,23 @@ it.each(["write rejected", "corrupt readback"])("PAIR-12/14: %s preserves the ol
   expect(h.requests.filter(({ path }) => path === "pairing/complete")).toHaveLength(1);
   expect(await h.store.getActiveSession()).toMatchObject({ serverId: "office-pc", deviceKey: "test-credential" });
   expect(h.repo.getState().status).toBe("connected");
+});
+
+it("abandoning a failed save cleans up the new authorization, not a pending request", async () => {
+  h.secure.setItemAsync.mockRejectedValue(new Error("Keystore unavailable"));
+  h.respond(pc, "pairing/complete", () => Response.json(issued));
+  h.respond(pc, `devices/${issued.deviceId}`, () => new Response(null, { status: 204 }));
+  await h.controller.startPairing(pc);
+  h.controller.setPairingCode("0123");
+  await finishInput();
+  expect(h.controller.canRetrySaving).toBe(true);
+
+  h.controller.leavePairingFlow();
+  await finishInput();
+
+  expect(h.requests.filter(({ path, method }) => path === "pairing/cancel" || method === "DELETE")).toMatchObject([
+    { host: pc, path: `devices/${issued.deviceId}`, method: "DELETE" },
+  ]);
+  expect(h.controller.isPairingDialogVisible).toBe(false);
+  expect(await h.store.getSession(issued.serverId)).toBeNull();
 });

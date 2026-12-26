@@ -50,7 +50,7 @@ export const DeviceManagementScreen: React.FC<DeviceManagementScreenProps> = ({
 
   const handleConfirmRevoke = async () => {
     if (!revokingDevice) return;
-    if (await controller.revokeDevice(revokingDevice.deviceId)) setRevokingDevice(null);
+    if (await controller.revokeDeviceAuthorization(revokingDevice.deviceId)) setRevokingDevice(null);
   };
 
   return (
@@ -59,9 +59,9 @@ export const DeviceManagementScreen: React.FC<DeviceManagementScreenProps> = ({
         <TouchableOpacity onPress={onExit} style={styles.navButton} accessibilityRole="button" accessibilityLabel="返回控制面板">
           <MaterialIcons name="arrow-back" size={24} color="#334155" />
         </TouchableOpacity>
-        <Text style={styles.title}>已配对设备</Text>
+        <Text accessibilityRole="header" style={styles.title}>已配对设备</Text>
         <TouchableOpacity onPress={() => controller.loadDevices()} disabled={controller.isLoading}
-          style={styles.navButton} accessibilityLabel="刷新设备列表" accessibilityRole="button">
+          style={styles.navButton} accessibilityLabel="刷新已配对设备" accessibilityRole="button">
           <MaterialIcons name="refresh" size={24} color="#2563eb" />
         </TouchableOpacity>
       </View>
@@ -71,19 +71,19 @@ export const DeviceManagementScreen: React.FC<DeviceManagementScreenProps> = ({
         </View>
       ) : null}
 
-      {controller.isLoading && controller.devices.length === 0 ? (
+      {controller.isLoading && controller.pairedDevices.length === 0 ? (
         <ActivityIndicator size="large" color="#2563eb" style={styles.loader} />
       ) : (
         <View style={styles.deviceList}>
-          {!controller.devices.length && !controller.errorMessage && <Text>没有已配对设备</Text>}
-          {controller.devices.map((device) => (
+          {controller.pairedDevices.length === 0 && !controller.errorMessage && <Text>暂无已配对设备。</Text>}
+          {controller.pairedDevices.map((device) => (
             <View key={device.deviceId} style={styles.deviceCard}>
               <View style={styles.deviceHeader}>
                 <View style={styles.nameRow}>
                   <Text style={styles.deviceName}>{device.deviceName}</Text>
                   {device.isCurrent ? (
                     <View style={styles.currentBadge}>
-                      <Text style={styles.currentBadgeText}>当前设备</Text>
+                      <Text style={styles.currentBadgeText}>当前使用</Text>
                     </View>
                   ) : null}
                 </View>
@@ -96,20 +96,20 @@ export const DeviceManagementScreen: React.FC<DeviceManagementScreenProps> = ({
                   style={styles.btnSecondary}
                   disabled={controller.isLoading}
                   accessibilityRole="button"
-                  accessibilityLabel={`重命名 ${device.deviceName}`}
+                  accessibilityLabel={`重命名配对“${device.deviceName}”（设备 ID：${device.deviceId}）`}
                   onPress={() => handleStartRename(device)}
                 >
-                  <MaterialIcons name="edit" size={20} color="#475569" />
+                  <Text style={styles.btnSecondaryText}>重命名</Text>
                 </TouchableOpacity>
 
                 <TouchableOpacity
                   style={styles.btnDanger}
                   disabled={controller.isLoading}
                   accessibilityRole="button"
-                  accessibilityLabel={`移除 ${device.deviceName} 的授权`}
+                  accessibilityLabel={`撤销授权：“${device.deviceName}”（设备 ID：${device.deviceId}${device.isCurrent ? "，当前使用" : ""}）`}
                   onPress={() => setRevokingDevice(device)}
                 >
-                  <MaterialIcons name="delete-outline" size={20} color="#b91c1c" />
+                  <Text style={styles.btnDangerText}>撤销授权</Text>
                 </TouchableOpacity>
               </View>
             </View>
@@ -122,12 +122,14 @@ export const DeviceManagementScreen: React.FC<DeviceManagementScreenProps> = ({
         onRequestClose={() => { if (!controller.isLoading) setRenamingDevice(null); }}>
         <View style={styles.modalOverlay}>
           <View style={styles.modalContent}>
-            <Text style={styles.modalTitle}>重命名设备</Text>
+            <Text accessibilityRole="header" style={styles.modalTitle}>重命名配对</Text>
+            <Text style={styles.modalSubtitle}>设备 ID：{renamingDevice?.deviceId}</Text>
+            <Text style={styles.deviceId}>配对名称</Text>
             <TextInput
               style={styles.input}
               value={renameInput}
               onChangeText={setRenameInput}
-              accessibilityLabel="设备名称"
+              accessibilityLabel="配对名称"
               maxLength={64}
               autoFocus
             />
@@ -136,6 +138,7 @@ export const DeviceManagementScreen: React.FC<DeviceManagementScreenProps> = ({
               <TouchableOpacity
                 style={styles.btnSecondary}
                 disabled={controller.isLoading}
+                accessibilityRole="button"
                 onPress={() => setRenamingDevice(null)}
               >
                 <Text style={styles.btnSecondaryText}>取消</Text>
@@ -143,6 +146,7 @@ export const DeviceManagementScreen: React.FC<DeviceManagementScreenProps> = ({
               <TouchableOpacity
                 style={styles.btnPrimary}
                 disabled={controller.isLoading}
+                accessibilityRole="button"
                 onPress={handleConfirmRename}
               >
                 <Text style={styles.btnPrimaryText}>保存</Text>
@@ -157,19 +161,22 @@ export const DeviceManagementScreen: React.FC<DeviceManagementScreenProps> = ({
         onRequestClose={() => { if (!controller.isLoading) setRevokingDevice(null); }}>
         <View style={styles.modalOverlay}>
           <View style={styles.modalContent}>
-            <Text style={styles.modalTitle}>
-              {revokingDevice?.isCurrent ? "移除本机访问授权？" : "移除设备访问授权？"}
+            <Text accessibilityRole="header" style={styles.modalTitle}>撤销授权？</Text>
+            <Text style={styles.modalSubtitle}>
+              配对名称：{revokingDevice?.deviceName}{"\n"}设备 ID：{revokingDevice?.deviceId}
             </Text>
             <Text style={styles.modalSubtitle}>
+              仅撤销此配对的访问授权。其他配对不受影响。
               {revokingDevice?.isCurrent
-                ? "此操作将清除本机的配对凭据并断开连接，返回连接页面。"
-                : "确定要移除设备“" + (revokingDevice?.deviceName || "") + "”的访问授权吗？移除后该设备将无法再控制此电脑。"}
+                ? "\n这是当前使用的配对。撤销后将断开连接，清除该配对在手机上的信息，并返回连接页。"
+                : null}
             </Text>
             {controller.errorMessage && <Text style={styles.errorText} accessibilityLiveRegion="polite">{controller.errorMessage}</Text>}
             <View style={styles.modalButtons}>
               <TouchableOpacity
                 style={styles.btnSecondary}
                 disabled={controller.isLoading}
+                accessibilityRole="button"
                 onPress={() => setRevokingDevice(null)}
               >
                 <Text style={styles.btnSecondaryText}>取消</Text>
@@ -177,9 +184,10 @@ export const DeviceManagementScreen: React.FC<DeviceManagementScreenProps> = ({
               <TouchableOpacity
                 style={styles.btnDangerModal}
                 disabled={controller.isLoading}
+                accessibilityRole="button"
                 onPress={handleConfirmRevoke}
               >
-                <Text style={styles.btnDangerModalText}>确认移除</Text>
+                <Text style={styles.btnDangerModalText}>撤销授权</Text>
               </TouchableOpacity>
             </View>
           </View>
@@ -275,6 +283,7 @@ const styles = StyleSheet.create({
   },
   actionRow: {
     flexDirection: "row",
+    flexWrap: "wrap",
     justifyContent: "flex-end",
     gap: 10,
     borderTopWidth: 1,

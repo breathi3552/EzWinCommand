@@ -335,7 +335,7 @@ public class PluginManagementView : UserControl
                 };
                 bundledBadge.Child = new TextBlock
                 {
-                    Text = "系统内置",
+                    Text = "内置插件",
                     FontSize = 10,
                     Foreground = new SolidColorBrush(Color.FromArgb(255, 67, 56, 202))
                 };
@@ -395,7 +395,7 @@ public class PluginManagementView : UserControl
 
             if (p.IsBundled)
             {
-                ToolTipService.SetToolTip(btnUninstall, "系统核心内置插件不可卸载");
+                ToolTipService.SetToolTip(btnUninstall, "内置插件不可卸载");
             }
             else
             {

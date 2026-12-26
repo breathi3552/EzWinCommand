@@ -71,7 +71,7 @@ public static class ApiEndpoints
         pairingGroup.MapPost("/request", (PairingRequest req, IPairingManager pairingManager) =>
         {
             if (!IsValidDeviceName(req.DeviceName))
-                return Results.BadRequest(new { message = "设备名称需要 1 至 64 个可显示字符。" });
+                return Results.BadRequest(new { message = "配对名称需要 1 至 64 个可显示字符。" });
             var response = pairingManager.CreateRequest(req.DeviceName);
             return Results.Ok(response);
         });
@@ -113,25 +113,25 @@ public static class ApiEndpoints
         });
         pairingGroup.MapPost("/cancel", (PairingCancelRequest req, IPairingManager pairingManager) =>
         {
-            var id = req?.RequestId ?? req?.PairingId;
-            if (string.IsNullOrWhiteSpace(id))
+            var pairingRequestId = req?.RequestId ?? req?.PairingId;
+            if (string.IsNullOrWhiteSpace(pairingRequestId))
             {
-                return Results.BadRequest(new { message = "requestId is required." });
+                return Results.BadRequest(new { message = "缺少配对请求 ID。" });
             }
 
-            var success = pairingManager.CancelRequest(id);
+            var success = pairingManager.CancelRequest(pairingRequestId);
             if (!success)
             {
-                return Results.NotFound(new { message = "Pairing request not found or cannot be cancelled." });
+                return Results.NotFound(new { message = "配对请求不存在或无法取消。" });
             }
 
             return Results.Ok(new { success = true });
         });
 
-        // Devices Management
+        // Paired device authorization management
         var devicesGroup = group.MapGroup("/devices");
 
-        static IResult ListDevices(HttpContext context, IDeviceStore deviceStore)
+        static IResult ListPairedDevices(HttpContext context, IDeviceStore deviceStore)
         {
             var isLoopback = context.Items.TryGetValue(EzWinAuthMiddleware.IsLoopbackItemKey, out var lb) && (bool)lb!;
             var currentDeviceId = context.Items.TryGetValue(EzWinAuthMiddleware.CurrentDeviceIdItemKey, out var cdId) ? (string?)cdId : null;
@@ -148,9 +148,9 @@ public static class ApiEndpoints
 
             return Results.Ok(new DeviceListResponse { Devices = dtos });
         }
-        devicesGroup.MapGet("/", ListDevices);
+        devicesGroup.MapGet("/", ListPairedDevices);
 
-        static IResult UpdateDeviceHandler(
+        static IResult RenamePairedDevice(
             string deviceId,
             UpdateDeviceRequest req,
             HttpContext context,
@@ -161,13 +161,13 @@ public static class ApiEndpoints
 
             if (!IsValidDeviceName(req.DeviceName))
             {
-                return Results.BadRequest(new { message = "设备名称需要 1 至 64 个可显示字符。" });
+                return Results.BadRequest(new { message = "配对名称需要 1 至 64 个可显示字符。" });
             }
 
             var updated = deviceStore.UpdateDeviceName(deviceId, req.DeviceName.Trim());
             if (!updated)
             {
-                return Results.NotFound(new { message = $"Device '{deviceId}' not found." });
+                return Results.NotFound(new { message = $"未找到设备 ID 为 {deviceId} 的配对。" });
             }
 
             var record = deviceStore.FindById(deviceId);
@@ -188,7 +188,7 @@ public static class ApiEndpoints
             });
         }
 
-        static IResult DeleteDeviceHandler(
+        static IResult RevokeDeviceAuthorization(
             string deviceId,
             IDeviceStore deviceStore,
             IStateHub stateHub)
@@ -196,10 +196,10 @@ public static class ApiEndpoints
             var removed = deviceStore.RemoveDevice(deviceId);
             if (!removed)
             {
-                return Results.NotFound(new { message = $"Device '{deviceId}' not found." });
+                return Results.NotFound(new { message = $"未找到设备 ID 为 {deviceId} 的配对。" });
             }
 
-            // Invalidate all active SSE connections for this device immediately
+            // Revocation ends the selected authorization's active streams.
             stateHub.DisconnectDevice(deviceId);
 
             stateHub.BroadcastEvent("device.revoked", new
@@ -210,14 +210,14 @@ public static class ApiEndpoints
             return Results.Ok(new { success = true });
         }
 
-        devicesGroup.MapPut("/{deviceId}", UpdateDeviceHandler);
-        devicesGroup.MapDelete("/{deviceId}", DeleteDeviceHandler);
+        devicesGroup.MapPut("/{deviceId}", RenamePairedDevice);
+        devicesGroup.MapDelete("/{deviceId}", RevokeDeviceAuthorization);
 
         // Also map /api/v3/admin/devices for desktop admin compatibility
         var adminDevicesGroup = group.MapGroup("/admin/devices");
-        adminDevicesGroup.MapGet("/", ListDevices);
-        adminDevicesGroup.MapPut("/{deviceId}", UpdateDeviceHandler);
-        adminDevicesGroup.MapDelete("/{deviceId}", DeleteDeviceHandler);
+        adminDevicesGroup.MapGet("/", ListPairedDevices);
+        adminDevicesGroup.MapPut("/{deviceId}", RenamePairedDevice);
+        adminDevicesGroup.MapDelete("/{deviceId}", RevokeDeviceAuthorization);
 
         group.MapGet("/catalog", (PluginManager pluginManager) =>
         {
@@ -310,12 +310,13 @@ public static class ApiEndpoints
             return Results.Ok(new AdminPairingListResponse { Requests = requests.ToList() });
         });
 
-        adminGroup.MapPost("/pairing/requests/{pairingId}/cancel", (string pairingId, IPairingManager pairingManager) =>
+        adminGroup.MapPost("/pairing/requests/{pairingId}/cancel",
+            ([FromRoute(Name = "pairingId")] string pairingRequestId, IPairingManager pairingManager) =>
         {
-            var success = pairingManager.CancelRequest(pairingId);
+            var success = pairingManager.CancelRequest(pairingRequestId);
             if (!success)
             {
-                return Results.NotFound(new { message = "Pairing request not found or cannot be cancelled." });
+                return Results.NotFound(new { message = "配对请求不存在或无法取消。" });
             }
             return Results.Ok(new { success = true });
         });

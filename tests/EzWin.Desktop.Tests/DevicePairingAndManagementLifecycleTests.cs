@@ -28,6 +28,7 @@ public class DevicePairingAndManagementLifecycleTests
 
         Assert.True(window.IsPairingBannerVisible);
         Assert.Contains("Travel phone", window.PairingBannerText);
+        Assert.Contains("配对请求 ID：request-7", window.PairingBannerText);
         Assert.Contains("0123", window.PairingBannerText);
         Assert.InRange(window.Pairing.RemainingSeconds, 1, 300);
         Assert.Empty(window.Pairing.PairedDevices);
@@ -66,23 +67,31 @@ public class DevicePairingAndManagementLifecycleTests
     }
 
     [Fact]
-    public async Task CancelTargetsThePendingRequestAndClearsCodeOnlyWhenAccepted()
+    public async Task CancelTargetsTheSelectedRequestWithoutAffectingExistingAuthorization()
     {
         const string cancel = Pairing + "/request-7/cancel";
         using var host = new HostBoundary();
-        OfferPairing(host);
+        var expiry = DateTimeOffset.UtcNow.AddMinutes(5);
+        host.Get(Pairing, $$"""
+            {"requests":[
+                {"pairingId":"request-7","deviceName":"Travel phone","code":"0123","status":"Pending","expiresAt":"{{expiry:O}}"},
+                {"pairingId":"request-8","deviceName":"Travel phone","code":"0987","status":"Pending","expiresAt":"{{expiry:O}}"}
+            ]}
+            """);
+        host.Get(Devices, PairedPhone);
         host.Reply(HttpMethod.Post, cancel, """{"message":"Host could not cancel request"}""", HttpStatusCode.Conflict);
         using var pairing = new DevicePairingViewModel(host.Client);
         await pairing.InitializeAsync();
 
-        await pairing.CancelActivePairingAsync();
+        await pairing.CancelSelectedPairingRequestAsync();
         Assert.True(pairing.HasActivePairing);
         Assert.Contains("Host could not cancel request", pairing.StatusMessage);
 
         host.Reply(HttpMethod.Post, cancel, "{}");
-        await pairing.CancelActivePairingAsync();
-        Assert.False(pairing.HasActivePairing);
-        Assert.Null(pairing.CurrentPairingCode);
+        await pairing.CancelSelectedPairingRequestAsync();
+        Assert.Equal("request-8", pairing.CurrentPairingRequestId);
+        Assert.Equal("0987", pairing.CurrentPairingCode);
+        Assert.Equal("phone-7", Assert.Single(pairing.PairedDevices).DeviceId);
         Assert.Equal(2, host.Requests(HttpMethod.Post, cancel).Count());
     }
 
@@ -91,28 +100,38 @@ public class DevicePairingAndManagementLifecycleTests
     {
         const string phone = Devices + "/phone-7";
         using var host = new HostBoundary();
-        host.Get(Devices, PairedPhone);
+        host.Get(Devices, """
+            {"devices":[
+                {"deviceId":"phone-7","deviceName":"Travel phone"},
+                {"deviceId":"phone-8","deviceName":"Travel phone"}
+            ]}
+            """);
         using var pairing = new DevicePairingViewModel(host.Client);
         await pairing.InitializeAsync();
-        Assert.Equal("Travel phone", Assert.Single(pairing.PairedDevices).DeviceName);
+        Assert.Equal(2, pairing.PairedDevices.Count);
 
         host.Route(HttpMethod.Put, phone, _ =>
         {
-            host.Get(Devices, """{"devices":[{"deviceId":"phone-7","deviceName":"Work phone"}]}""");
+            host.Get(Devices, """
+                {"devices":[
+                    {"deviceId":"phone-7","deviceName":"Work phone"},
+                    {"deviceId":"phone-8","deviceName":"Travel phone"}
+                ]}
+                """);
             return Task.FromResult(HostBoundary.Json("""{"deviceId":"phone-7","deviceName":"Work phone"}"""));
         });
         await pairing.RenameDeviceAsync("phone-7", "Work phone");
         Assert.Single(host.Requests(HttpMethod.Put, phone)).AssertJson("""{"deviceName":"Work phone"}""");
-        Assert.Equal("Work phone", Assert.Single(pairing.PairedDevices).DeviceName);
+        Assert.Contains(pairing.PairedDevices, device => device.DeviceId == "phone-7" && device.DeviceName == "Work phone");
 
         host.Route(HttpMethod.Delete, phone, _ =>
         {
-            host.Get(Devices, """{"devices":[]}""");
+            host.Get(Devices, """{"devices":[{"deviceId":"phone-8","deviceName":"Travel phone"}]}""");
             return Task.FromResult(HostBoundary.Json("{}"));
         });
-        await pairing.RevokeDeviceAsync("phone-7");
+        await pairing.RevokeDeviceAuthorizationAsync("phone-7");
         Assert.Single(host.Requests(HttpMethod.Delete, phone));
-        Assert.Empty(pairing.PairedDevices);
+        Assert.Equal("phone-8", Assert.Single(pairing.PairedDevices).DeviceId);
     }
 
     [Fact]

@@ -8,7 +8,7 @@ using Microsoft.Extensions.Options;
 
 namespace EzWin.Host.Devices;
 internal sealed class DevicePersistenceException(Exception cause)
-    : IOException("无法保存配对设备，请检查电脑的数据目录。", cause);
+    : IOException("电脑无法保存配对信息，请检查电脑的数据目录后重试。", cause);
 
 
 public class DeviceStore : IDeviceStore

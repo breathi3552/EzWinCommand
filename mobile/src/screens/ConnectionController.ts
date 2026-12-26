@@ -20,6 +20,7 @@ export class ConnectionController {
   public savedSessions: PairedSession[] = [];
   public discoveredServers: DiscoveredServer[] = [];
   public manualHost = "";
+  public pairingRequestId: string | null = null;
   public deviceName = resolveDefaultDeviceName();
   public pairingCode = "";
   public isPairingDialogVisible = false;
@@ -112,9 +113,9 @@ export class ConnectionController {
       const sessions = await this.sessionStore.getSessions();
       if (lifecycle !== this.lifecycle || request !== this.sessionsRequest) return;
       this.savedSessions = sessions;
-    } catch (error) {
+    } catch {
       if (lifecycle !== this.lifecycle || request !== this.sessionsRequest) return;
-      this.errorMessage = `无法读取已保存的电脑：${String(error)}`;
+      this.errorMessage = "无法读取已保存的电脑。请重新打开应用后重试。";
     }
     this.notify();
   }
@@ -131,7 +132,7 @@ export class ConnectionController {
     const lifecycle = this.lifecycle;
     this.nameWrite = this.nameWrite.then(() => this.sessionStore.saveCustomDeviceName(sanitized)).catch((error) => {
       if (lifecycle !== this.lifecycle || this.deviceName !== sanitized) return;
-      this.errorMessage = `无法保存设备名称：${String(error)}`;
+      this.errorMessage = `无法保存配对名称：${String(error)}`;
       this.notify();
     });
     this.notify();
@@ -168,11 +169,13 @@ export class ConnectionController {
     try {
       const request = await this.connectionRepo.initiatePairing(host, this.deviceName, expectedServerId);
       if (!request || selection !== this.targetSelection) return;
+      this.pairingRequestId = request.pairingId;
       this.expiryTimer = setTimeout(() => {
         if (selection !== this.targetSelection || this.canRetrySaving) return;
         this.pairingExpired = true;
         this.notify();
       }, Math.max(0, Date.parse(request.expiresAt) - Date.now()));
+      this.notify();
     } catch {
       // The repository reports network and identity failures on the connection screen.
     }
@@ -224,12 +227,12 @@ export class ConnectionController {
     }
   }
 
-  public cancelPairing(): void {
+  public leavePairingFlow(): void {
     if (this.isSubmittingCode) return;
     this.targetSelection++;
     this.pairingTarget = null;
     this.resetPairingInput();
-    this.connectionRepo.cancelPairing();
+    this.connectionRepo.leavePairingFlow();
   }
 
   private resetPairingInput(): void {
@@ -239,6 +242,7 @@ export class ConnectionController {
     this.pairingExpired = false;
     this.canRetrySaving = false;
     this.isSubmittingCode = false;
+    this.pairingRequestId = null;
     this.pairingCode = "";
     this.lastSubmittedCode = "";
   }

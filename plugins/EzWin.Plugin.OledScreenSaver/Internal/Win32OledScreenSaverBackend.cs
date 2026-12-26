@@ -26,8 +26,8 @@ public sealed class Win32OledScreenSaverBackend : IOledScreenSaverBackend
     private static readonly uint RawInputHeaderSize = (uint)Marshal.SizeOf<RawInputHeader>();
 
     public const string WindowTitle = "EzWin OLED 护屏倒计时";
-    public const string NoticeMessageText = "显示器即将关闭进入 OLED 护屏模式（按任意键盘按键可随时退出）";
-    public const string CancelButtonText = "取消本次护屏";
+    public const string NoticeMessageText = "显示器即将关闭，护屏将循环运行（按任意键退出护屏）";
+    public const string CancelButtonText = "退出护屏";
     public static string FormatRemainingText(int seconds) => $"{seconds} 秒后关闭显示器";
 
     private readonly TaskCompletionSource<bool> _ready = new(TaskCreationOptions.RunContinuationsAsynchronously);

@@ -59,19 +59,32 @@ public class PairingStateMachineAndRevocationTests
         Assert.Empty(await PairingHttp.ListAsync(desktop));
     }
 
-    [Fact]
-    public async Task ACancelledRequestCannotAuthorizeEvenWithItsValidCode()
+    [Theory]
+    [InlineData("desktop")]
+    [InlineData("pairingId")]
+    [InlineData("requestId")]
+    public async Task CancellationPreventsOnlyTheSelectedRequestFromAuthorizing(string route)
     {
         using var host = new TestHostFixture();
         using var desktop = host.CreateLoopbackClient();
         using var mobile = host.CreateRemoteClient();
-        var ticket = await PairingHttp.RequestAsync(mobile, desktop, "Cancelled tablet");
-        using var cancel = await desktop.PostAsync($"/api/v3/admin/pairing/requests/{ticket.Id}/cancel", null);
+        var existing = await PairingHttp.PairAsync(mobile, desktop, "Phone");
+        var selected = await PairingHttp.RequestAsync(mobile, desktop, "Phone");
+        var other = await PairingHttp.RequestAsync(mobile, desktop, "Phone");
+        using var cancel = route == "desktop"
+            ? await desktop.PostAsync($"/api/v3/admin/pairing/requests/{selected.Id}/cancel", null)
+            : await mobile.PostAsJsonAsync("/api/v3/pairing/cancel", new Dictionary<string, string> { [route] = selected.Id });
         cancel.EnsureSuccessStatusCode();
 
-        using var complete = await PairingHttp.CompleteAsync(mobile, ticket);
-        Assert.Equal(HttpStatusCode.BadRequest, complete.StatusCode);
-        Assert.Empty(await PairingHttp.ListAsync(desktop));
+        using var rejected = await PairingHttp.CompleteAsync(mobile, selected);
+        Assert.Equal(HttpStatusCode.BadRequest, rejected.StatusCode);
+        using var authorized = host.CreateRemoteClient(existing.Key);
+        Assert.Equal(existing.Id, Assert.Single(await PairingHttp.ListAsync(authorized))!["deviceId"]!.GetValue<string>());
+
+        var next = await PairingHttp.FinishAsync(mobile, other);
+        var remaining = await PairingHttp.ListAsync(desktop);
+        Assert.Equal(2, remaining.Count);
+        Assert.Contains(remaining, row => row!["deviceId"]!.GetValue<string>() == next.Id);
     }
 
     [Fact]
@@ -151,9 +164,18 @@ public class PairingStateMachineAndRevocationTests
         using var desktop = host.CreateLoopbackClient();
         using var unpaired = host.CreateRemoteClient();
         var a = await PairingHttp.PairAsync(unpaired, desktop, "Phone");
-        var b = await PairingHttp.PairAsync(unpaired, desktop, "Tablet");
+        var b = await PairingHttp.PairAsync(unpaired, desktop, "Phone");
         using var phone = host.CreateRemoteClient(a.Key);
         using var tablet = host.CreateRemoteClient(b.Key);
+        var localRows = await PairingHttp.ListAsync(desktop);
+        Assert.Equal(2, localRows.Count);
+        Assert.All(localRows, row =>
+        {
+            Assert.Equal("Phone", row!["deviceName"]!.GetValue<string>());
+            Assert.False(row["isCurrent"]!.GetValue<bool>());
+        });
+        Assert.Equal(b.Id, Assert.Single(await PairingHttp.ListAsync(tablet),
+            row => row!["isCurrent"]!.GetValue<bool>())!["deviceId"]!.GetValue<string>());
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         using var phoneEvents = await HostEvents.OpenAsync(phone, deadline.Token);
         using var tabletEvents = await HostEvents.OpenAsync(tablet, deadline.Token);

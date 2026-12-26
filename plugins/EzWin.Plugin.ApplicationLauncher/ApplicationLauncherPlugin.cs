@@ -146,6 +146,7 @@ public class ApplicationLauncherPlugin : IPlugin
     {
         var entries = _config.Entries;
         var actionRows = new List<UiNode>(entries.Count);
+        bool hasLaunchableEntry = false;
         foreach (var entry in entries)
         {
             var children = new List<UiNode>
@@ -154,6 +155,7 @@ public class ApplicationLauncherPlugin : IPlugin
             };
             if (CanLaunch(entry))
             {
+                hasLaunchableEntry = true;
                 children.Add(new ButtonNode
                 {
                     Label = "启动",
@@ -166,7 +168,7 @@ public class ApplicationLauncherPlugin : IPlugin
             {
                 children.Add(new ButtonNode
                 {
-                    Label = "关闭",
+                    Label = $"关闭同名进程：{entry.ProcessName}",
                     Variant = "secondary",
                     Command = "terminate_process",
                     Args = new { processName = entry.ProcessName }
@@ -175,7 +177,7 @@ public class ApplicationLauncherPlugin : IPlugin
             actionRows.Add(new RowNode { Gap = "8px", Align = "center", Children = children });
         }
 
-        var shortcutRow = new RowNode
+        var shortcutRow = hasLaunchableEntry ? new RowNode
         {
             Gap = "8px",
             Align = "center",
@@ -195,14 +197,14 @@ public class ApplicationLauncherPlugin : IPlugin
                     Command = "launch_app"
                 }
             }
-        };
+        } : null;
 
         var section = new SectionNode
         {
-            Title = "已配置应用列表",
+            Title = "受管应用",
             Collapsible = true,
-            Collapsed = true,
-            Children = actionRows
+            Collapsed = hasLaunchableEntry,
+            Children = actionRows.Count > 0 ? actionRows : [new TextNode { Value = "尚未登记受管应用" }]
         };
 
         return new PluginDescriptor
@@ -222,7 +224,7 @@ public class ApplicationLauncherPlugin : IPlugin
                                 "executablePath": { "type": ["string", "null"] },
                                 "uri": { "type": ["string", "null"] },
                                 "arguments": { "type": ["string", "null"] },
-                                "processName": { "type": ["string", "null"], "description": "只允许关闭登记的进程；无需启动时路径及 URI 可留空。" }
+                                "processName": { "type": ["string", "null"], "description": "关闭操作会尝试结束当前 Windows 会话中登记的同名进程，不限于通过本插件启动的实例。若只需关闭，可将可执行文件路径和协议链接留空。" }
                             },
                             "required": ["id", "name"]
                         }
@@ -236,7 +238,7 @@ public class ApplicationLauncherPlugin : IPlugin
                 {
                     Id = "launch_app",
                     Title = "启动应用程序",
-                    Description = "根据白名单条目启动应用",
+                    Description = "启动允许直接启动的受管应用",
                     ParametersSchema = """
                     {
                         "type": "object",
@@ -274,8 +276,8 @@ public class ApplicationLauncherPlugin : IPlugin
                 new()
                 {
                     Id = "terminate_process",
-                    Title = "终止进程",
-                    Description = "结束白名单中已登记的同名进程",
+                    Title = "关闭同名进程",
+                    Description = "尝试关闭当前 Windows 会话中与登记进程名相同的进程，不限于本次启动的实例",
                     ParametersSchema = """
                     {
                         "type": "object",
@@ -292,11 +294,7 @@ public class ApplicationLauncherPlugin : IPlugin
             {
                 Root = new ColumnNode
                 {
-                    Children = new List<UiNode>
-                    {
-                        shortcutRow,
-                        section
-                    }
+                    Children = shortcutRow != null ? [shortcutRow, section] : [section]
                 }
             }
         };
@@ -338,7 +336,7 @@ public class ApplicationLauncherPlugin : IPlugin
         catch (JsonException ex)
         {
             _config = new AppLauncherConfig { Entries = [] };
-            _hostContext?.ReportFault("应用启动白名单配置无效。", ex);
+            _hostContext?.ReportFault("受管应用配置无效。", ex);
         }
     }
 
@@ -407,7 +405,7 @@ public class ApplicationLauncherPlugin : IPlugin
             var args = doc.RootElement;
             if (!ValidArguments(commandId, args, out var timeout))
             {
-                return CommandResult.Fail("参数无效，请使用白名单配置中的条目。", "INVALID_ARGUMENTS");
+                return CommandResult.Fail("参数无效，请检查受管应用的登记信息。", "INVALID_ARGUMENTS");
             }
 
             return commandId switch
@@ -463,8 +461,8 @@ public class ApplicationLauncherPlugin : IPlugin
         if (entryId == null) return CommandResult.Fail("缺少 entryId 参数。", "INVALID_ARGUMENTS");
 
         var entry = _config.Entries.Find(e => string.Equals(e.Id, entryId, StringComparison.OrdinalIgnoreCase));
-        if (entry == null) return CommandResult.Fail($"启动白名单中未找到条目 '{entryId}'。", "ENTRY_NOT_FOUND");
-        if (!CanLaunch(entry)) return CommandResult.Fail("此条目不提供直接启动。", "INVALID_ENTRY");
+        if (entry == null) return CommandResult.Fail($"找不到 ID 为 '{entryId}' 的受管应用。", "ENTRY_NOT_FOUND");
+        if (!CanLaunch(entry)) return CommandResult.Fail("此受管应用未配置为可直接启动。", "INVALID_ENTRY");
         if (!TryGetWaitProcess(args, entry, out var waitProcess)) return ProcessNotAllowed();
 
         var arguments = GetString(args, "arguments");
@@ -478,7 +476,7 @@ public class ApplicationLauncherPlugin : IPlugin
         {
             if (entry.Arguments != null || targetUri != AppLauncherConfig.SteamUri || arguments != DefaultSteamGameArguments)
             {
-                return CommandResult.Fail("不允许覆盖白名单启动参数。", "INVALID_ARGUMENTS");
+                return CommandResult.Fail("不能覆盖受管应用登记的启动参数。", "INVALID_ARGUMENTS");
             }
             if (!_backend.ValidateUriHandler("steam", out var steamExecutable, out var handlerError))
             {
@@ -487,7 +485,7 @@ public class ApplicationLauncherPlugin : IPlugin
             if (steamExecutable == null || !string.Equals(Path.GetFileName(steamExecutable.Replace('\\', '/')), "steam.exe", StringComparison.OrdinalIgnoreCase) ||
                 (targetPath != null && !PathsMatch(targetPath, steamExecutable)))
             {
-                return CommandResult.Fail("Steam 白名单路径与系统登记的 Steam 客户端不一致。", "INVALID_ENTRY");
+                return CommandResult.Fail("受管应用中配置的 Steam 路径与系统登记的 Steam 客户端路径不一致。", "INVALID_ENTRY");
             }
             targetPath = steamExecutable;
         }
@@ -495,12 +493,12 @@ public class ApplicationLauncherPlugin : IPlugin
 
         if (targetPath == null)
         {
-            if (targetArguments != null) return CommandResult.Fail("带参数的白名单条目必须配置可执行文件。", "INVALID_ENTRY");
+            if (targetArguments != null) return CommandResult.Fail("带启动参数的受管应用必须配置可执行文件。", "INVALID_ENTRY");
             return await OpenWhitelistedUriAsync(targetUri!, expectedPath, waitProcess, timeout, cancellationToken, "launch_app");
         }
         if (expectedPath != null && !PathsMatch(targetPath, expectedPath))
         {
-            return CommandResult.Fail("可执行文件路径与白名单不一致。", "INVALID_ENTRY");
+            return CommandResult.Fail("可执行文件路径与受管应用登记的路径不一致。", "INVALID_ENTRY");
         }
         var launchResult = _backend.LaunchExecutable(targetPath, targetArguments);
         if (!launchResult.Success)
@@ -529,7 +527,7 @@ public class ApplicationLauncherPlugin : IPlugin
         var entry = _config.Entries.Find(e => e.Uri != null &&
             (e.Uri == AppLauncherConfig.YyRoomUriTemplate ? isYyRoom : string.Equals(e.Uri, uri, StringComparison.Ordinal)));
         if (entry == null)
-            return Task.FromResult(CommandResult.Fail("此链接不在启动白名单中。", "URI_NOT_ALLOWED"));
+            return Task.FromResult(CommandResult.Fail("此链接未登记为受管应用的可用链接。", "URI_NOT_ALLOWED"));
         if (!TryGetWaitProcess(args, entry, out var waitProcess)) return Task.FromResult(ProcessNotAllowed());
 
         return OpenWhitelistedUriAsync(uri, NonEmpty(GetString(args, "expectedExecutablePath")), waitProcess,
@@ -591,7 +589,7 @@ public class ApplicationLauncherPlugin : IPlugin
     }
 
     private static CommandResult ProcessNotAllowed() =>
-        CommandResult.Fail("此进程名不在对应的白名单中。", "PROCESS_NOT_ALLOWED");
+        CommandResult.Fail("此进程名未在对应的受管应用中登记。", "PROCESS_NOT_ALLOWED");
 
     private static bool CanLaunch(AppEntryConfig entry) =>
         entry.ExecutablePath != null || (entry.Uri != null && entry.Uri != AppLauncherConfig.YyRoomUriTemplate);

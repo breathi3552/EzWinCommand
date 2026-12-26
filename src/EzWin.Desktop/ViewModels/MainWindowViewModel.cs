@@ -25,7 +25,7 @@ public class MainWindowViewModel : INotifyPropertyChanged, IDisposable
     private string _connectionStatusText = "未连接";
     private bool _isPairingBannerVisible;
     private bool _disposed;
-    private string? _dismissedPairingId;
+    private string? _dismissedPairingRequestId;
 
     public event Action? RequestClose;
     private CancellationTokenSource? _sseCts;
@@ -65,11 +65,12 @@ public class MainWindowViewModel : INotifyPropertyChanged, IDisposable
     }
 
     public string PairingBannerText =>
-        $"收到来自设备【{Pairing.CurrentPairingDeviceName ?? "移动设备"}】的配对请求！配对码：【{Pairing.CurrentPairingCode}】（剩余 {Pairing.RemainingSeconds} 秒）";
+        $"收到配对请求“{Pairing.CurrentPairingDeviceName ?? "移动设备"}”。\n" +
+        $"配对请求 ID：{Pairing.CurrentPairingRequestId}\n配对码：{Pairing.CurrentPairingCode}（剩余 {Pairing.RemainingSeconds} 秒）";
 
     public void DismissPairingBanner()
     {
-        _dismissedPairingId = Pairing.CurrentPairingId;
+        _dismissedPairingRequestId = Pairing.CurrentPairingRequestId;
         IsPairingBannerVisible = false;
     }
     public DesktopNavigationPage CurrentPage
@@ -103,7 +104,7 @@ public class MainWindowViewModel : INotifyPropertyChanged, IDisposable
     private void OnPairingChanged(object? sender, PropertyChangedEventArgs e)
     {
         if (e.PropertyName is nameof(Pairing.HasActivePairing) or nameof(Pairing.CurrentPairingDeviceName)
-            or nameof(Pairing.CurrentPairingId) or nameof(Pairing.RemainingSeconds))
+            or nameof(Pairing.CurrentPairingRequestId) or nameof(Pairing.RemainingSeconds))
             UpdatePairingBanner();
     }
 
@@ -111,7 +112,7 @@ public class MainWindowViewModel : INotifyPropertyChanged, IDisposable
     {
         OnPropertyChanged(nameof(PairingBannerText));
         IsPairingBannerVisible = Pairing.HasActivePairing && CurrentPage != DesktopNavigationPage.Pairing &&
-            Pairing.CurrentPairingId != _dismissedPairingId;
+            Pairing.CurrentPairingRequestId != _dismissedPairingRequestId;
     }
 
     public async Task InitializeAsync()

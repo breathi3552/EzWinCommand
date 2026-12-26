@@ -1,5 +1,6 @@
 using EzWin.Plugin.ApplicationLauncher;
 using EzWin.PluginAbstractions;
+using EzWin.PluginAbstractions.Ui;
 using EzWin.Plugins.Tests.Fakes;
 using Xunit;
 
@@ -15,6 +16,40 @@ public class ApplicationLauncherPluginTests
         """;
     private readonly FakeProcessLauncherBackend _windows = new();
     private readonly TestPluginHostContext _host = new(Allowlist);
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task The_card_offers_launch_only_for_startable_apps_and_names_the_registered_process(bool includeLaunchableApp)
+    {
+        var entries = """
+            {"id":"chat","name":"Example Chat","processName":"chat-worker.exe"}
+            """;
+        if (includeLaunchableApp)
+            entries += """,{"id":"client","name":"Client","uri":"steam://open/main"}""";
+        var host = new TestPluginHostContext($$"""{"entries":[{{entries}}]}""");
+        var plugin = new ApplicationLauncherPlugin(_windows);
+        await plugin.InitializeAsync(host, default);
+
+        var card = Assert.IsType<ColumnNode>(plugin.Describe().Ui!.Root);
+        var section = Assert.Single(card.Children.OfType<SectionNode>());
+        var appRows = section.Children.OfType<RowNode>().ToArray();
+        var close = Assert.Single(appRows[0].Children.OfType<ButtonNode>());
+        Assert.Equal("terminate_process", close.Command);
+        Assert.Equal("关闭同名进程：chat-worker", close.Label);
+        if (includeLaunchableApp)
+        {
+            var shortcut = Assert.Single(card.Children.OfType<RowNode>());
+            Assert.Contains(shortcut.Children.OfType<ButtonNode>(), button => button.Command == "launch_app");
+            Assert.Equal("launch_app", Assert.Single(appRows[1].Children.OfType<ButtonNode>()).Command);
+        }
+        else
+        {
+            Assert.False(section.Collapsed);
+            Assert.DoesNotContain(card.Children.OfType<RowNode>().SelectMany(row => row.Children.OfType<ButtonNode>()),
+                button => button.Command == "launch_app");
+        }
+    }
 
     [Fact]
     public async Task Local_reconfiguration_revokes_the_old_entry_and_delivers_only_the_new_configured_payload()

@@ -31,6 +31,7 @@ export class ControlDashboardController {
   public isRefreshing: boolean = false;
 
   public get errorMessage(): string | null {
+    if (this.status === "terminated") return this.repoError;
     return this.actionError ?? (this.repoError === this.dismissedRepoError ? null : this.repoError);
   }
   constructor(public readonly connectionRepo: ConnectionRepository) {

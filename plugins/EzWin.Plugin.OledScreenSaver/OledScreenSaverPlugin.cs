@@ -17,7 +17,7 @@ public class OledScreenSaverPlugin : IPlugin
     private string _phase = OledPhase.Idle;
     private int _remainingSeconds;
     private int _totalSeconds = WakeCountdownSeconds;
-    private string _statusText = "未启用";
+    private string _statusText = "未在护屏";
     private long _generation;
     private IOledScreenSaverBackend? _backend;
     private IOledTicker? _currentTicker;
@@ -50,8 +50,8 @@ public class OledScreenSaverPlugin : IPlugin
                 new()
                 {
                     Id = "start_protection",
-                    Title = "启动护屏",
-                    Description = "启动 OLED 循环护屏流程（5 秒后关闭显示器，亮屏后循环 60 秒再保护）"
+                    Title = "进入护屏",
+                    Description = "进入 OLED 循环护屏：5 秒后关闭显示器，每次亮屏后再等待 60 秒关屏"
                 }
             },
             Ui = new UiDescriptor
@@ -136,7 +136,7 @@ public class OledScreenSaverPlugin : IPlugin
     private CommandResult StartProtection()
     {
         if (_hostContext is null)
-            return CommandResult.Fail("OLED 护屏插件未运行。", "OLED_UNAVAILABLE");
+            return CommandResult.Fail("OLED 护屏插件当前不可用。", "OLED_UNAVAILABLE");
 
         EndProtection();
         var generation = _generation;
@@ -147,12 +147,12 @@ public class OledScreenSaverPlugin : IPlugin
             if (!backend.StartMonitoring(() => Cancel(generation), () => DisplayPoweredOn(generation)))
                 throw new InvalidOperationException("无法初始化键盘与显示器电源监听。");
             StartCountdown(generation, InitialCountdownSeconds, OledPhase.InitialCountdown);
-            return CommandResult.Ok("已启动护屏，5 秒后关闭显示器");
+            return CommandResult.Ok("已进入护屏，5 秒后关闭显示器");
         }
         catch (Exception ex)
         {
-            FailProtection("启动 OLED 护屏失败。", ex);
-            return CommandResult.Fail($"启动护屏失败：{ex.Message}", "OLED_START_FAILED");
+            FailProtection("进入 OLED 护屏失败。", ex);
+            return CommandResult.Fail($"进入护屏失败：{ex.Message}", "OLED_START_FAILED");
         }
     }
 
@@ -249,7 +249,7 @@ public class OledScreenSaverPlugin : IPlugin
         _phase = OledPhase.Idle;
         _remainingSeconds = 0;
         _totalSeconds = WakeCountdownSeconds;
-        _statusText = "未启用";
+        _statusText = "未在护屏";
     }
 
     private void StopTicker()

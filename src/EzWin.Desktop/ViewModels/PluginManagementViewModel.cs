@@ -206,7 +206,7 @@ public class PluginManagementViewModel : INotifyPropertyChanged
         var target = Plugins.FirstOrDefault(p => string.Equals(p.Id, pluginId, StringComparison.OrdinalIgnoreCase));
         if (target != null && target.IsBundled)
         {
-            StatusMessage = $"系统内置插件【{pluginId}】不允许卸载。";
+            StatusMessage = $"内置插件【{pluginId}】不可卸载。";
             return;
         }
         IsLoading = true;

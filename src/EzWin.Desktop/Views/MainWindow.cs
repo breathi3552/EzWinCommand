@@ -5,6 +5,7 @@ using Microsoft.UI;
 using Microsoft.UI.Text;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using EzWin.Desktop.ViewModels;
@@ -234,7 +235,7 @@ public class MainWindow : Window
 
         var btnViewPairing = new Button
         {
-            Content = "前往查看配对码",
+            Content = "查看配对请求",
             Padding = new Thickness(10, 4, 10, 4),
             Margin = new Thickness(0, 0, 6, 0),
             FontSize = 12
@@ -248,6 +249,7 @@ public class MainWindow : Window
             Padding = new Thickness(6, 2, 6, 2),
             FontSize = 11
         };
+        AutomationProperties.SetName(btnCloseBanner, "关闭配对请求提示");
         btnCloseBanner.Click += (_, _) => _vm.DismissPairingBanner();
         bannerActions.Children.Add(btnCloseBanner);
 

@@ -49,9 +49,9 @@ public record EsportsModePluginState
     {
         "entering" => "正在进入电竞模式…",
         "exiting" => "正在退出电竞模式…",
-        "running" => "已进入电竞模式",
+        "running" => "已进入电竞模式（YY 进房请求已提交）",
         "error" => LastError ?? "操作失败",
-        _ => "未启用"
+        _ => "未进入电竞模式"
     };
 
     [JsonPropertyName("lastAction")]
@@ -108,8 +108,8 @@ public class EsportsModePlugin : IPlugin
                 "properties": {
                     "yyRoomId": { "type": ["string", "null"], "pattern": "^[0-9]*(?![\\s\\S])" },
                     "yyPath": { "type": ["string", "null"], "description": "可选，必须与系统登记的 YY 协议处理程序路径一致。" },
-                    "steamPath": { "type": ["string", "null"], "description": "可选，必须与启动器白名单或系统登记的 Steam 客户端路径一致；留空自动查找。" },
-                    "steamEntryId": { "type": "string", "default": "steam", "description": "应用启动器中的白名单条目 ID。" },
+                    "steamPath": { "type": ["string", "null"], "description": "可选，必须与受管应用配置或系统登记中的 Steam 客户端路径一致；留空自动查找。" },
+                    "steamEntryId": { "type": "string", "default": "steam", "description": "Steam 对应的受管应用 ID。" },
                     "gameAppId": { "type": "string", "default": "730" },
                     "gameLaunchArgs": { "type": "string", "default": "-perfectworld", "description": "非默认的游戏启动参数需要在应用启动器中登记完整参数。" },
                     "gameProcessName": { "type": "string", "default": "cs2" },
@@ -125,7 +125,7 @@ public class EsportsModePlugin : IPlugin
                 {
                     Id = "enter_esports",
                     Title = "进入电竞模式",
-                    Description = "依次切换耳机、唤起 YY 进房、启动 Steam 与游戏",
+                    Description = "切换到配置的进入输出设备，提交 YY 进房请求，再通过 Steam 启动游戏",
                     TimeoutSeconds = 60,
                     ParametersSchema = """
                     {
@@ -139,7 +139,7 @@ public class EsportsModePlugin : IPlugin
                 {
                     Id = "exit_esports",
                     Title = "退出电竞模式",
-                    Description = "结束游戏与 YY 进程，恢复扬声器音频输出，保留 Steam",
+                    Description = "尝试关闭游戏和 YY 的登记进程，切换到配置的退出输出设备，保留 Steam",
                     TimeoutSeconds = 60,
                     ParametersSchema = """
                     {
@@ -221,14 +221,14 @@ public class EsportsModePlugin : IPlugin
                                 new SelectNode
                                 {
                                     Field = "enterAudioDevice",
-                                    Label = "进入音频设备",
+                                    Label = "进入时的输出设备",
                                     Value = "$state.enterAudioDevice",
                                     OptionsBinding = "$state.audioOutputDevices"
                                 },
                                 new SelectNode
                                 {
                                     Field = "exitAudioDevice",
-                                    Label = "退出音频设备",
+                                    Label = "退出时的输出设备",
                                     Value = "$state.exitAudioDevice",
                                     OptionsBinding = "$state.audioOutputDevices"
                                 },
@@ -349,19 +349,19 @@ public class EsportsModePlugin : IPlugin
             return FailStage("validate_yy_room_id", "YY 房间号必须为纯数字字符串。", "VALIDATION_ERROR");
         var steamEntryId = NonEmpty(config.SteamEntryId);
         if (steamEntryId == null || !IsDigits(config.GameAppId))
-            return FailStage("validate_steam_path", "必须配置 Steam 白名单条目和数字游戏 App ID。", "VALIDATION_ERROR");
+            return FailStage("validate_steam_path", "请配置 Steam 对应的受管应用 ID，并填写纯数字的游戏 App ID。", "VALIDATION_ERROR");
         if (NonEmpty(config.YyProcessName) == null)
             return FailStage("launch_yy", "必须配置已登记的 YY 进程名。", "VALIDATION_ERROR");
 
         var audioState = host.GetPeerPluginState(AudioPlugin);
         var endpointId = ResolveEndpoint(audioState, config.EnterAudioDevice);
         if (endpointId == null)
-            return FailStage("switch_audio", "请选择唯一且当前可用的进入音频设备。", "AUDIO_SWITCH_FAILED");
+            return FailStage("switch_audio", "请为进入电竞模式选择唯一且当前可用的输出设备。", "AUDIO_SWITCH_FAILED");
 
         SetStatus("entering");
         var result = await SwitchAudioAsync(host, endpointId, cancellationToken);
         if (!result.Success)
-            return FailStage("switch_audio", $"切换进入音频设备失败：{result.Message}", "AUDIO_SWITCH_FAILED");
+            return FailStage("switch_audio", $"进入电竞模式时切换输出设备失败：{result.Message}", "AUDIO_SWITCH_FAILED");
         result = await InvokeAsync(host, LauncherPlugin, "open_uri", new
         {
             uri = $"yy://join:room_id={room}&sub_room_id={room}/",
@@ -370,7 +370,16 @@ public class EsportsModePlugin : IPlugin
             timeoutMs = 15000
         }, cancellationToken);
         if (!result.Success)
-            return FailStage("launch_yy", $"唤起 YY 进房失败：{result.Message}", "YY_LAUNCH_FAILED");
+        {
+            var message = result.ErrorCode switch
+            {
+                "PROCESS_TIMEOUT" => $"已提交 YY 进房请求，但等待 YY 进程超时：{result.Message}",
+                "INVALID_ARGUMENTS" or "URI_NOT_ALLOWED" or "PROCESS_NOT_ALLOWED" or "URI_HANDLER_NOT_AVAILABLE"
+                    or "INVALID_ENTRY" or "OPEN_URI_FAILED" => $"提交 YY 进房请求失败：{result.Message}",
+                _ => $"无法确认 YY 进房请求是否已提交，请在电脑上检查 YY：{result.Message}"
+            };
+            return FailStage("launch_yy", message, "YY_LAUNCH_FAILED");
+        }
 
         result = await InvokeAsync(host, LauncherPlugin, "launch_app", new
         {
@@ -383,7 +392,7 @@ public class EsportsModePlugin : IPlugin
 
         SetStatus("running", "enter_esports");
         return CommandResult.Ok(new { success = true, stage = "completed" },
-            "已提交 YY 进房和 Steam 启动；实际进房及游戏加载请在电脑上确认。");
+            "已提交 YY 进房请求和 Steam 游戏启动请求；请在电脑上确认进房和游戏加载情况。");
     }
 
     private async Task<CommandResult> ExitAsync(IPluginHostContext host, EsportsModeConfig config, CancellationToken cancellationToken)
@@ -396,11 +405,11 @@ public class EsportsModePlugin : IPlugin
         var audioState = host.GetPeerPluginState(AudioPlugin);
         var endpointId = ResolveEndpoint(audioState, config.ExitAudioDevice);
         var audio = endpointId == null
-            ? CommandResult.Fail("请选择唯一且当前可用的退出音频设备。")
+            ? CommandResult.Fail("请为退出电竞模式选择唯一且当前可用的输出设备。")
             : await SwitchAudioAsync(host, endpointId, cancellationToken);
         if (!game.Success) return FailStage("close_game", $"关闭游戏失败：{game.Message}", "GAME_CLOSE_FAILED", count);
         if (!yy.Success) return FailStage("close_yy", $"关闭 YY 失败：{yy.Message}", "YY_CLOSE_FAILED", count);
-        if (!audio.Success) return FailStage("restore_audio", $"恢复退出音频设备失败：{audio.Message}", "AUDIO_RESTORE_FAILED", count);
+        if (!audio.Success) return FailStage("restore_audio", $"退出电竞模式时切换输出设备失败：{audio.Message}", "AUDIO_RESTORE_FAILED", count);
 
         SetStatus("idle", "exit_esports");
         return CommandResult.Ok(new { success = true, terminatedCount = count });
@@ -410,7 +419,7 @@ public class EsportsModePlugin : IPlugin
             var processName = NonEmpty(configuredProcess);
             if (processName == null || processName.Equals("steam", StringComparison.OrdinalIgnoreCase) ||
                 processName.Equals("steam.exe", StringComparison.OrdinalIgnoreCase))
-                return CommandResult.Fail("必须配置受控进程，并且退出电竞模式不会关闭 Steam。");
+                return CommandResult.Fail("请填写受管应用登记的进程名。退出电竞模式不会关闭 Steam。");
             var result = await InvokeAsync(host, LauncherPlugin, "terminate_process", new { processName }, cancellationToken);
             if (result.Data != null)
             {

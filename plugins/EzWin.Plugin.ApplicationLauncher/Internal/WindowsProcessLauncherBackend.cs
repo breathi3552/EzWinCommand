@@ -67,12 +67,12 @@ public class WindowsProcessLauncherBackend : IProcessLauncherBackend
     {
         if (!Path.IsPathFullyQualified(executablePath))
         {
-            return new ProcessLaunchResult(false, Error: "白名单可执行文件必须使用完整路径。");
+            return new ProcessLaunchResult(false, Error: "受管应用的可执行文件必须使用完整路径。");
         }
 
         if (!File.Exists(executablePath))
         {
-            return new ProcessLaunchResult(false, Error: "白名单配置的可执行文件不存在。");
+            return new ProcessLaunchResult(false, Error: "受管应用登记的可执行文件不存在。");
         }
 
         try
@@ -91,7 +91,7 @@ public class WindowsProcessLauncherBackend : IProcessLauncherBackend
         }
         catch (Win32Exception ex)
         {
-            return new ProcessLaunchResult(false, Error: $"Windows 无法启动此白名单应用（{ex.NativeErrorCode}）。");
+            return new ProcessLaunchResult(false, Error: $"Windows 无法启动此受管应用（{ex.NativeErrorCode}）。");
         }
     }
 

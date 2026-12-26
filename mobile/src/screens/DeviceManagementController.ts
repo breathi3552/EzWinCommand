@@ -4,7 +4,7 @@ import type { ConnectionRepository } from "../state/connectionRepository";
 export type DeviceManagementListener = () => void;
 
 export class DeviceManagementController {
-  public devices: DeviceDto[] = [];
+  public pairedDevices: DeviceDto[] = [];
   public isLoading = false;
   public errorMessage: string | null = null;
   private request = 0;
@@ -23,7 +23,7 @@ export class DeviceManagementController {
 
   public leave(): void {
     this.request++;
-    this.devices = [];
+    this.pairedDevices = [];
     this.isLoading = false;
     this.errorMessage = null;
   }
@@ -36,10 +36,10 @@ export class DeviceManagementController {
     this.errorMessage = null;
     this.notify();
     try {
-      const devices = await action();
+      const pairedDevices = await action();
       if (this.request !== request) return false;
       if (this.connectionRepo.getState().session?.serverId !== session?.serverId) return false;
-      if (devices) this.devices = devices;
+      if (pairedDevices) this.pairedDevices = pairedDevices;
       return true;
     } catch (error) {
       if (this.request === request) this.errorMessage = error instanceof Error ? error.message : problem;
@@ -59,20 +59,20 @@ export class DeviceManagementController {
   public renameDevice(deviceId: string, newName: string): Promise<boolean> {
     const trimmed = newName.trim();
     if (!trimmed) {
-      this.errorMessage = "设备名称不能为空";
+      this.errorMessage = "配对名称不能为空";
       this.notify();
       return Promise.resolve(false);
     }
     return this.run(async () => {
       const device = await this.connectionRepo.renameDevice(deviceId, trimmed);
-      return this.devices.map((original) => original.deviceId === deviceId ? device : original);
-    }, "重命名设备失败");
+      return this.pairedDevices.map((original) => original.deviceId === deviceId ? device : original);
+    }, "重命名配对失败");
   }
 
-  public revokeDevice(deviceId: string): Promise<boolean> {
+  public revokeDeviceAuthorization(deviceId: string): Promise<boolean> {
     return this.run(async () => {
-      await this.connectionRepo.revokeDevice(deviceId);
-      return this.devices.filter((device) => device.deviceId !== deviceId);
-    }, "移除设备授权失败");
+      await this.connectionRepo.revokeDeviceAuthorization(deviceId);
+      return this.pairedDevices.filter((device) => device.deviceId !== deviceId);
+    }, "撤销授权失败");
   }
 }

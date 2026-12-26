@@ -89,6 +89,7 @@ public class SseEventStreamAndCommandDispatcherTests
     }
 
     [Theory]
+    [InlineData("null")] // JSON null is not omitted arguments
     [InlineData("{}")] // required
     [InlineData("{\"message\":17}")] // type
     [InlineData("{\"message\":\"ok\",\"count\":5}")] // range

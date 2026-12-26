@@ -2,10 +2,10 @@ using Windows.UI;
 using Microsoft.UI;
 using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using EzWin.Desktop.ViewModels;
-using EzWin.Protocol;
 
 namespace EzWin.Desktop.Views;
 
@@ -101,15 +101,18 @@ public class DevicePairingView : UserControl
         var requestPicker = new ComboBox
         {
             Header = "选择配对请求",
-            DisplayMemberPath = nameof(AdminPairingRequestDto.DeviceName),
-            SelectedValuePath = nameof(AdminPairingRequestDto.PairingId),
-            ItemsSource = _vm.PairingRequests,
+            SelectedValuePath = nameof(ComboBoxItem.Tag),
             HorizontalAlignment = HorizontalAlignment.Stretch
         };
+        var syncingRequests = false;
+        var requestRefreshQueued = false;
+        AutomationProperties.SetName(requestPicker, "选择配对请求");
         requestPicker.SelectionChanged += (_, _) =>
         {
-            if (requestPicker.SelectedItem is AdminPairingRequestDto request && request.PairingId != _vm.CurrentPairingId)
-                _vm.SelectRequest(request);
+            if (syncingRequests || requestPicker.SelectedValue is not string pairingRequestId ||
+                pairingRequestId == _vm.CurrentPairingRequestId)
+                return;
+            _vm.SelectRequest(_vm.PairingRequests.FirstOrDefault(request => request.PairingId == pairingRequestId));
         };
         cardStack.Children.Add(requestPicker);
 
@@ -128,6 +131,7 @@ public class DevicePairingView : UserControl
         {
             Text = "当前无待处理配对请求。请在手机端打开 EzWinCommand 并发起配对。",
             Foreground = new SolidColorBrush(Colors.DimGray),
+            TextWrapping = TextWrapping.Wrap,
             Margin = new Thickness(0, 0, 0, 8)
         };
         cardStack.Children.Add(_pairInfoText);
@@ -138,7 +142,7 @@ public class DevicePairingView : UserControl
             HorizontalAlignment = HorizontalAlignment.Left,
             Padding = new Thickness(8, 4, 8, 4)
         };
-        btnCancelPairing.Click += async (_, _) => await _vm.CancelActivePairingAsync();
+        btnCancelPairing.Click += async (_, _) => await _vm.CancelSelectedPairingRequestAsync();
         cardStack.Children.Add(btnCancelPairing);
 
         _activePairingCard.Child = cardStack;
@@ -160,6 +164,7 @@ public class DevicePairingView : UserControl
             Margin = new Thickness(12, 0, 0, 0),
             Padding = new Thickness(8, 2, 8, 2)
         };
+        AutomationProperties.SetName(btnRefresh, "刷新已配对设备");
         btnRefresh.Click += async (_, _) => await _vm.InitializeAsync();
         devHeaderStack.Children.Add(btnRefresh);
 
@@ -179,21 +184,53 @@ public class DevicePairingView : UserControl
 
         Content = new ScrollViewer { Content = mainPanel, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
 
-        void UpdatePairingView()
+        void UpdatePairingView(bool refreshOptions = false)
         {
-            requestPicker.Visibility = _vm.PairingRequests.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
-            requestPicker.SelectedValue = _vm.CurrentPairingId;
-            btnCancelPairing.Visibility = _vm.CurrentPairingId != null ? Visibility.Visible : Visibility.Collapsed;
+            var showPicker = _vm.PairingRequests.Count > 1;
+            var pairingRequestId = _vm.CurrentPairingRequestId;
+            if (!requestRefreshQueued || refreshOptions)
+            {
+                syncingRequests = true;
+                try
+                {
+                    if (refreshOptions)
+                        requestPicker.ItemsSource = showPicker
+                            ? _vm.PairingRequests.Select(request => PairingOption(request.PairingId, request.DeviceName)).ToArray()
+                            : null;
+                    requestPicker.Visibility = showPicker ? Visibility.Visible : Visibility.Collapsed;
+                    requestPicker.SelectedValue = pairingRequestId;
+                }
+                finally { syncingRequests = false; }
+            }
+            btnCancelPairing.Visibility = pairingRequestId != null ? Visibility.Visible : Visibility.Collapsed;
             btnCancelPairing.IsEnabled = !_vm.IsLoading;
             btnRefresh.IsEnabled = !_vm.IsLoading;
             UpdatePairingCard();
         }
 
+        void UpdateCancelRequestName()
+        {
+            if (_vm.CurrentPairingRequestId is { } pairingRequestId)
+                AutomationProperties.SetName(btnCancelPairing,
+                    $"取消配对请求“{_vm.CurrentPairingDeviceName}”（配对请求 ID：{pairingRequestId}）");
+        }
+
         void OnUrlsChanged(object? sender, System.Collections.Specialized.NotifyCollectionChangedEventArgs e) => UpdateServerConnectionInfo();
         void OnDevicesChanged(object? sender, System.Collections.Specialized.NotifyCollectionChangedEventArgs e) => RefreshDevices();
-        void OnRequestsChanged(object? sender, System.Collections.Specialized.NotifyCollectionChangedEventArgs e) => UpdatePairingView();
+        void OnRequestsChanged(object? sender, System.Collections.Specialized.NotifyCollectionChangedEventArgs e)
+        {
+            if (requestRefreshQueued) return;
+            // A host snapshot clears and repopulates the collection before committing its selected ID.
+            requestRefreshQueued = DispatcherQueue.TryEnqueue(() =>
+            {
+                requestRefreshQueued = false;
+                if (IsLoaded) UpdatePairingView(refreshOptions: true);
+            });
+        }
         void OnModelChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
         {
+            if (e.PropertyName == nameof(_vm.CurrentPairingDeviceName))
+                UpdateCancelRequestName();
             if (e.PropertyName is nameof(_vm.ServerDisplayName) or nameof(_vm.ServerPort))
                 UpdateServerConnectionInfo();
             if (e.PropertyName == nameof(_vm.StatusMessage))
@@ -205,13 +242,13 @@ public class DevicePairingView : UserControl
         Loaded += (_, _) =>
         {
             _vm.LanConnectionUrls.CollectionChanged += OnUrlsChanged;
-            requestPicker.ItemsSource = _vm.PairingRequests;
             _vm.PairedDevices.CollectionChanged += OnDevicesChanged;
             _vm.PairingRequests.CollectionChanged += OnRequestsChanged;
             _vm.PropertyChanged += OnModelChanged;
             _statusBlock.Text = _vm.StatusMessage ?? string.Empty;
             UpdateServerConnectionInfo();
-            UpdatePairingView();
+            UpdatePairingView(refreshOptions: true);
+            UpdateCancelRequestName();
             RefreshDevices();
         };
         Unloaded += (_, _) =>
@@ -239,17 +276,29 @@ public class DevicePairingView : UserControl
         }
     }
 
+    private static ComboBoxItem PairingOption(string pairingRequestId, string pairingName)
+    {
+        var label = $"配对请求 ID：{pairingRequestId} — {pairingName}";
+        var item = new ComboBoxItem { Tag = pairingRequestId, Content = label };
+        AutomationProperties.SetName(item, label);
+        return item;
+    }
+
     private void UpdatePairingCard()
     {
         var code = _vm.CurrentPairingCode;
         _codeText.Visibility = _vm.HasActivePairing ? Visibility.Visible : Visibility.Collapsed;
         _codeText.Text = code is { Length: 4 } ? $"{code[0]}  {code[1]}  {code[2]}  {code[3]}" : string.Empty;
-        if (_vm.LockedSeconds > 0)
-            _pairInfoText.Text = $"请求设备：{_vm.CurrentPairingDeviceName}  |  已锁定，{_vm.LockedSeconds} 秒后可重试。";
-        else if (_vm.HasActivePairing)
-            _pairInfoText.Text = $"请求设备：{_vm.CurrentPairingDeviceName}  |  有效时间剩余：{_vm.RemainingSeconds} 秒";
-        else
-            _pairInfoText.Text = "当前无可用配对码。请在手机端打开 EzWinCommand 并发起配对。";
+        if (_vm.CurrentPairingRequestId is not { } pairingRequestId)
+        {
+            _pairInfoText.Text = "当前无待处理配对请求。请在手机端打开 EzWinCommand 并发起配对。";
+            return;
+        }
+        var timing = _vm.LockedSeconds > 0
+            ? $"已锁定，{_vm.LockedSeconds} 秒后可重试。"
+            : $"有效时间剩余：{_vm.RemainingSeconds} 秒";
+        _pairInfoText.Text =
+            $"配对名称：{_vm.CurrentPairingDeviceName}\n配对请求 ID：{pairingRequestId}\n{timing}\n取消仅终止所选请求，不影响已有授权。";
     }
 
     private void RefreshDevices()
@@ -259,8 +308,8 @@ public class DevicePairingView : UserControl
         {
             _devicesListPanel.Children.Add(new TextBlock
             {
-                Text = "暂无已授权设备。",
-                Foreground = new SolidColorBrush(Colors.Gray),
+                Text = "暂无已配对设备。",
+                Foreground = new SolidColorBrush(Colors.DimGray),
                 Margin = new Thickness(0, 8, 0, 0)
             });
             return;
@@ -286,12 +335,14 @@ public class DevicePairingView : UserControl
             info.Children.Add(new TextBlock
             {
                 Text = dev.DeviceName,
+                TextWrapping = TextWrapping.Wrap,
                 FontWeight = FontWeights.Bold
             });
             info.Children.Add(new TextBlock
             {
-                Text = $"设备 ID: {dev.DeviceId} | 配对时间: {dev.CreatedAt.ToLocalTime():yyyy-MM-dd HH:mm}" + (dev.LastSeenAt != default ? $" | 最后活动: {dev.LastSeenAt.ToLocalTime():yyyy-MM-dd HH:mm}" : ""),
-                Foreground = new SolidColorBrush(Colors.DarkGray),
+                Text = $"设备 ID：{dev.DeviceId}\n配对时间：{dev.CreatedAt.ToLocalTime():yyyy-MM-dd HH:mm}" +
+                    $"\n最近活动：{(dev.LastSeenAt != default ? $"{dev.LastSeenAt.ToLocalTime():yyyy-MM-dd HH:mm}" : "未记录")}",
+                Foreground = new SolidColorBrush(Colors.DimGray),
                 FontSize = 11,
                 TextWrapping = TextWrapping.Wrap
             });
@@ -299,6 +350,7 @@ public class DevicePairingView : UserControl
             row.Children.Add(info);
 
             var actions = new StackPanel { Orientation = Orientation.Horizontal };
+            var pairingLabel = $"“{dev.DeviceName}”（设备 ID：{dev.DeviceId}）";
 
             var btnRename = new Button
             {
@@ -306,16 +358,31 @@ public class DevicePairingView : UserControl
                 Margin = new Thickness(0, 0, 6, 0),
                 Padding = new Thickness(6, 2, 6, 2)
             };
+            AutomationProperties.SetName(btnRename, $"重命名配对{pairingLabel}");
             btnRename.Click += async (_, _) =>
             {
                 if (XamlRoot != null)
                 {
-                    var txt = new TextBox { Text = dev.DeviceName, Margin = new Thickness(0, 8, 0, 0) };
+                    var txt = new TextBox
+                    {
+                        Text = dev.DeviceName,
+                        Header = "配对名称",
+                        MaxLength = 64,
+                        Margin = new Thickness(0, 8, 0, 0)
+                    };
+                    AutomationProperties.SetName(txt, "配对名称");
                     var dialog = new ContentDialog
                     {
-                        Title = "重命名设备",
-                        Content = txt,
-                        PrimaryButtonText = "确认",
+                        Title = "重命名配对",
+                        Content = new StackPanel
+                        {
+                            Children =
+                            {
+                                new TextBlock { Text = $"设备 ID：{dev.DeviceId}", TextWrapping = TextWrapping.Wrap },
+                                txt
+                            }
+                        },
+                        PrimaryButtonText = "保存",
                         CloseButtonText = "取消",
                         XamlRoot = XamlRoot
                     };
@@ -333,22 +400,27 @@ public class DevicePairingView : UserControl
                 Content = "撤销授权",
                 Padding = new Thickness(6, 2, 6, 2)
             };
+            AutomationProperties.SetName(btnRevoke, $"撤销授权：{pairingLabel}");
             btnRevoke.Click += async (_, _) =>
             {
                 if (XamlRoot != null)
                 {
                     var dialog = new ContentDialog
                     {
-                        Title = "确认撤销设备授权",
-                        Content = $"确定要撤销设备【{dev.DeviceName}】的访问授权吗？撤销后该设备将无法控制本机。",
-                        PrimaryButtonText = "确认撤销",
+                        Title = "撤销授权？",
+                        Content = new TextBlock
+                        {
+                            Text = $"配对名称：{dev.DeviceName}\n设备 ID：{dev.DeviceId}\n\n仅撤销此配对的访问授权。其他配对不受影响。",
+                            TextWrapping = TextWrapping.Wrap
+                        },
+                        PrimaryButtonText = "撤销授权",
                         CloseButtonText = "取消",
                         XamlRoot = XamlRoot
                     };
                     var res = await dialog.ShowAsync();
                     if (res == ContentDialogResult.Primary)
                     {
-                        await _vm.RevokeDeviceAsync(dev.DeviceId);
+                        await _vm.RevokeDeviceAuthorizationAsync(dev.DeviceId);
                     }
                 }
             };

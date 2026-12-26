@@ -408,8 +408,8 @@ export class ButtonElementModel extends UiElementModel {
     this.isConfirming = false;
 
     try {
-      let payload = this.explicitArgs;
-      if (payload === undefined || payload === null) {
+      let payload = this.explicitArgs ?? undefined;
+      if (payload === undefined) {
         const container = this.parentContainer;
         if (container) {
           const fields: Record<string, unknown> = Object.create(null);

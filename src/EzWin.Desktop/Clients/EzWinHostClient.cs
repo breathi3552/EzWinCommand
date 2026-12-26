@@ -28,7 +28,7 @@ public interface IEzWinHostClient
     Task<PluginImportResponse> ImportPluginAsync(Stream packageStream, string fileName = "plugin.ezplugin", CancellationToken ct = default);
 
     Task<AdminPairingListResponse> GetPairingRequestsAsync(CancellationToken ct = default);
-    Task<bool> CancelPairingRequestAsync(string pairingId, CancellationToken ct = default);
+    Task<bool> CancelPairingRequestAsync(string pairingRequestId, CancellationToken ct = default);
     Task<DeviceListResponse> GetDevicesAsync(CancellationToken ct = default);
     Task<DeviceDto> UpdateDeviceNameAsync(string deviceId, string deviceName, CancellationToken ct = default);
     Task<bool> RevokeDeviceAsync(string deviceId, CancellationToken ct = default);
@@ -184,9 +184,9 @@ public class EzWinHostClient : IEzWinHostClient, IDisposable
         return result ?? new AdminPairingListResponse();
     }
 
-    public async Task<bool> CancelPairingRequestAsync(string pairingId, CancellationToken ct = default)
+    public async Task<bool> CancelPairingRequestAsync(string pairingRequestId, CancellationToken ct = default)
     {
-        using var response = await _http.PostAsync(Endpoint($"api/v3/admin/pairing/requests/{pairingId}/cancel"), null, ct);
+        using var response = await _http.PostAsync(Endpoint($"api/v3/admin/pairing/requests/{Uri.EscapeDataString(pairingRequestId)}/cancel"), null, ct);
         await EnsureAdminSuccessAsync(response, ct);
         return true;
     }

@@ -163,22 +163,22 @@ export class EzWinApiClient {
   /**
    * Cancels active pairing request synchronously on host (PAIR-10).
    */
-  public async cancelPairing(pairingId: string): Promise<void> {
+  public async cancelPairing(pairingRequestId: string): Promise<void> {
     await this.request<void>("/api/v3/pairing/cancel", {
       method: "POST",
-      body: JSON.stringify({ pairingId }),
+      body: JSON.stringify({ pairingId: pairingRequestId }),
     });
   }
 
   public static async cancelPairing(
     host: string,
     port: number | string,
-    requestId: string,
+    pairingRequestId: string,
     fetchFn?: typeof fetch
   ): Promise<void> {
     const baseUrl = normalizeHostUrl(`http://${host}:${port}`);
     const client = new EzWinApiClient({ baseUrl, fetchFn });
-    await client.cancelPairing(requestId);
+    await client.cancelPairing(pairingRequestId);
   }
 
   public async getCatalog(): Promise<CatalogResponse> {

@@ -28,6 +28,6 @@ public interface IPairingManager
 {
     PairingRequestResponse CreateRequest(string deviceName);
     IReadOnlyList<AdminPairingRequestDto> GetAdminRequests();
-    bool CancelRequest(string pairingId);
+    bool CancelRequest(string pairingRequestId);
     PairingCompletionResult CompletePairing(string pairingId, string serverId, string code);
 }

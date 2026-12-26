@@ -51,6 +51,10 @@ public class EsportsModePluginTests
         Assert.Equal(error, result.ErrorCode);
         Assert.Equal(stage, JsonSerializer.SerializeToElement(result.Data).GetProperty("failedStage").GetString());
         Assert.Equal("error", rig.Status);
+        if (failure == "yy-handler")
+            Assert.StartsWith("提交 YY 进房请求失败", result.Message);
+        if (failure == "yy-timeout")
+            Assert.StartsWith("已提交 YY 进房请求，但等待 YY 进程超时", result.Message);
         Assert.Equal(requestCount, rig.Requests.Count);
         if (requestCount > 0) AssertAllAudioRoles("headset", rig.Requests[0]);
         if (requestCount >= 3)
@@ -66,7 +70,7 @@ public class EsportsModePluginTests
     [InlineData("game-refused", "GAME_CLOSE_FAILED", 2, "desk", 1)]
     [InlineData("no-exit-device", "AUDIO_RESTORE_FAILED", 3, "headset", 0)]
     [InlineData("game-is-steam", "GAME_CLOSE_FAILED", 1, "desk", 2)]
-    public async Task Exit_closes_managed_processes_preserves_Steam_and_restores_the_configured_audio(
+    public async Task Exit_closes_managed_processes_preserves_Steam_and_switches_to_the_configured_output(
         string scenario, string? error, int closed, string audio, int remainingGameProcesses)
     {
         var rig = await Rig.StartAsync(exit: scenario == "no-exit-device" ? null : "Speakers",
