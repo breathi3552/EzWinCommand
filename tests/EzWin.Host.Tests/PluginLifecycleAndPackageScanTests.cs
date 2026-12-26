@@ -105,19 +105,30 @@ public class PluginLifecycleAndPackageScanTests
     }
 
     [Fact]
-    public async Task OnlySchemaValidConfigurationIsAppliedToTheLivePluginAndPersisted()
+    public async Task ConfigurationIsPersistedBeforeLiveApplyAndCanBeSavedWhileDisabled()
     {
         using var host = new TestHostFixture();
         host.DeployPlugin(A);
         using var desktop = host.CreateLoopbackClient();
+        var cannotApplyLive = new { intervalSeconds = 13 };
+        using var refused = await desktop.PutAsJsonAsync(Config, cannotApplyLive);
+        Assert.Equal(HttpStatusCode.InternalServerError, refused.StatusCode);
+        Assert.Equal(13, (await desktop.GetFromJsonAsync<JsonNode>(Config))!["intervalSeconds"]!.GetValue<int>());
+
         using var valid = await desktop.PutAsJsonAsync(Config, new { intervalSeconds = 21 });
         valid.EnsureSuccessStatusCode();
         using var invalid = await desktop.PutAsJsonAsync(Config, new { intervalSeconds = 61 });
         Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
         Assert.Equal(21, (await desktop.GetFromJsonAsync<JsonNode>("/api/v3/state"))!["states"]![A]?["intervalSeconds"]?.GetValue<int>());
+        Assert.Equal(21, (await desktop.GetFromJsonAsync<JsonNode>(Config))!["intervalSeconds"]!.GetValue<int>());
+
+        using var disabled = await desktop.PostAsync($"{Admin}/{A}/disable", null);
+        disabled.EnsureSuccessStatusCode();
+        using var saved = await desktop.PutAsJsonAsync(Config, cannotApplyLive);
+        Assert.Equal(HttpStatusCode.OK, saved.StatusCode);
         host.Restart();
         using var restored = host.CreateLoopbackClient();
-        Assert.Equal(21, (await restored.GetFromJsonAsync<JsonNode>(Config))!["intervalSeconds"]!.GetValue<int>());
+        Assert.Equal(13, (await restored.GetFromJsonAsync<JsonNode>(Config))!["intervalSeconds"]!.GetValue<int>());
     }
 
     [Fact]

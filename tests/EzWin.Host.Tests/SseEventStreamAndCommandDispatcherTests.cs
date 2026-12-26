@@ -118,14 +118,40 @@ public class SseEventStreamAndCommandDispatcherTests
     }
 
     [Fact]
-    public async Task ServerDeadlineReturnsStructuredTimeout()
+    public async Task TimedOutCommandKeepsConfigurationBusyUntilItActuallyFinishes()
     {
         using var host = new TestHostFixture();
         host.DeployPlugin(A);
         using var client = host.CreateLoopbackClient();
+        const string configPath = $"/api/v3/admin/plugins/{A}/config";
+        var config = new { intervalSeconds = 21 };
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-        using var response = await client.PluginCommandAsync(A, "timeout", cancellationToken: deadline.Token);
+        using var events = await HostEvents.OpenAsync(client, deadline.Token);
+        using var gate = new CommandGate();
+        var running = client.PluginCommandAsync(A, "timeout", gate.Arguments, deadline.Token);
+        await gate.WaitForCommandAsync(deadline.Token);
+        using var response = await running;
         Assert.Equal("TIMEOUT", (await response.JsonAsync(HttpStatusCode.GatewayTimeout))["errorCode"]!.GetValue<string>());
+        using var concurrent = await client.PluginCommandAsync(A, "echo", """{"message":"parallel"}""", deadline.Token);
+        Assert.Equal("parallel", (await concurrent.JsonAsync())["data"]!["reply"]!.GetValue<string>());
+        using var busy = await client.PutAsJsonAsync(configPath, config, deadline.Token);
+        Assert.Equal(HttpStatusCode.Conflict, busy.StatusCode);
+        Assert.Null((await client.GetFromJsonAsync<JsonNode>(configPath, deadline.Token))!["intervalSeconds"]);
+
+        await gate.ReleaseAsync(deadline.Token);
+        var completed = await events.ReadUntilAsync("state_changed", deadline.Token);
+        Assert.Equal("completed", completed.Payload["state"]!["status"]!.GetValue<string>());
+
+        // The plugin publishes completion before returning. The first accepted write confirms
+        // that the Host has also released the slot; a final in-flight conflict is still valid.
+        while (true)
+        {
+            using var saved = await client.PutAsJsonAsync(configPath, config, deadline.Token);
+            if (saved.StatusCode == HttpStatusCode.Conflict && !deadline.IsCancellationRequested) continue;
+            Assert.Equal(HttpStatusCode.OK, saved.StatusCode);
+            break;
+        }
+        Assert.Equal(21, (await client.GetFromJsonAsync<JsonNode>(configPath, deadline.Token))!["intervalSeconds"]!.GetValue<int>());
     }
 
     [Fact]

@@ -57,8 +57,6 @@ public class CommandDispatcher : ICommandDispatcher
             }
         }
 
-        var allowConcurrent = command.AllowConcurrent;
-
         // Independent server timeout protection
         var timeoutSeconds = command.TimeoutSeconds > 0 ? command.TimeoutSeconds : 30;
         using var timeoutCts = new CancellationTokenSource(TimeSpan.FromSeconds(timeoutSeconds));
@@ -66,17 +64,9 @@ public class CommandDispatcher : ICommandDispatcher
             ? CancellationTokenSource.CreateLinkedTokenSource(timeoutCts.Token, _lifetime.ApplicationStopping, callerCancellationToken)
             : CancellationTokenSource.CreateLinkedTokenSource(timeoutCts.Token, _lifetime.ApplicationStopping);
 
-        if (!plugin.TryBeginCommand(allowConcurrent, out var enabled))
-        {
-            return enabled
-                ? CommandResult.Fail($"插件“{pluginId}”正在执行其他命令。", "PLUGIN_BUSY")
-                : Disabled(pluginId);
-        }
-
-        // Timeout bounds the caller's wait even when plugin code starts synchronously
-        // or does not cooperate with cancellation. Keep its slot until it really exits.
+        // The deadline bounds only the dispatcher's wait, not the plugin's occupancy.
         var token = linkedCts.Token;
-        var execution = Task.Run(async () =>
+        var execution = plugin.TryStartCommand(command, async () =>
         {
             try
             {
@@ -93,11 +83,14 @@ public class CommandDispatcher : ICommandDispatcher
                 _logger.LogError(ex, "Unexpected error executing command '{PluginId}/{CommandId}'", pluginId, command.Id);
                 return CommandResult.Fail("插件执行命令时发生错误。", "EXECUTION_ERROR");
             }
-            finally
-            {
-                plugin.EndCommand(allowConcurrent);
-            }
-        });
+        }, out var enabled);
+
+        if (execution is null)
+        {
+            return enabled
+                ? CommandResult.Fail($"插件“{pluginId}”正在执行其他命令。", "PLUGIN_BUSY")
+                : Disabled(pluginId);
+        }
 
         try
         {

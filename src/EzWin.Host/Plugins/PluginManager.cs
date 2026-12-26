@@ -920,31 +920,17 @@ public class PluginManager : IHostedService
             return (false, validationError, StatusCodes.Status400BadRequest);
         }
 
-        if (!instance.TryBeginCommand(allowConcurrent: false, out var enabled, requireEnabled: false))
+        var write = instance.TryWriteConfiguration(
+            configJson, () => PersistPluginConfig(instance.Manifest.Id, configJson), cancellationToken);
+        if (write is null)
         {
             return (false, "插件正在执行命令。", StatusCodes.Status409Conflict);
         }
 
-        try
+        if (await write is { } applyError)
         {
-            // Persist desired configuration before the hook so all reads agree.
-            PersistPluginConfig(instance.Manifest.Id, configJson);
-            if (enabled)
-            {
-                try
-                {
-                    await instance.Plugin.OnConfigChangedAsync(configJson, cancellationToken);
-                }
-                catch (Exception ex)
-                {
-                    _logger.LogError(ex, "Error while notifying OnConfigChangedAsync for plugin '{PluginId}'", pluginId);
-                    return (false, "配置已保存，但插件未能即时应用。", StatusCodes.Status500InternalServerError);
-                }
-            }
-        }
-        finally
-        {
-            instance.EndCommand(allowConcurrent: false);
+            _logger.LogError(applyError, "Error while notifying OnConfigChangedAsync for plugin '{PluginId}'", pluginId);
+            return (false, "配置已保存，但插件未能即时应用。", StatusCodes.Status500InternalServerError);
         }
 
         return (true, null, StatusCodes.Status200OK);

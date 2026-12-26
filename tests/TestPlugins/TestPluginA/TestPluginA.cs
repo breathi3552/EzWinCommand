@@ -19,7 +19,7 @@ public sealed class PluginA : IPlugin
             """,
         Commands =
         [
-            new() { Id = "echo", Title = "Echo", ParametersSchema = """
+            new() { Id = "echo", Title = "Echo", AllowConcurrent = true, ParametersSchema = """
                 {"type":"object","required":["message"],"properties":{
                     "message":{"type":"string","minLength":1},
                     "count":{"type":"integer","minimum":1,"maximum":4}
@@ -28,7 +28,7 @@ public sealed class PluginA : IPlugin
             new() { Id = "publish", Title = "Publish state" },
             new() { Id = "burst", Title = "Publish 256 changes" },
             new() { Id = "hold", Title = "Hold until released" },
-            new() { Id = "timeout", Title = "Wait for host cancellation", TimeoutSeconds = 1 },
+            new() { Id = "timeout", Title = "Hold past the host deadline", AllowConcurrent = true, TimeoutSeconds = 1 },
             new() { Id = "add_from_b", Title = "Add through plugin B" },
             new() { Id = "resource", Title = "Publish an image resource" }
         ],
@@ -56,9 +56,13 @@ public sealed class PluginA : IPlugin
 
     public Task OnConfigChangedAsync(string configJson, CancellationToken cancellationToken)
     {
-        using var document = JsonDocument.Parse(configJson);
+        using var document = JsonDocument.Parse(_host.GetConfigJson() ?? "{}");
         if (document.RootElement.TryGetProperty("intervalSeconds", out var interval))
-            _host.PublishState(new JsonObject { ["intervalSeconds"] = interval.GetInt32() });
+        {
+            var seconds = interval.GetInt32();
+            if (seconds == 13) throw new InvalidOperationException("This interval cannot be applied live.");
+            _host.PublishState(new JsonObject { ["intervalSeconds"] = seconds });
+        }
         return Task.CompletedTask;
     }
 
@@ -79,19 +83,18 @@ public sealed class PluginA : IPlugin
                 for (var step = 1; step <= 256; step++) _host.PublishState(new JsonObject { ["step"] = step });
                 return CommandResult.Ok();
             case "hold":
+            case "timeout":
+                var waitToken = commandId == "hold" ? cancellationToken : CancellationToken.None;
                 await using (var pipe = new NamedPipeClientStream(".", args.GetProperty("pipe").GetString()!,
                     PipeDirection.InOut, PipeOptions.Asynchronous))
                 {
-                    await pipe.ConnectAsync(cancellationToken);
-                    await pipe.WriteAsync(new byte[] { 1 }, cancellationToken);
+                    await pipe.ConnectAsync(waitToken);
+                    await pipe.WriteAsync(new byte[] { 1 }, waitToken);
                     var release = new byte[1];
-                    if (await pipe.ReadAsync(release, cancellationToken) != 1)
+                    if (await pipe.ReadAsync(release, waitToken) != 1)
                         return CommandResult.Fail("Release signal missing");
                 }
                 _host.PublishState(new JsonObject { ["status"] = "completed" });
-                return CommandResult.Ok();
-            case "timeout":
-                await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
                 return CommandResult.Ok();
             case "add_from_b":
                 return await _host.InvokeCommandAsync("sample.plugin-b", "add", argsJson, cancellationToken);
