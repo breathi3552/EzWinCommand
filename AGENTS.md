@@ -1,7 +1,7 @@
 # EzWinCommand
 
 讨论架构或准备实现时，先读取 `docs/architecture.md`，区分已确定、初步共识、建议与待设计。
-迁移旧功能时，按需读取 `docs/feature-inventory.md`。
+确定功能范围、修改产品行为或审阅架构决策前，读取 `docs/adr/README.md`。
 
 ## Agent skills
 
