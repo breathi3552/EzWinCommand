@@ -1,48 +1,20 @@
-import React, { useLayoutEffect, useMemo, useState } from "react";
+import React, { useState } from "react";
 import { StyleSheet, Text, TouchableOpacity, View } from "react-native";
 import MaterialIcons from "@expo/vector-icons/MaterialIcons";
 import type { PluginCatalogItemDto } from "../api/protocol";
 import { DeclarativeElementView } from "./DeclarativeElementView";
-import {
-  DeclarativeUiEngine,
-  type CommandExecuteHandler,
-  type UiElementModel,
-} from "./declarativeUiEngine";
-import type { UiNode } from "./uiNodes";
-
-const engine = new DeclarativeUiEngine();
-const emptyState = {};
+import type { UiElementModel } from "./declarativeUiEngine";
 
 export interface DeclarativePluginCardProps {
   plugin: PluginCatalogItemDto;
-  pluginState: Record<string, unknown> | undefined;
-  executor: CommandExecuteHandler;
-  baseUrl: string;
-  interactive: boolean;
-  onError?: (errorMessage: string) => void;
+  model: UiElementModel | null;
 }
 
 export const DeclarativePluginCard = React.memo(function DeclarativePluginCard({
   plugin,
-  pluginState,
-  executor,
-  baseUrl,
-  interactive,
-  onError,
+  model,
 }: DeclarativePluginCardProps) {
   const [showInfo, setShowInfo] = useState(false);
-  const root = plugin.ui?.root;
-  const definition = useMemo(() => root && JSON.stringify(root), [root]);
-  const rootModel = useMemo<UiElementModel | null>(() => definition
-    ? engine.buildElement(JSON.parse(definition) as UiNode, plugin.id, emptyState, executor, baseUrl, onError)
-    : null,
-  [definition, plugin.id, executor, baseUrl, onError]);
-
-  useLayoutEffect(() => () => rootModel?.setInteractive(false), [rootModel]);
-  useLayoutEffect(() => {
-    rootModel?.setInteractive(interactive);
-    rootModel?.updateState(pluginState ?? emptyState);
-  }, [rootModel, pluginState, interactive]);
 
   return (
     <View style={styles.cardContainer}>
@@ -63,8 +35,8 @@ export const DeclarativePluginCard = React.memo(function DeclarativePluginCard({
       </View>
 
       <View style={styles.cardContent}>
-        {rootModel ? (
-          <DeclarativeElementView model={rootModel} />
+        {model ? (
+          <DeclarativeElementView model={model} />
         ) : (
           <Text style={styles.noUiText}>此插件未提供界面定义</Text>
         )}

@@ -4,11 +4,7 @@ import {
   ColumnElementModel,
   DeclarativeUiEngine,
   ImageElementModel,
-  InputElementModel,
-  RowElementModel,
-  SelectElementModel,
   SliderElementModel,
-  SwitchElementModel,
   TextElementModel,
 } from "../src/renderer/declarativeUiEngine";
 
@@ -73,37 +69,6 @@ describe("declarative controls", () => {
       expect(cover.resolvedSource, String(source)).toBeNull();
     }
     expect(cover.placeholderSymbol).toBe("music");
-  });
-
-  it("submits an edited draft with current untouched defaults in one declared command", async () => {
-    const send = vi.fn(async () => ({ success: false, message: "无法保存设置" }));
-    const showError = vi.fn();
-    const card = engine.buildElement({
-      type: "Column",
-      children: [
-        { type: "Row", children: [
-          { type: "Input", field: "note", defaultValue: "$state.note" },
-          { type: "Input", field: "limit", inputType: "number", defaultValue: "$state.limit" },
-          { type: "Select", field: "output", value: "$state.output", optionsBinding: "$state.devices" },
-          { type: "Switch", field: "auto", value: "$state.auto" },
-        ] },
-        { type: "Button", command: "save" },
-      ],
-    }, "example.profile", { note: "PC default", limit: 0, output: "speaker", auto: true },
-    send, "", showError) as ColumnElementModel;
-    const [row, save] = card.children as [RowElementModel, ButtonElementModel];
-    const [note, , output, auto] = row.children as [InputElementModel, InputElementModel, SelectElementModel, SwitchElementModel];
-    const devices = [{ id: "speaker", name: "Speakers" }, { id: "phones", name: "Headphones" }];
-    card.updateState({ note: "PC default", limit: 0, output: "speaker", auto: true, devices });
-    note.currentText = "";
-    await output.select("phones");
-    await auto.toggle(false);
-    expect(send.mock.calls).toEqual([]);
-
-    card.updateState({ note: "New PC default", limit: 2.5, output: "speaker", auto: true, devices });
-    await save.execute();
-    expect(send.mock.calls).toEqual([["example.profile", "save", { note: "", limit: 2.5, output: "phones", auto: false }]]);
-    expect(showError.mock.calls).toEqual([["无法保存设置"]]);
   });
 });
 

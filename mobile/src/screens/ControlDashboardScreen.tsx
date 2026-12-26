@@ -1,4 +1,4 @@
-import React, { useCallback, useLayoutEffect, useMemo, useState } from "react";
+import React, { useLayoutEffect, useMemo, useState } from "react";
 import {
   ActivityIndicator,
   RefreshControl,
@@ -24,18 +24,12 @@ export const ControlDashboardScreen: React.FC<ControlDashboardScreenProps> = ({
 }) => {
   const [, setTick] = useState(0);
 
-  useLayoutEffect(() => controller.subscribe(() => setTick((t) => t + 1)), [controller]);
-  const executeCommand = useCallback(
-    (pluginId: string, commandId: string, args?: unknown) => controller.executeCommand(pluginId, commandId, args),
-    [controller]
-  );
-  const showError = useCallback((message: string) => controller.setErrorMessage(message), [controller]);
+  useLayoutEffect(() => controller.openCards(() => setTick((t) => t + 1)), [controller]);
 
   const isConnected = controller.status === "connected";
   const isReconnecting = controller.status === "reconnecting";
   const isTerminated = controller.status === "terminated";
-  const canControl = isConnected && !controller.isBackgrounded;
-  const deviceKey = canControl ? controller.connectionRepo.getState().session?.deviceKey : undefined;
+  const { canControl, deviceKey } = controller;
   const resourceHeaders = useMemo(
     () => deviceKey ? { Authorization: `Bearer ${deviceKey}` } : undefined,
     [deviceKey]
@@ -151,23 +145,15 @@ export const ControlDashboardScreen: React.FC<ControlDashboardScreenProps> = ({
               {isReconnecting ? "连接恢复后将自动重新加载。" : "请刷新重试，或返回连接页重新连接。"}
             </Text>
           </View>
-        ) : controller.plugins.length === 0 ? (
+        ) : controller.cards.length === 0 ? (
           <View style={styles.emptyContainer}>
             <Text style={styles.emptyTitle}>暂无可控制的插件</Text>
             <Text style={styles.emptySubtitle}>请在电脑端 EzWinCommand 中启用所需插件。</Text>
           </View>
         ) : (
           <ResourceHeadersContext.Provider value={resourceHeaders}>
-            {controller.plugins.map((plugin) => (
-              <DeclarativePluginCard
-                key={`${controller.sessionKey}/${plugin.id}`}
-                plugin={plugin}
-                pluginState={controller.states[plugin.id]}
-                executor={executeCommand}
-                baseUrl={controller.hostUrl}
-                interactive={canControl}
-                onError={showError}
-              />
+            {controller.cards.map(({ key, plugin, model }) => (
+              <DeclarativePluginCard key={key} plugin={plugin} model={model} />
             ))}
           </ResourceHeadersContext.Provider>
         )}

@@ -1,89 +1,174 @@
-import type {
-  CommandExecutionResponse,
-  PluginCatalogItemDto,
-} from "../api/protocol";
-import { resolveErrorMessage } from "../renderer/declarativeUiEngine";
+import type { PluginCatalogItemDto } from "../api/protocol";
+import { DeclarativeUiEngine, resolveErrorMessage, type UiElementModel } from "../renderer/declarativeUiEngine";
 import type {
   ConnectionRepository,
   ConnectionState,
   ConnectionStatus,
 } from "../state/connectionRepository";
 
-export type DashboardListener = () => void;
+export interface DashboardCard {
+  readonly key: string;
+  readonly plugin: PluginCatalogItemDto;
+  readonly model: UiElementModel | null;
+}
+
+interface CardEntry extends DashboardCard {
+  plugin: PluginCatalogItemDto;
+  definition: string | undefined;
+  state: Record<string, unknown>;
+  retire: () => void;
+}
+
+const engine = new DeclarativeUiEngine();
+const emptyState = {};
 
 export class ControlDashboardController {
-  private readonly listeners: Set<DashboardListener> = new Set();
-  private unsubRepo?: () => void;
-  private repoError: string | null = null;
+  private entries: CardEntry[] = [];
+  private repoState: ConnectionState;
+  private onChange?: () => void;
+  private closeCards?: () => void;
   private dismissedRepoError: string | null = null;
   private actionError: string | null = null;
   private refreshOperation?: object;
 
-  public plugins: PluginCatalogItemDto[] = [];
-  public states: Record<string, any> = {};
-  public serverDisplayName: string = "";
-  public hostUrl: string = "";
-  public status: ConnectionStatus = "idle";
-  public sessionKey = "";
-  public hasCatalog = false;
-  public isBackgrounded = false;
-  public revision: number = 0;
   public isRefreshing: boolean = false;
 
-  public get errorMessage(): string | null {
-    if (this.status === "terminated") return this.repoError;
-    return this.actionError ?? (this.repoError === this.dismissedRepoError ? null : this.repoError);
-  }
-  constructor(public readonly connectionRepo: ConnectionRepository) {
-    this.syncFromRepoState(this.connectionRepo.getState());
-    this.unsubRepo = this.connectionRepo.subscribe((repoState) => {
-      this.syncFromRepoState(repoState);
-      this.notify();
-    });
+  public get cards(): readonly DashboardCard[] {
+    return this.entries;
   }
 
-  private syncFromRepoState(repoState: ConnectionState): void {
-    const session = repoState.session;
-    const key = session ? `${session.serverId}/${session.deviceId}` : "";
-    if (key !== this.sessionKey) {
-      this.sessionKey = key;
+  public get status(): ConnectionStatus {
+    return this.repoState.status;
+  }
+
+  public get canControl(): boolean {
+    return this.status === "connected" && !this.repoState.isBackgrounded;
+  }
+
+  public get deviceKey(): string | undefined {
+    return this.canControl ? this.repoState.session?.deviceKey : undefined;
+  }
+
+  public get hasCatalog(): boolean {
+    return this.repoState.catalog !== null;
+  }
+
+  public get serverDisplayName(): string {
+    return this.repoState.session?.serverDisplayName || "Windows 主机";
+  }
+
+  public get errorMessage(): string | null {
+    const repoError = this.repoState.errorMessage;
+    if (this.status === "terminated") return repoError;
+    return this.actionError ?? (repoError === this.dismissedRepoError ? null : repoError);
+  }
+
+  constructor(private readonly connectionRepo: ConnectionRepository) {
+    this.repoState = connectionRepo.getState();
+  }
+
+  public openCards(onChange?: () => void): () => void {
+    this.closeCards?.();
+    this.onChange = onChange;
+    let opening = true;
+    const unsubscribe = this.connectionRepo.subscribe((state) => {
+      this.syncCards(state, opening);
+      opening = false;
+      onChange?.();
+    });
+    const close = () => {
+      if (this.closeCards !== close) return;
+      this.closeCards = undefined;
+      this.onChange = undefined;
+      unsubscribe();
+      this.retireCards();
+      this.refreshOperation = undefined;
+      this.isRefreshing = false;
+    };
+    this.closeCards = close;
+    return close;
+  }
+
+  private syncCards(state: ConnectionState, opening: boolean): void {
+    const previous = this.repoState;
+    const session = state.session;
+    const authorizationChanged = previous.session?.serverId !== session?.serverId ||
+      previous.session?.deviceId !== session?.deviceId;
+    const scopeChanged = authorizationChanged || previous.session?.hostUrl !== session?.hostUrl;
+    this.repoState = state;
+    if (authorizationChanged) {
       this.actionError = null;
       this.dismissedRepoError = null;
       this.refreshOperation = undefined;
       this.isRefreshing = false;
     }
-    this.hasCatalog = repoState.catalog !== null;
-    this.isBackgrounded = repoState.isBackgrounded;
-    this.plugins = repoState.catalog?.plugins || [];
-    this.states = repoState.states || {};
-    this.serverDisplayName = repoState.session?.serverDisplayName || "Windows 主机";
-    this.hostUrl = repoState.session?.hostUrl || "";
-    this.status = repoState.status;
-    if (this.repoError !== repoState.errorMessage) this.dismissedRepoError = null;
-    this.repoError = repoState.errorMessage;
-    this.revision = repoState.revision;
-  }
-  public subscribe(listener: DashboardListener): () => void {
-    this.listeners.add(listener);
-    return () => {
-      this.listeners.delete(listener);
-    };
-  }
+    if (previous.errorMessage !== state.errorMessage) this.dismissedRepoError = null;
 
-  private notify(): void {
-    for (const listener of this.listeners) {
-      try {
-        listener();
-      } catch {
-        // ignore
+    if (scopeChanged) this.retireCards();
+    if (opening || scopeChanged || previous.catalog !== state.catalog) {
+      this.reconcileCards(state);
+    }
+    const interactive = this.canControl;
+    for (const entry of this.entries) {
+      entry.model?.setInteractive(interactive);
+      const pluginState = state.states[entry.plugin.id] ?? emptyState;
+      if (entry.state !== pluginState) {
+        entry.state = pluginState;
+        entry.model?.updateState(pluginState);
       }
     }
   }
 
+  private reconcileCards({ catalog, session, states }: ConnectionState): void {
+    const oldEntries = new Map<string, CardEntry>();
+    for (const entry of this.entries) oldEntries.set(entry.plugin.id, entry);
+    const entries: CardEntry[] = [];
+    for (const plugin of catalog?.plugins ?? []) {
+      const old = oldEntries.get(plugin.id);
+      oldEntries.delete(plugin.id);
+      const root = plugin.ui?.root;
+      const definition = root && JSON.stringify(root);
+      if (old && old.definition === definition) {
+        old.plugin = plugin;
+        entries.push(old);
+        continue;
+      }
+      old?.retire();
+      const state = states[plugin.id] ?? emptyState;
+      let active = true;
+      const model = root ? engine.buildElement(root, plugin.id, state,
+        async (_, commandId, args) => {
+          if (!active || !this.canControl) return;
+          const result = await this.connectionRepo.executeCommand(plugin.id, commandId, args);
+          return active ? result : undefined;
+        },
+        session?.hostUrl,
+        (message) => {
+          if (active && this.canControl) this.setErrorMessage(message);
+        },
+      ) : null;
+      entries.push({
+        key: JSON.stringify([session?.serverId, session?.deviceId, plugin.id]),
+        plugin, model, definition, state,
+        retire: () => {
+          active = false;
+          model?.setInteractive(false);
+        },
+      });
+    }
+    for (const entry of oldEntries.values()) entry.retire();
+    this.entries = entries;
+  }
+
+  private retireCards(): void {
+    for (const entry of this.entries) entry.retire();
+    this.entries = [];
+  }
+
   public setErrorMessage(msg: string | null): void {
     this.actionError = msg;
-    if (msg === null) this.dismissedRepoError = this.repoError;
-    this.notify();
+    if (msg === null) this.dismissedRepoError = this.repoState.errorMessage;
+    this.onChange?.();
   }
 
   public async refreshAll(): Promise<void> {
@@ -92,7 +177,7 @@ export class ControlDashboardController {
     this.refreshOperation = operation;
     this.actionError = null;
     this.isRefreshing = true;
-    this.notify();
+    this.onChange?.();
     try {
       await this.connectionRepo.refreshAll();
     } catch (err: unknown) {
@@ -103,17 +188,9 @@ export class ControlDashboardController {
       if (this.refreshOperation === operation) {
         this.refreshOperation = undefined;
         this.isRefreshing = false;
-        this.notify();
+        this.onChange?.();
       }
     }
-  }
-
-  public executeCommand(
-    pluginId: string,
-    commandId: string,
-    args?: any
-  ): Promise<CommandExecutionResponse> {
-    return this.connectionRepo.executeCommand(pluginId, commandId, args);
   }
 
   public handleAcknowledgeTerminated(): void {
@@ -122,14 +199,5 @@ export class ControlDashboardController {
 
   public disconnect(): void {
     this.connectionRepo.disconnect();
-  }
-
-  public destroy(): void {
-    this.refreshOperation = undefined;
-    if (this.unsubRepo) {
-      this.unsubRepo();
-      this.unsubRepo = undefined;
-    }
-    this.listeners.clear();
   }
 }

@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { XhrSseClient, type SseEvent } from "../src/api/sseClient";
-import {
-  ButtonElementModel, ColumnElementModel, DeclarativeUiEngine, RowElementModel, TextElementModel,
+import type {
+  ButtonElementModel, ColumnElementModel, InputElementModel, RowElementModel,
+  SelectElementModel, SwitchElementModel, TextElementModel,
 } from "../src/renderer/declarativeUiEngine";
 import type { UiNode } from "../src/renderer/uiNodes";
 import { ControlDashboardController } from "../src/screens/ControlDashboardController";
@@ -82,8 +83,9 @@ function control(reply?: HttpReply, secureStore = new InMemorySecureKeyValueStor
     },
   });
   const dashboard = new ControlDashboardController(repo);
-  onTestFinished(() => { dashboard.destroy(); repo.destroy(); });
-  return { store, repo, dashboard };
+  const closeCards = dashboard.openCards();
+  onTestFinished(() => { closeCards(); repo.destroy(); });
+  return { store, repo, dashboard, closeCards };
 }
 
 beforeEach(() => {
@@ -158,11 +160,7 @@ it("executes the parameterless esports card action without JSON null and display
       : Response.json({ success: true });
   });
   await repo.connectWithSession(pc);
-  const [plugin] = dashboard.plugins;
-  const card = new DeclarativeUiEngine().buildElement(plugin.ui!.root as UiNode, id, dashboard.states[id],
-    dashboard.executeCommand.bind(dashboard), dashboard.hostUrl, dashboard.setErrorMessage.bind(dashboard),
-  ) as ColumnElementModel;
-  onTestFinished(dashboard.subscribe(() => card.updateState(dashboard.states[id])));
+  const card = dashboard.cards[0].model as ColumnElementModel;
   const [actions, status] = card.children as [RowElementModel, TextElementModel];
   const [enter] = actions.children as [ButtonElementModel];
 
@@ -176,6 +174,128 @@ it("executes the parameterless esports card action without JSON null and display
   streams[0].event("state.changed", { revision: 5, pluginId: id,
     state: { status: "running", statusText: "已进入电竞模式（YY 进房请求已提交）" } });
   expect(status.resolvedText).toBe("已进入电竞模式（YY 进房请求已提交）");
+});
+
+it("submits dashboard drafts with current Host defaults until the page closes", async () => {
+  const id = "example.profile";
+  const root: UiNode = { type: "Column", children: [
+    { type: "Row", children: [
+      { type: "Input", field: "note", defaultValue: "$state.note" },
+      { type: "Input", field: "limit", inputType: "number", defaultValue: "$state.limit" },
+      { type: "Select", field: "output", value: "$state.output", optionsBinding: "$state.devices" },
+      { type: "Switch", field: "auto", value: "$state.auto" },
+    ] },
+    { type: "Button", command: "save" },
+  ] };
+  let name = "Profile";
+  const devices = [{ id: "speaker", name: "Speakers" }, { id: "phones", name: "Headphones" }];
+  const initial = { note: "PC default", limit: 0, output: "speaker", auto: true, devices };
+  const requests: unknown[] = [];
+  const { repo, dashboard, closeCards } = control(({ pathname }, init) => {
+    if (pathname === "/api/v3/catalog") return Response.json({ plugins: [{ id, name, ui: { root } }] });
+    if (pathname === "/api/v3/state") return Response.json({ revision: 4, states: { [id]: initial } });
+    if (pathname !== `/api/v3/commands/${id}/save`) return;
+    requests.push(JSON.parse(String(init?.body)));
+    return Response.json({ success: false, message: "无法保存设置" });
+  });
+  await repo.connectWithSession(pc);
+  const controls = () => {
+    const [fields, save] = (dashboard.cards[0].model as ColumnElementModel)
+      .children as [RowElementModel, ButtonElementModel];
+    const [note, , output, auto] = fields.children as [InputElementModel, InputElementModel, SelectElementModel, SwitchElementModel];
+    return { note, output, auto, save };
+  };
+  const { note, output, auto } = controls();
+  note.currentText = "";
+  await output.select("phones");
+  await auto.toggle(false);
+  expect(requests).toEqual([]);
+
+  streams[0].event("state.changed", { revision: 5, pluginId: id,
+    state: { ...initial, note: "New PC default", limit: 2.5 } });
+  name = "Renamed profile";
+  await repo.refreshCatalog();
+  expect(dashboard.cards[0].plugin.name).toBe(name);
+  await controls().save.execute();
+  expect(requests).toEqual([{ note: "", limit: 2.5, output: "phones", auto: false }]);
+  expect(dashboard.errorMessage).toBe("无法保存设置");
+
+  closeCards();
+  onTestFinished(dashboard.openCards());
+  await controls().save.execute();
+  expect(requests[1]).toEqual({ note: "New PC default", limit: 2.5, output: "speaker", auto: true });
+  expect(streams).toHaveLength(1);
+});
+
+it("stops outdated dashboard actions without surfacing results on the new card", async () => {
+  const id = "example.controls";
+  const path = `/api/v3/commands/${id}/run`;
+  const firstReply = Promise.withResolvers<Response>();
+  const requests: string[] = [];
+  let available = true;
+  let label = "Run";
+  const { repo, dashboard, closeCards } = control(({ pathname, origin }) => {
+    if (pathname === "/api/v3/catalog") return Response.json({ plugins: available ? [
+      { id, ui: { root: { type: "Button", label, command: "run" } } },
+    ] : [] });
+    if (pathname !== path) return;
+    requests.push(origin);
+    return requests.length === 1 ? firstReply.promise : Response.json({ success: true });
+  });
+  const button = () => dashboard.cards[0].model as ButtonElementModel;
+  await repo.connectWithSession(pc);
+
+  await repo.setBackgrounded(true);
+  expect(button().isEnabled).toBe(false);
+  await button().execute();
+  expect(requests).toEqual([]);
+  await repo.setBackgrounded(false);
+
+  const closed = button();
+  const pending = closed.execute();
+  expect(requests).toEqual([pc.hostUrl]);
+  closeCards();
+  let visibleLabel: string | undefined;
+  onTestFinished(dashboard.openCards(() => {
+    visibleLabel = (dashboard.cards[0]?.model as ButtonElementModel | undefined)?.label;
+  }));
+  firstReply.resolve(Response.json({ success: false, message: "旧控制页的失败结果" }));
+  await pending;
+  expect(dashboard.errorMessage).toBeNull();
+  await closed.execute();
+  expect(requests).toEqual([pc.hostUrl]);
+
+  const removed = button();
+  available = false;
+  await repo.refreshCatalog();
+  expect(visibleLabel).toBeUndefined();
+  available = true;
+  await repo.refreshCatalog();
+  await removed.execute();
+
+  const replaced = button();
+  label = "Run again";
+  await repo.refreshCatalog();
+  expect(visibleLabel).toBe("Run again");
+  await replaced.execute();
+
+  const oldAuthorization = button();
+  const backup = { ...pc, deviceId: "backup-phone", deviceKey: "fixture-backup" };
+  await repo.connectWithSession(backup);
+  await oldAuthorization.execute();
+
+  const oldAddress = button();
+  const moved = { ...backup, hostUrl: "http://192.168.1.52:8080" };
+  await repo.connectWithSession(moved);
+  await oldAddress.execute();
+  await button().execute();
+  expect(requests).toEqual([pc.hostUrl, moved.hostUrl]);
+
+  const oldPc = button();
+  await repo.connectWithSession(other);
+  await oldPc.execute();
+  await button().execute();
+  expect(requests).toEqual([pc.hostUrl, moved.hostUrl, other.hostUrl]);
 });
 
 describe("remote control session recovery", () => {
@@ -195,7 +315,8 @@ describe("remote control session recovery", () => {
     streams[0].volume(5, 50);
     offline = true;
     streams[0].end();
-    expect(dashboard).toMatchObject({ status: "reconnecting", ...snapshot(5, 50) });
+    expect(dashboard.status).toBe("reconnecting");
+    expect(repo.getState()).toMatchObject(snapshot(5, 50));
     for (let i = 0; i < 6; i++) await vi.advanceTimersToNextTimerAsync();
     expect(retries).toHaveLength(6);
     const delays = retries.map((time, i) => time - (retries[i - 1] ?? 0));
@@ -203,21 +324,21 @@ describe("remote control session recovery", () => {
     expect(delays[1]).toBeGreaterThan(delays[0]);
     expect(delays.slice(1).every((delay, i) => delay >= delays[i])).toBe(true);
     expect(delays[5]).toBe(delays[4]);
-    expect(dashboard).toMatchObject(snapshot(5, 50));
+    expect(repo.getState()).toMatchObject(snapshot(5, 50));
 
     offline = false;
     current = snapshot(12, 60);
     await vi.advanceTimersToNextTimerAsync();
-    expect(dashboard).toMatchObject({ status: "connected", ...snapshot(12, 60) });
+    expect(repo.getState()).toMatchObject({ status: "connected", ...snapshot(12, 60) });
     streams[1].volume(5, 15);
-    expect(dashboard).toMatchObject(snapshot(12, 60));
+    expect(repo.getState()).toMatchObject(snapshot(12, 60));
     streams[1].volume(13, 70);
-    expect(dashboard).toMatchObject(snapshot(13, 70));
+    expect(repo.getState()).toMatchObject(snapshot(13, 70));
 
     current = snapshot(16, 75);
     streams[1].volume(16, 25);
     await vi.advanceTimersByTimeAsync(0);
-    expect(dashboard).toMatchObject(snapshot(16, 75));
+    expect(repo.getState()).toMatchObject(snapshot(16, 75));
 
     streams[2].end();
     await vi.advanceTimersByTimeAsync(delays[0] - 1);
@@ -238,11 +359,12 @@ describe("remote control session recovery", () => {
     const refresh = dashboard.refreshAll();
     expect(dashboard.isRefreshing).toBe(true);
     streams[0].event("state.snapshot", snapshot(1, 55));
-    expect(dashboard).toMatchObject(snapshot(1, 55));
+    expect(repo.getState()).toMatchObject(snapshot(1, 55));
     streams[0].volume(2, 80);
     oldSnapshot.resolve(Response.json(snapshot(21, 15)));
     await refresh;
-    expect(dashboard).toMatchObject({ isRefreshing: false, ...snapshot(2, 80) });
+    expect(dashboard.isRefreshing).toBe(false);
+    expect(repo.getState()).toMatchObject(snapshot(2, 80));
   });
 
   it("retains the last state on a failed manual refresh and lets the user try again", async () => {
@@ -251,11 +373,13 @@ describe("remote control session recovery", () => {
     await repo.connectWithSession(pc);
     reply = Response.json({ message: "服务暂时不可用" }, { status: 503 });
     await dashboard.refreshAll();
-    expect(dashboard).toMatchObject({ isRefreshing: false, errorMessage: expect.any(String), ...snapshot(4, 35) });
+    expect(dashboard).toMatchObject({ isRefreshing: false, errorMessage: expect.any(String) });
+    expect(repo.getState()).toMatchObject(snapshot(4, 35));
 
     reply = Response.json(snapshot(6, 55));
     await dashboard.refreshAll();
-    expect(dashboard).toMatchObject({ isRefreshing: false, errorMessage: null, ...snapshot(6, 55) });
+    expect(dashboard).toMatchObject({ isRefreshing: false, errorMessage: null });
+    expect(repo.getState()).toMatchObject(snapshot(6, 55));
   });
 
   it("never sends old PC credentials after an identity probe outlives a switch", async () => {
@@ -270,7 +394,8 @@ describe("remote control session recovery", () => {
     await repo.connectWithSession(other);
     delayed.resolve(identity(pc));
     await connecting;
-    expect(dashboard).toMatchObject({ serverDisplayName: "Studio PC", ...snapshot(8, 70) });
+    expect(dashboard.serverDisplayName).toBe("Studio PC");
+    expect(repo.getState()).toMatchObject(snapshot(8, 70));
     expect((await store.getActiveSession())?.serverId).toBe("studio");
     expect(oldRequests).toEqual([]);
   });
@@ -284,17 +409,18 @@ describe("remote control session recovery", () => {
     streams[0].volume(6, 30);
     await vi.advanceTimersByTimeAsync(15000);
     expect(streams).toHaveLength(1);
-    expect(dashboard).toMatchObject(snapshot(5, 50));
+    expect(repo.getState()).toMatchObject(snapshot(5, 50));
     await repo.setBackgrounded(false);
-    expect(dashboard).toMatchObject({ status: "connected", ...snapshot(4, 35) });
+    expect(repo.getState()).toMatchObject({ status: "connected", ...snapshot(4, 35) });
     streams[1].volume(5, 55);
-    expect(dashboard).toMatchObject(snapshot(5, 55));
+    expect(repo.getState()).toMatchObject(snapshot(5, 55));
     await repo.connectWithSession(other);
     expect(streams[1].aborted).toBe(true);
     streams[1].volume(9, 10);
-    expect(dashboard).toMatchObject({ serverDisplayName: "Studio PC", ...snapshot(8, 70) });
+    expect(dashboard.serverDisplayName).toBe("Studio PC");
+    expect(repo.getState()).toMatchObject(snapshot(8, 70));
     streams[2].volume(9, 75);
-    expect(dashboard).toMatchObject({ serverDisplayName: "Studio PC", ...snapshot(9, 75) });
+    expect(repo.getState()).toMatchObject(snapshot(9, 75));
 
     dashboard.disconnect();
     expect(streams[2].aborted).toBe(true);
@@ -336,21 +462,26 @@ describe("authorization loss", () => {
   it("terminates this device, not another device, and prevents commands or reconnect until exit", async () => {
     const requests: string[] = [];
     const { repo, dashboard, store } = control(({ pathname }) => {
+      if (pathname === "/api/v3/catalog") return Response.json({ plugins: [{
+        id: "sound", ui: { root: { type: "Button", command: "refresh" } },
+      }] });
       if (pathname === "/api/v3/commands/sound/refresh") {
         requests.push(pathname);
         return Response.json({ success: true });
       }
     });
     await repo.connectWithSession(pc);
+    const refresh = dashboard.cards[0].model as ButtonElementModel;
     streams[0].event("device.revoked", { deviceId: "tablet" });
     await vi.advanceTimersByTimeAsync(0);
-    await expect(dashboard.executeCommand("sound", "refresh")).resolves.toEqual({ success: true });
+    await expect(refresh.execute()).resolves.toEqual({ success: true });
     streams[0].event("device.revoked", { deviceId: pc.deviceId });
     await vi.advanceTimersByTimeAsync(0);
-    expect(dashboard).toMatchObject({ status: "terminated", serverDisplayName: "Office PC", states: {} });
+    expect(dashboard).toMatchObject({ status: "terminated", serverDisplayName: "Office PC" });
+    expect(repo.getState().states).toEqual({});
     expect(await store.getSession("office")).toBeNull();
     expect(streams[0].aborted).toBe(true);
-    await expect(dashboard.executeCommand("sound", "refresh")).rejects.toThrow();
+    await refresh.execute();
     await vi.advanceTimersByTimeAsync(30000);
     expect(requests).toEqual(["/api/v3/commands/sound/refresh"]);
     expect(streams).toHaveLength(1);

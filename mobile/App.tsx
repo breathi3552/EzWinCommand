@@ -97,10 +97,9 @@ export const App: React.FC<AppProps> = ({
       appStateSub.remove();
       unsub();
       connController.destroy();
-      dashController.destroy();
       connectionRepo.destroy();
     };
-  }, [connectionRepo, connController, dashController]);
+  }, [connectionRepo, connController]);
 
   useEffect(() => {
     const subscription = BackHandler.addEventListener("hardwareBackPress", () => {

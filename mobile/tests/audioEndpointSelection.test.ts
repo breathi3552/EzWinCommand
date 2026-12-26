@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { CatalogResponse } from "../src/api/protocol";
-import { DeclarativeUiEngine, SelectElementModel } from "../src/renderer/declarativeUiEngine";
+import type { SelectElementModel } from "../src/renderer/declarativeUiEngine";
 import { ControlDashboardController } from "../src/screens/ControlDashboardController";
 import { ConnectionRepository } from "../src/state/connectionRepository";
 import { SessionStore, type PairedSession } from "../src/storage/sessionStore";
@@ -30,7 +30,6 @@ describe("Host-declared audio controls", () => {
     const snapshot = { revision: 4, states: { [pluginId]: { current: device.old, endpoints } } };
     const requests: unknown[] = [];
     let result = { success: false, message: "音频设备不可用" };
-    const showError: string[] = [];
     let stream!: ReadableStreamDefaultController<Uint8Array>;
     const body = new ReadableStream<Uint8Array>({ start(controller) { stream = controller; } });
     const repo = new ConnectionRepository({
@@ -53,21 +52,15 @@ describe("Host-declared audio controls", () => {
     vi.useFakeTimers();
     try {
       await repo.connectWithSession(session);
-      const descriptor = dashboard.plugins[0];
-      const select = new DeclarativeUiEngine().buildElement(
-        descriptor.ui!.root!, descriptor.id, dashboard.states[descriptor.id],
-        dashboard.executeCommand.bind(dashboard), dashboard.hostUrl, (message) => showError.push(message),
-      ) as SelectElementModel;
-      const unsubscribe = dashboard.subscribe(() => {
-        select.updateState(dashboard.states[descriptor.id]);
-      });
+      const close = dashboard.openCards();
       try {
+        const select = dashboard.cards[0].model as SelectElementModel;
         expect(select.options).toContainEqual({ value: device.next, label: device.label });
         expect(select.selectedValue).toBe(device.old);
         const denied = select.select(device.next);
         expect(select.selectedValue).toBe(device.old);
         await denied;
-        expect(showError).toEqual(["音频设备不可用"]);
+        expect(dashboard.errorMessage).toBe("音频设备不可用");
         expect(select.selectedValue).toBe(device.old);
         result = { success: true, message: "" };
         await select.select(device.next);
@@ -82,10 +75,9 @@ describe("Host-declared audio controls", () => {
         await vi.advanceTimersByTimeAsync(0);
         expect(select.selectedValue).toBe(device.next);
       } finally {
-        unsubscribe();
+        close();
       }
     } finally {
-      dashboard.destroy();
       repo.destroy();
       stream.close();
       vi.useRealTimers();
