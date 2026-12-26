@@ -254,7 +254,7 @@ export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({
                   value={controller.pairingCode}
                   onChangeText={(val) => controller.setPairingCode(val)}
                   accessibilityLabel="4 位配对码"
-                  editable={!controller.isSubmittingCode && !controller.isPairingLocked && !controller.pairingExpired}
+                  editable={controller.canEnterPairingCode}
                 />
               </View>
             )}
@@ -265,21 +265,21 @@ export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({
                 <ActivityIndicator size="small" color="#2563eb" />
                 <Text style={styles.submittingText}>{controller.canRetrySaving ? "正在保存配对信息…" : "正在配对…"}</Text>
               </View>
-            ) : controller.pairingExpired && !controller.canRetrySaving ? (
+            ) : controller.pairingExpired ? (
               <Text style={styles.modalErrorText} accessibilityLiveRegion="polite">配对码已过期，请重新获取。</Text>
             ) : controller.errorMessage ? (
               <Text style={styles.modalErrorText} accessibilityLiveRegion="polite">{controller.errorMessage}</Text>
             ) : null}
 
             {controller.canRetrySaving && !controller.isSubmittingCode ? (
-              <TouchableOpacity style={styles.btnPrimary} onPress={() => controller.confirmPairing()} accessibilityRole="button">
+              <TouchableOpacity style={styles.btnPrimary} onPress={() => controller.retrySave()} accessibilityRole="button">
                 <Text style={styles.btnText}>重试保存</Text>
               </TouchableOpacity>
             ) : controller.pairingExpired && !controller.isSubmittingCode ? (
               <TouchableOpacity style={styles.btnPrimary} onPress={() => controller.retryPairingRequest()} accessibilityRole="button">
                 <Text style={styles.btnText}>重新获取配对码</Text>
               </TouchableOpacity>
-            ) : controller.pairingCode.length === 4 && !controller.isPairingLocked && !controller.isSubmittingCode ? (
+            ) : controller.canEnterPairingCode && controller.pairingCode.length === 4 ? (
               <TouchableOpacity style={styles.btnPrimary} onPress={() => controller.confirmPairing()} accessibilityRole="button">
                 <Text style={styles.btnText}>重新验证</Text>
               </TouchableOpacity>

@@ -146,6 +146,9 @@ it.each(["write rejected", "corrupt readback"])("PAIR-12/14: %s preserves the ol
 
   expect(h.repo.getState().status).toBe("pairing");
   expect(h.controller.canRetrySaving).toBe(true);
+  expect(h.controller.pairingCode).toBe("");
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(h.controller.pairingExpired).toBe(false);
   expect(h.controller.errorMessage).toContain("手机无法保存配对信息");
   expect(h.controller.errorMessage).toContain("无需再次输入配对码");
   expect(await h.store.getActiveSession()).toMatchObject({ serverId: "other-pc", deviceKey: "previous-test-credential" });
@@ -153,10 +156,11 @@ it.each(["write rejected", "corrupt readback"])("PAIR-12/14: %s preserves the ol
   expect(h.requests.filter(({ authorization }) => authorization !== null)).toEqual([]);
 
   h.secure.setItemAsync.mockImplementation(write);
-  await h.controller.confirmPairing();
+  await h.controller.retrySave();
 
   expect(h.requests.filter(({ path }) => path === "pairing/complete")).toHaveLength(1);
   expect(await h.store.getActiveSession()).toMatchObject({ serverId: "office-pc", deviceKey: "test-credential" });
+  expect(await h.store.getSession("other-pc")).toMatchObject({ deviceId: "other-device" });
   expect(h.repo.getState().status).toBe("connected");
 });
 

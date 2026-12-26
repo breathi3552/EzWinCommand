@@ -26,6 +26,7 @@ export type ConnectionStatus = "idle" | "connecting" | "pairing" | "connected" |
 
 export interface ConnectionState {
   status: ConnectionStatus;
+  pairingPhase: PairingPhase["kind"] | null;
   session: PairedSession | null;
   catalog: CatalogResponse | null;
   states: Record<string, any>;
@@ -43,13 +44,13 @@ export interface ConnectionRepositoryOptions {
 
 export type StateListener = (state: ConnectionState) => void;
 
-interface PendingPairing {
-  request: PairingRequestResponse;
-  serverId: string;
-  serverDisplayName: string;
-  hostUrl: string;
+type PairingPhase =
+  | { kind: "code"; request: PairingRequestResponse; serverId: string; serverDisplayName: string; hostUrl: string }
+  | { kind: "save"; session: PairedSession };
+
+interface PairingAttempt {
+  phase: PairingPhase;
   submitting: boolean;
-  issued?: PairedSession;
 }
 
 const disconnected = { session: null, catalog: null, states: {}, revision: 0 };
@@ -64,12 +65,13 @@ export class ConnectionRepository {
   private state: ConnectionState = {
     ...disconnected,
     status: "idle",
+    pairingPhase: null,
     errorMessage: null,
     isBackgrounded: false,
   };
   private listeners = new Set<StateListener>();
   private activeSseConnection: ISseConnection | null = null;
-  private pendingPairing: PendingPairing | null = null;
+  private pairingAttempt: PairingAttempt | null = null;
   private selfRevoking: PairedSession | null = null;
   private reconnectAttempt = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
@@ -100,7 +102,7 @@ export class ConnectionRepository {
   }
 
   private updateState(partial: Partial<ConnectionState>): void {
-    this.state = { ...this.state, ...partial };
+    this.state = { ...this.state, ...partial, pairingPhase: this.pairingAttempt?.phase.kind ?? null };
     for (const listener of this.listeners) listener(this.state);
   }
 
@@ -127,7 +129,7 @@ export class ConnectionRepository {
   }
 
   public async connectWithSession(session: PairedSession, useLatestAddress = false): Promise<void> {
-    if (this.pendingPairing?.submitting) return;
+    if (this.pairingAttempt?.submitting) return;
     this.discardPairingAttempt();
     const signal = this.newOwner();
     this.reconnectAttempt = 0;
@@ -206,7 +208,7 @@ export class ConnectionRepository {
   }
 
   public async initiatePairing(hostInput: string, deviceName: string, expectedServerId?: string): Promise<PairingRequestResponse | null> {
-    if (this.pendingPairing?.submitting) return null;
+    if (this.pairingAttempt?.submitting) return null;
     this.discardPairingAttempt();
     const signal = this.newOwner();
     this.updateState({ ...disconnected, status: "connecting", errorMessage: null });
@@ -231,8 +233,9 @@ export class ConnectionRepository {
         await client.cancelPairing(request.pairingId).catch(() => {});
         return null;
       }
-      this.pendingPairing = {
-        request, hostUrl, serverId: identity.serverId, serverDisplayName: identity.displayName, submitting: false,
+      this.pairingAttempt = {
+        phase: { kind: "code", request, hostUrl, serverId: identity.serverId, serverDisplayName: identity.displayName },
+        submitting: false,
       };
       this.updateState({ status: "pairing" });
       return request;
@@ -243,76 +246,90 @@ export class ConnectionRepository {
     }
   }
 
-  public hasUnsavedPairing(): boolean {
-    return this.pendingPairing?.issued !== undefined;
+  public async submitPairingCode(code: string): Promise<void> {
+    const attempt = this.pairingAttempt;
+    if (!attempt) throw new Error("请先发起配对。");
+    const pending = attempt.phase;
+    if (attempt.submitting || pending.kind !== "code") return;
+    if (!/^[0-9]{4}$/.test(code)) throw new Error("配对码必须为 4 位数字。");
+    await this.runPairingStep(attempt, async (signal) => {
+      const result = await this.api(pending.hostUrl).completePairing({
+        pairingId: pending.request.pairingId, serverId: pending.serverId, code,
+      });
+      if (result.serverId !== pending.serverId || result.protocolVersion !== "v3" || !result.deviceKey || !result.deviceId) {
+        throw new Error("电脑返回了无效的配对凭据。");
+      }
+      const now = new Date().toISOString();
+      const session: PairedSession = {
+        serverId: result.serverId, serverDisplayName: pending.serverDisplayName, hostUrl: pending.hostUrl,
+        deviceId: result.deviceId, deviceKey: result.deviceKey, pairedAt: now, lastConnectedAt: now,
+      };
+      attempt.phase = { kind: "save", session };
+      this.updateState({});
+      await this.savePairing(session, signal);
+    });
   }
 
-  public async submitPairingCode(code: string): Promise<void> {
-    const pending = this.pendingPairing;
-    if (!pending) throw new Error("请先发起配对。");
-    if (pending.submitting) return;
-    if (!/^[0-9]{4}$/.test(code)) throw new Error("配对码必须为 4 位数字。");
-    pending.submitting = true;
+  public async retrySave(): Promise<void> {
+    const attempt = this.pairingAttempt;
+    if (!attempt || attempt.submitting || attempt.phase.kind !== "save") return;
+    const { session } = attempt.phase;
+    await this.runPairingStep(attempt, (signal) => this.savePairing(session, signal));
+  }
+
+  private async runPairingStep(attempt: PairingAttempt, run: (signal: AbortSignal) => Promise<void>): Promise<void> {
+    attempt.submitting = true;
     const { signal } = this.owner;
     this.updateState({ errorMessage: null });
     try {
-      if (!pending.issued) {
-        const result = await this.api(pending.hostUrl).completePairing({
-          pairingId: pending.request.pairingId, serverId: pending.serverId, code,
-        });
-        if (result.serverId !== pending.serverId || result.protocolVersion !== "v3" || !result.deviceKey || !result.deviceId) {
-          throw new Error("电脑返回了无效的配对凭据。");
-        }
-        const now = new Date().toISOString();
-        pending.issued = {
-          serverId: result.serverId, serverDisplayName: pending.serverDisplayName, hostUrl: pending.hostUrl,
-          deviceId: result.deviceId, deviceKey: result.deviceKey, pairedAt: now, lastConnectedAt: now,
-        };
-      }
-      // PAIR-13: no page cancellation between verifying the code and committing its credentials.
-      try {
-        await this.sessionStore.saveSession(pending.issued);
-      } catch {
-        throw new Error("电脑已授予本次配对的访问授权，但手机无法保存配对信息。请重试保存，无需再次输入配对码。");
-      }
-      if (signal.aborted) return;
-      this.pendingPairing = null;
-      this.updateState({ status: "connecting", session: pending.issued });
-      if (!this.state.isBackgrounded) await this.synchronize(pending.issued, signal, false);
+      await run(signal);
     } catch (error) {
       if (!signal.aborted) this.updateState({ errorMessage: error instanceof Error ? error.message : "配对失败" });
       throw error;
     } finally {
-      pending.submitting = false;
+      attempt.submitting = false;
     }
   }
 
+  private async savePairing(session: PairedSession, signal: AbortSignal): Promise<void> {
+    // PAIR-13: no page cancellation between verifying the code and committing its credentials.
+    try {
+      await this.sessionStore.saveSession(session);
+    } catch {
+      throw new Error("电脑已授予本次配对的访问授权，但手机无法保存配对信息。请重试保存，无需再次输入配对码。");
+    }
+    if (signal.aborted) return;
+    this.pairingAttempt = null;
+    this.updateState({ status: "connecting", session });
+    if (!this.state.isBackgrounded) await this.synchronize(session, signal, false);
+  }
+
   private discardPairingAttempt(): void {
-    const pending = this.pendingPairing;
-    this.pendingPairing = null;
-    if (!pending) return;
-    if (pending.issued) {
-      const issued = pending.issued;
-      void this.api(pending.hostUrl).getIdentity().then(async (identity) => {
+    const phase = this.pairingAttempt?.phase;
+    this.pairingAttempt = null;
+    if (!phase) return;
+    if (phase.kind === "save") {
+      const issued = phase.session;
+      void this.api(issued.hostUrl).getIdentity().then(async (identity) => {
         if (identity.serverId === issued.serverId) {
           await this.api(issued.hostUrl, undefined, issued.deviceKey).deleteDevice(issued.deviceId);
           await this.sessionStore.removeSession(issued.serverId, issued.deviceId);
         }
       }).catch(() => {});
     } else {
-      void this.api(pending.hostUrl).cancelPairing(pending.request.pairingId).catch(() => {});
+      void this.api(phase.hostUrl).cancelPairing(phase.request.pairingId).catch(() => {});
     }
   }
 
   public leavePairingFlow(): void {
-    if (this.pendingPairing?.submitting) return;
+    if (this.pairingAttempt?.submitting) return;
     this.newOwner();
     this.discardPairingAttempt();
     this.updateState({ ...disconnected, status: "idle", errorMessage: null });
   }
 
   public disconnect(): void {
-    if (this.pendingPairing?.submitting) return;
+    if (this.pairingAttempt?.submitting) return;
     const signal = this.newOwner();
     this.discardPairingAttempt();
     this.reconnectAttempt = 0;
@@ -328,7 +345,7 @@ export class ConnectionRepository {
 
   public destroy(): void {
     this.newOwner();
-    if (!this.pendingPairing?.submitting) this.discardPairingAttempt();
+    if (!this.pairingAttempt?.submitting) this.discardPairingAttempt();
     this.unsubDiscovery?.();
     this.unsubDiscovery = undefined;
   }

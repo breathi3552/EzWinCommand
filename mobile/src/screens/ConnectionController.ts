@@ -1,6 +1,6 @@
 import { ApiError } from "../api/ezwinApiClient";
 import type { DiscoveredServer, MdnsDiscoveryClient } from "../discovery/mdnsDiscoveryClient";
-import type { ConnectionRepository } from "../state/connectionRepository";
+import type { ConnectionRepository, ConnectionState } from "../state/connectionRepository";
 import { resolveDefaultDeviceName, sanitizeDeviceNameUpdate } from "../storage/deviceNameResolver";
 import type { PairedSession, SessionStore } from "../storage/sessionStore";
 
@@ -31,7 +31,7 @@ export class ConnectionController {
   public isSubmittingCode = false;
   public pairingExpired = false;
   public isPairingLocked = false;
-  public canRetrySaving = false;
+  private pairingPhase: ConnectionState["pairingPhase"] = null;
   private pairingTarget: { host: string; serverId?: string } | null = null;
   private lastSubmittedCode = "";
   private listeners = new Set<ConnectionControllerListener>();
@@ -47,6 +47,14 @@ export class ConnectionController {
     this.connectionRepo = options.connectionRepo;
     this.discoveryClient = options.discoveryClient;
     this.sessionStore = options.sessionStore;
+  }
+
+  public get canRetrySaving(): boolean {
+    return this.pairingPhase === "save";
+  }
+
+  public get canEnterPairingCode(): boolean {
+    return this.pairingPhase === "code" && !this.isSubmittingCode && !this.isPairingLocked && !this.pairingExpired;
   }
 
   public subscribe(listener: ConnectionControllerListener): () => void {
@@ -79,6 +87,10 @@ export class ConnectionController {
         this.errorMessage = state.errorMessage;
         this.isLoading = state.status === "connecting";
         this.isPairingDialogVisible = state.status === "pairing";
+        if (this.pairingPhase !== state.pairingPhase) {
+          this.pairingPhase = state.pairingPhase;
+          if (state.pairingPhase !== "code") this.resetPairingInput();
+        }
         if (state.status !== previousStatus) {
           previousStatus = state.status;
           if (state.status === "idle" || state.status === "connected" || state.status === "terminated") {
@@ -103,6 +115,8 @@ export class ConnectionController {
     for (const unsub of this.unsubs) unsub();
     this.unsubs.length = 0;
     this.discoveryClient.stopDiscovery();
+    this.isSubmittingCode = false;
+    this.pairingPhase = null;
     this.resetPairingInput();
   }
 
@@ -139,7 +153,7 @@ export class ConnectionController {
   }
 
   public setPairingCode(code: string): void {
-    if (this.isSubmittingCode || this.isPairingLocked || this.pairingExpired || this.canRetrySaving) return;
+    if (!this.canEnterPairingCode) return;
     this.pairingCode = code.replace(/[^0-9]/g, "").slice(0, 4);
     if (this.pairingCode.length < 4) this.lastSubmittedCode = "";
     this.notify();
@@ -168,10 +182,10 @@ export class ConnectionController {
     this.pairingTarget = { host, serverId: expectedServerId };
     try {
       const request = await this.connectionRepo.initiatePairing(host, this.deviceName, expectedServerId);
-      if (!request || selection !== this.targetSelection) return;
+      if (!request || selection !== this.targetSelection || this.pairingPhase !== "code") return;
       this.pairingRequestId = request.pairingId;
       this.expiryTimer = setTimeout(() => {
-        if (selection !== this.targetSelection || this.canRetrySaving) return;
+        if (selection !== this.targetSelection) return;
         this.pairingExpired = true;
         this.notify();
       }, Math.max(0, Date.parse(request.expiresAt) - Date.now()));
@@ -187,24 +201,22 @@ export class ConnectionController {
 
   public async retryPairingRequest(): Promise<void> {
     const target = this.pairingTarget;
-    if (target) await this.startPairing(target.host, target.serverId);
+    if (this.pairingPhase === "code" && this.pairingExpired && target) {
+      await this.startPairing(target.host, target.serverId);
+    }
   }
 
   public async confirmPairing(): Promise<void> {
-    if (!this.isPairingDialogVisible || this.isSubmittingCode || this.isPairingLocked ||
-        (this.pairingExpired && !this.canRetrySaving) || !/^[0-9]{4}$/.test(this.pairingCode)) return;
+    if (!this.canEnterPairingCode || this.pairingCode.length !== 4) return;
 
+    const code = this.pairingCode;
+    this.lastSubmittedCode = code;
     const selection = this.targetSelection;
-    this.lastSubmittedCode = this.pairingCode;
-    this.isSubmittingCode = true;
-    this.errorMessage = null;
-    this.notify();
-    try {
-      await this.connectionRepo.submitPairingCode(this.pairingCode);
-      if (selection === this.targetSelection) this.resetPairingInput();
-    } catch (error) {
-      if (selection !== this.targetSelection) return;
-      if (error instanceof ApiError && error.status === 429) {
+    await this.runPairingAction(async () => {
+      try {
+        await this.connectionRepo.submitPairingCode(code);
+      } catch (error) {
+        if (selection !== this.targetSelection || !(error instanceof ApiError) || error.status !== 429) return;
         const body = error.errorBody as { lockedUntil?: string } | undefined;
         const until = Date.parse(body?.lockedUntil ?? "");
         const waitMs = Number.isFinite(until) ? Math.max(0, until - Date.now()) : 30000;
@@ -218,7 +230,23 @@ export class ConnectionController {
           this.notify();
         }, waitMs);
       }
-      this.canRetrySaving = this.connectionRepo.hasUnsavedPairing();
+    });
+  }
+
+  public async retrySave(): Promise<void> {
+    if (!this.canRetrySaving || this.isSubmittingCode) return;
+    await this.runPairingAction(() => this.connectionRepo.retrySave());
+  }
+
+  private async runPairingAction(action: () => Promise<void>): Promise<void> {
+    const selection = this.targetSelection;
+    this.isSubmittingCode = true;
+    this.errorMessage = null;
+    this.notify();
+    try {
+      await action();
+    } catch {
+      // The repository publishes save errors without returning to the code phase.
     } finally {
       if (selection === this.targetSelection) {
         this.isSubmittingCode = false;
@@ -240,8 +268,6 @@ export class ConnectionController {
     clearTimeout(this.unlockTimer);
     this.isPairingLocked = false;
     this.pairingExpired = false;
-    this.canRetrySaving = false;
-    this.isSubmittingCode = false;
     this.pairingRequestId = null;
     this.pairingCode = "";
     this.lastSubmittedCode = "";
