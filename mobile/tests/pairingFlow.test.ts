@@ -19,6 +19,8 @@ const finishInput = () => vi.advanceTimersByTimeAsync(0);
 
 it("PAIR-04/06: only four ASCII digits submit, once, to the verified PC's pending request", async () => {
   const completed = Promise.withResolvers<Response>();
+  const catalog = Promise.withResolvers<Response>();
+  h.respond(pc, "catalog", () => catalog.promise);
   h.respond(pc, "pairing/complete", () => completed.promise);
   h.controller.setDeviceName(deviceName);
   await h.controller.startPairing(pc);
@@ -34,6 +36,10 @@ it("PAIR-04/06: only four ASCII digits submit, once, to the verified PC's pendin
   h.controller.leavePairingFlow();
   expect(h.controller.isSubmittingCode).toBe(true);
   completed.resolve(Response.json(issued));
+  await finishInput();
+  expect(h.repo.getState().status).toBe("connecting");
+  h.controller.leavePairingFlow();
+  catalog.resolve(Response.json({ plugins: [] }));
   await finishInput();
 
   expect(h.requests.find(({ path }) => path === "pairing/request")?.body).toEqual({ deviceName });
@@ -90,6 +96,23 @@ it("PAIR-08: the lockout prevents sending another code until the PC permits retr
   vi.advanceTimersByTime(1);
   h.controller.setPairingCode("0111");
   await finishInput();
+  expect(h.repo.getState().status).toBe("connected");
+});
+
+it("only a fresh request accepts input after the pending code expires", async () => {
+  h.respond(pc, "pairing/complete", () => Response.json(issued));
+  await h.controller.startPairing(pc);
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(h.controller.pairingExpired).toBe(true);
+  h.controller.setPairingCode("0123");
+  await finishInput();
+  expect(h.requests.some(r => r.path === "pairing/complete")).toBe(false);
+
+  h.respond(pc, "pairing/request", async () => Response.json({ ...await pendingPairing().json(), pairingId: "fresh" }));
+  await h.controller.retryPairingRequest();
+  h.controller.setPairingCode("0123");
+  await finishInput();
+  expect(h.requests.filter(r => r.path === "pairing/complete")).toMatchObject([{ body: { pairingId: "fresh" } }]);
   expect(h.repo.getState().status).toBe("connected");
 });
 
