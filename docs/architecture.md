@@ -44,5 +44,5 @@ flowchart LR
 
 ## 开发验证
 
-- **局域网发现**：两项真实组播测试默认跳过。在允许组播且 UDP 5353 可用的可信局域网中，设置环境变量 `EZWIN_TEST_MULTICAST=1` 后运行 `dotnet test tests/EzWin.Host.Tests --filter FullyQualifiedName~MdnsDnsSdProtocolTests`，验证服务公告、下线通知和查询响应。手机能否发现电脑仍须跨设备验证。
+- **局域网发现**：两项真实组播测试默认跳过。在允许组播且 UDP 5353 可用的可信局域网中，设置环境变量 `EZWIN_TEST_MULTICAST=1` 后运行 `pwsh -File ./test.ps1 -Suite Host -Filter MdnsDnsSdProtocolTests`，验证服务公告、下线通知和查询响应。手机能否发现电脑仍须跨设备验证。
 - **实机验收**：分别在目标环境验证 Android 安全存储、Windows 托盘与窗口、登录自启、权限提升与防火墙、显示器关屏与键鼠唤醒、声卡与播放器、YY 进房和 Steam 启动。测试替身只能证明请求与响应处理；未实际观察到的外部效果应标为未验证。
