@@ -16,12 +16,15 @@ public class EsportsModePluginTests
     private const string RoomUri = "yy://join:room_id=87362133&sub_room_id=87362133/";
 
     [Fact]
-    public async Task Enter_switches_all_roles_then_delivers_the_room_and_game_requests()
+    public async Task WireContract_ParameterlessCommand_Enter_switches_all_roles_then_delivers_the_room_and_game_requests()
     {
         var rig = await Rig.StartAsync();
 
         var result = await rig.Plugin.ExecuteAsync("enter_esports", null, default);
 
+        var sample = Wire.Read("ParameterlessCommand");
+        Wire.AssertIncludes(JsonSerializer.SerializeToNode(result, new JsonSerializerOptions(JsonSerializerDefaults.Web))!, sample["configured"]!);
+        Wire.AssertIncludes(JsonSerializer.SerializeToNode(rig.Host.State)!, sample["running"]!);
         Assert.True(result.Success);
         Assert.Collection(rig.Requests,
             request => AssertAllAudioRoles("headset", request),

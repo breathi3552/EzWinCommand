@@ -23,8 +23,15 @@
     <ProjectReference Include="..\..\src\EzWin.Host\EzWin.Host.csproj" />
     <ProjectReference Include="..\..\src\EzWin.PluginAbstractions\EzWin.PluginAbstractions.csproj" />
     <ProjectReference Include="..\..\src\EzWin.Protocol\EzWin.Protocol.csproj" />
+    <ProjectReference Include="..\..\plugins\EzWin.Plugin.EsportsMode\EzWin.Plugin.EsportsMode.csproj" ReferenceOutputAssembly="false" OutputItemType="ContractPlugin" />
+    <None Include="..\..\plugins\EzWin.Plugin.EsportsMode\plugin.json" Link="contract-plugins\ezwin.esports-mode\plugin.json" CopyToOutputDirectory="PreserveNewest" />
     <ProjectReference Include="..\TestPlugins\TestPluginA\TestPluginA.csproj" />
     <ProjectReference Include="..\TestPlugins\TestPluginB\TestPluginB.csproj" />
+  </ItemGroup>
+  <Target Name="CopyContractPlugin" AfterTargets="Build">
+    <Copy SourceFiles="@(ContractPlugin)" DestinationFolder="$(TargetDir)contract-plugins\ezwin.esports-mode" SkipUnchangedFiles="true" />
+  </Target>
+  <ItemGroup>
     <None Include="..\TestPlugins\TestPluginA\plugin.json" Link="packages\sample.plugin-a\plugin.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\TestPlugins\TestPluginB\plugin.json" Link="packages\sample.plugin-b\plugin.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>

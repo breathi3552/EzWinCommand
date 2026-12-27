@@ -82,6 +82,24 @@ public class DeclarativeUiAndInteractionContractsTests
     }
 
     [Fact]
+    public async Task WireContract_FormCommand()
+    {
+        var sample = Wire.Read("FormCommand");
+        var request = sample["request"]!;
+        var path = (string)request["path"]!;
+        using var host = new HostBoundary();
+        host.Get("/api/v3/catalog", $$"""{"plugins":[{{sample["plugin"]!.ToJsonString()}}]}""");
+        host.Get("/api/v3/state", """{"revision":1,"states":{}}""");
+        host.Reply(HttpMethod.Post, path, sample["response"]!.ToJsonString());
+        var dashboard = new ControlDashboardViewModel(host.Client);
+        await dashboard.InitializeAsync();
+        var form = Assert.Single(dashboard.Cards).UiModel!;
+        form.FindDescendant<InputElementModel>()!.CurrentText = (string)sample["input"]!;
+        Assert.True((await form.FindDescendant<ButtonElementModel>()!.ConfirmAndExecuteAsync())?.Success);
+        Assert.Single(host.Requests(HttpMethod.Post, path)).AssertJson(request["body"]!.ToJsonString());
+    }
+
+    [Fact]
     public async Task FormActionSendsEditedInputAndResolvedStateInTheSameCommand()
     {
         const string command = "/api/v3/commands/local.launcher/launch";

@@ -1,0 +1,16 @@
+{
+  "plugin": {
+    "id": "sample.plugin-a",
+    "ui": { "root": { "type": "Section", "children": [
+      { "type": "Text", "value": "$state.status" },
+      { "type": "Input", "field": "message", "inputType": "text" },
+      { "type": "Button", "command": "echo", "args": { "count": 2 } }
+    ] } }
+  },
+  "input": "你好",
+  "request": {
+    "method": "POST", "path": "/api/v3/commands/sample.plugin-a/echo",
+    "body": { "message": "你好", "count": 2 }
+  },
+  "response": { "success": true, "data": { "reply": "你好你好" } }
+}

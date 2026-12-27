@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using EzWin.Plugin.AudioDevice;
 using EzWin.Plugin.AudioDevice.Internal;
 using EzWin.PluginAbstractions;
@@ -17,6 +18,28 @@ public class AudioDevicePluginTests
         OutputDevices = [new("desk", "Speakers", true), new("usb", "Headphones", false)],
         InputDevices = [new("built-in", "Internal mic", true), new("mic", "USB mic", false)]
     };
+
+    [Fact]
+    public async Task WireContract_DynamicSelect()
+    {
+        var sample = Wire.Read("DynamicSelect");
+        var plugin = await StartAsync();
+        var descriptor = plugin.Describe();
+        Wire.AssertIncludes(JsonSerializer.SerializeToNode(descriptor.Ui)!, sample["plugin"]!["ui"]!);
+        Assert.Equal("ezwin.audio-device", (string?)sample["plugin"]!["id"]);
+        Wire.AssertIncludes(JsonSerializer.SerializeToNode(_host.State)!, sample["initial"]!);
+        foreach (var change in sample["changes"]!.AsArray())
+        {
+            var request = change!["request"]!;
+            Assert.Equal("POST", (string?)request["method"]);
+            var command = Assert.Single(descriptor.Commands, c =>
+                $"/api/v3/commands/ezwin.audio-device/{c.Id}" == (string?)request["path"]);
+            Assert.True(Json.Schema.JsonSchema.FromText(command.ParametersSchema!).Evaluate(request["body"]).IsValid);
+            var result = await plugin.ExecuteAsync(command.Id, request["body"]!.ToJsonString(), default);
+            Assert.True(result.Success, result.Message);
+            Wire.AssertIncludes(JsonSerializer.SerializeToNode(_host.State)!, change["confirmed"]!);
+        }
+    }
 
     [Theory]
     [InlineData("0", 0)]

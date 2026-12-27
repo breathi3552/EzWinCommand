@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
-import type { CatalogResponse } from "../src/api/protocol";
-import type { SelectElementModel } from "../src/renderer/declarativeUiEngine";
+import type { ColumnElementModel, SelectElementModel } from "../src/renderer/declarativeUiEngine";
+import audio from "../../tests/contracts/DynamicSelect.json";
+import change from "../../tests/contracts/StateChanged.json";
 import { ControlDashboardController } from "../src/screens/ControlDashboardController";
 import { ConnectionRepository } from "../src/state/connectionRepository";
 import { SessionStore, type PairedSession } from "../src/storage/sessionStore";
@@ -12,22 +13,10 @@ const session: PairedSession = {
 };
 
 describe("Host-declared audio controls", () => {
-  it.each([
-    { direction: "input", old: "desktop-mic", next: "headset-mic", label: "Headset microphone" },
-    { direction: "output", old: "speakers", next: "headphones", label: "Headphones" },
-  ])("keeps the confirmed $direction selected until an authoritative update", async (device) => {
-    // Network fixture: representative v3 declaration, not a copy of an installed plugin.
-    const pluginId = "example.sound";
-    const action = `set_default_${device.direction}`;
-    const catalog: CatalogResponse = { plugins: [{
-      id: pluginId, name: "External sound controls", version: "1", commands: [],
-      ui: { root: {
-        type: "Select", field: "endpointId", value: "$state.current", optionsBinding: "$state.endpoints",
-        command: action,
-      } },
-    }] };
-    const endpoints = [{ id: device.old, name: "Desktop" }, { id: device.next, name: device.label }];
-    const snapshot = { revision: 4, states: { [pluginId]: { current: device.old, endpoints } } };
+  it.each(audio.changes)("WireContract_DynamicSelect waits for confirmation of $label", async (device) => {
+    const pluginId = audio.plugin.id;
+    const catalog = { plugins: [audio.plugin] };
+    const snapshot = { revision: 4, states: { [pluginId]: audio.initial } };
     const requests: unknown[] = [];
     let result = { success: false, message: "音频设备不可用" };
     let stream!: ReadableStreamDefaultController<Uint8Array>;
@@ -54,26 +43,25 @@ describe("Host-declared audio controls", () => {
       await repo.connectWithSession(session);
       const close = dashboard.openCards();
       try {
-        const select = dashboard.cards[0].model as SelectElementModel;
-        expect(select.options).toContainEqual({ value: device.next, label: device.label });
-        expect(select.selectedValue).toBe(device.old);
-        const denied = select.select(device.next);
-        expect(select.selectedValue).toBe(device.old);
+        const controls = (dashboard.cards[0].model as ColumnElementModel).children as SelectElementModel[];
+        const select = controls.find(control => control.options.some(option => option.label === device.label))!;
+        const next = select.options.find(option => option.label === device.label)!.value;
+        expect(next).toBe(device.request.body.endpointId);
+        expect(select.selectedValue).toBe(device.previous);
+        const denied = select.select(next);
+        expect(select.selectedValue).toBe(device.previous);
         await denied;
         expect(dashboard.errorMessage).toBe("音频设备不可用");
-        expect(select.selectedValue).toBe(device.old);
+        expect(select.selectedValue).toBe(device.previous);
         result = { success: true, message: "" };
-        await select.select(device.next);
-        const command = {
-          path: `/api/v3/commands/example.sound/set_default_${device.direction}`, method: "POST",
-          authorization: "Bearer fixture-token", body: { endpointId: device.next },
-        };
+        await select.select(next);
+        const command = { ...device.request, authorization: "Bearer fixture-token" };
         expect(requests).toEqual([command, command]);
-        expect(select.selectedValue).toBe(device.old);
-        const event = { revision: 5, pluginId, state: { current: device.next, endpoints } };
-        stream.enqueue(new TextEncoder().encode(`event: state_changed\ndata: ${JSON.stringify(event)}\n\n`));
+        expect(select.selectedValue).toBe(device.previous);
+        const event = { revision: 5, pluginId, state: { ...audio.initial, ...device.confirmed } };
+        stream.enqueue(new TextEncoder().encode(`event: ${change.event}\ndata: ${JSON.stringify(event)}\n\n`));
         await vi.advanceTimersByTimeAsync(0);
-        expect(select.selectedValue).toBe(device.next);
+        expect(select.selectedValue).toBe(next);
       } finally {
         close();
       }

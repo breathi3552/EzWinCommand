@@ -1,0 +1,27 @@
+{
+  "plugin": {
+    "id": "ezwin.audio-device",
+    "ui": { "root": { "type": "Column", "children": [
+      { "type": "Select", "field": "endpointId", "value": "$state.defaultOutputId", "optionsBinding": "$state.outputDevices", "enabledWhen": "$state.hasOutputDevices", "command": "set_default_output" },
+      { "type": "Select", "field": "endpointId", "value": "$state.defaultInputId", "optionsBinding": "$state.inputDevices", "enabledWhen": "$state.hasInputDevices", "command": "set_default_input" }
+    ] } }
+  },
+  "initial": {
+    "defaultOutputId": "desk", "hasOutputDevices": true,
+    "outputDevices": [{ "id": "desk", "name": "Speakers" }, { "id": "usb", "name": "Headphones" }],
+    "defaultInputId": "built-in", "hasInputDevices": true,
+    "inputDevices": [{ "id": "built-in", "name": "Internal mic" }, { "id": "mic", "name": "USB mic" }]
+  },
+  "changes": [
+    {
+      "label": "Headphones", "previous": "desk",
+      "request": { "method": "POST", "path": "/api/v3/commands/ezwin.audio-device/set_default_output", "body": { "endpointId": "usb" } },
+      "confirmed": { "defaultOutputId": "usb" }
+    },
+    {
+      "label": "USB mic", "previous": "built-in",
+      "request": { "method": "POST", "path": "/api/v3/commands/ezwin.audio-device/set_default_input", "body": { "endpointId": "mic" } },
+      "confirmed": { "defaultInputId": "mic" }
+    }
+  ]
+}

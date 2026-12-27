@@ -143,18 +143,17 @@ public class ButtonElementModel : UiElementModel
         try
         {
             object? payload = ExplicitArgs;
-            if (payload == null)
+            if (ParentContainer is { } container &&
+                (payload is null or JsonElement { ValueKind: JsonValueKind.Object }))
             {
-                // Multi-field composite parameter gathering
-                var container = ParentContainer;
-                if (container != null)
+                var fields = new Dictionary<string, object?>();
+                if (!container.CollectFields(fields)) return null;
+                if (fields.Count > 0)
                 {
-                    var dict = new Dictionary<string, object?>();
-                    if (!container.CollectFields(dict)) return null;
-                    if (dict.Count > 0)
-                    {
-                        payload = dict;
-                    }
+                    // 同名字段以插件声明的固定参数为准。
+                    if (payload is JsonElement args)
+                        foreach (var arg in args.EnumerateObject()) fields[arg.Name] = arg.Value;
+                    payload = fields;
                 }
             }
 

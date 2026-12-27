@@ -7,12 +7,13 @@
 
 相关改动完成后，主代理统一用 `pwsh -File ./test.ps1 -Suite <套件>` 验证。按影响选 Host、Desktop、Plugins、Mobile，逗号分隔；可加 `-Filter 测试名`。同一工作区的脚本会排队。验证期间暂停相关编辑，不绕过脚本另行构建、测试或发布。
 
+新增或修改跨端消息时，按 `docs/architecture.md` 的开发验证约定更新 `tests/contracts/` 共享样本，用 `pwsh -File ./test.ps1 -Contracts` 验证。
+
 ## Agent skills
 
 ### Issue tracker
 
-重构阶段使用纳入 Git 的本地 Markdown；重构合入后切换到 GitHub Issues。
-处理工单、决策地图及阶段切换前，读取 `docs/agents/issue-tracker.md`。
+处理工单前，读取 `docs/agents/issue-tracker.md`。
 
 ### Triage labels
 

@@ -1,0 +1,16 @@
+{
+  "plugin": {
+    "id": "ezwin.esports-mode",
+    "ui": { "root": { "type": "Column", "children": [
+      { "type": "Row", "children": [
+        { "type": "Button", "command": "enter_esports", "args": null }
+      ] },
+      { "type": "Text", "value": "$state.statusText" }
+    ] } }
+  },
+  "initial": { "status": "idle", "statusText": "未进入电竞模式" },
+  "request": { "method": "POST", "path": "/api/v3/commands/ezwin.esports-mode/enter_esports" },
+  "running": { "status": "running", "statusText": "已进入电竞模式（YY 进房请求已提交）" },
+  "unconfigured": { "success": false, "errorCode": "VALIDATION_ERROR" },
+  "configured": { "success": true }
+}

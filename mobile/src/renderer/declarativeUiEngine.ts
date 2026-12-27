@@ -409,20 +409,20 @@ export class ButtonElementModel extends UiElementModel {
 
     try {
       let payload = this.explicitArgs ?? undefined;
-      if (payload === undefined) {
-        const container = this.parentContainer;
-        if (container) {
-          const fields: Record<string, unknown> = Object.create(null);
-          container.collectFields(fields);
-          for (const key in fields) {
-            const value = fields[key];
-            if (typeof value === "number" && !Number.isFinite(value)) {
-              this.reportError(this.onError, null, "请输入有效的数字");
-              return;
-            }
-            payload = fields;
+      if (this.parentContainer && (payload === undefined || (typeof payload === "object" && !Array.isArray(payload)))) {
+        const fields: Record<string, unknown> = Object.create(null);
+        this.parentContainer.collectFields(fields);
+        let hasFields = false;
+        for (const key in fields) {
+          hasFields = true;
+          const value = fields[key];
+          if (typeof value === "number" && !Number.isFinite(value)) {
+            this.reportError(this.onError, null, "请输入有效的数字");
+            return;
           }
         }
+        // 固定参数优先；没有字段时保留原值，避免把无参命令变成空对象。
+        if (hasFields) payload = Object.assign(fields, payload);
       }
 
       const res = await this.executor(this.pluginId, this.command, payload);

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { XhrSseClient, type SseEvent } from "../src/api/sseClient";
 import type {
-  ButtonElementModel, ColumnElementModel, InputElementModel, RowElementModel,
+  ButtonElementModel, ColumnElementModel, InputElementModel, RowElementModel, SectionElementModel,
   SelectElementModel, SwitchElementModel, TextElementModel,
 } from "../src/renderer/declarativeUiEngine";
 import type { UiNode } from "../src/renderer/uiNodes";
@@ -10,6 +10,9 @@ import { DeviceManagementController } from "../src/screens/DeviceManagementContr
 import { ConnectionRepository } from "../src/state/connectionRepository";
 import { SessionStore, type PairedSession } from "../src/storage/sessionStore";
 import { InMemorySecureKeyValueStore } from "./memorySecureStore";
+import esports from "../../tests/contracts/ParameterlessCommand.json";
+import form from "../../tests/contracts/FormCommand.json";
+import change from "../../tests/contracts/StateChanged.json";
 
 // Simulates React Native's cumulative XHR responseText, not the client's SSE parser.
 const streams: NativeStream[] = [];
@@ -139,41 +142,59 @@ describe("SSE transport", () => {
   });
 });
 
-it("executes the parameterless esports card action without JSON null and displays Host state", async () => {
-  const id = "ezwin.esports-mode";
-  const path = `/api/v3/commands/${id}/enter_esports`;
-  const idle = { status: "idle", statusText: "未进入电竞模式" };
-  const requests: (BodyInit | null | undefined)[] = [];
+it("WireContract_ParameterlessCommand executes esports without JSON null and displays Host state", async () => {
+  const { plugin, initial, request, configured, running } = esports;
+  const requests: unknown[] = [];
   const { repo, dashboard } = control(({ pathname }, init) => {
-    if (pathname === "/api/v3/catalog") return Response.json({ plugins: [{
-      id, ui: { root: { type: "Column", children: [
-        { type: "Row", children: [{ type: "Button", label: "进入电竞模式", command: "enter_esports", args: null }] },
-        { type: "Text", value: "$state.statusText" },
-      ] } },
-    }] });
-    if (pathname === "/api/v3/state") return Response.json({ revision: 4, states: { [id]: idle } });
-    if (pathname !== path || init?.method !== "POST") return;
-    requests.push(init.body);
-    return init.body === "null"
-      ? Response.json({ success: false, errorCode: "INVALID_ARGUMENTS",
-        message: 'Schema validation failed: type: Value is "null" but should be "object"' }, { status: 400 })
-      : Response.json({ success: true });
+    if (pathname === "/api/v3/catalog") return Response.json({ plugins: [plugin] });
+    if (pathname === "/api/v3/state") return Response.json({ revision: 4, states: { [plugin.id]: initial } });
+    if (pathname !== request.path) return;
+    requests.push({ path: pathname, method: init?.method, body: init?.body });
+    return Response.json(configured);
   });
   await repo.connectWithSession(pc);
   const card = dashboard.cards[0].model as ColumnElementModel;
   const [actions, status] = card.children as [RowElementModel, TextElementModel];
   const [enter] = actions.children as [ButtonElementModel];
 
-  expect(status.resolvedText).toBe(idle.statusText);
+  expect(status.resolvedText).toBe(initial.statusText);
   const result = await enter.execute();
   expect(dashboard.errorMessage).toBeNull();
   expect(result).toMatchObject({ success: true });
-  expect(requests).toEqual([undefined]);
-  expect(status.resolvedText).toBe(idle.statusText);
+  expect(requests).toEqual([{ ...request, body: undefined }]);
+  expect(status.resolvedText).toBe(initial.statusText);
+  streams[0].event(change.event, { revision: 5, pluginId: plugin.id, state: running });
+  expect(status.resolvedText).toBe(running.statusText);
+});
 
-  streams[0].event("state.changed", { revision: 5, pluginId: id,
-    state: { status: "running", statusText: "已进入电竞模式（YY 进房请求已提交）" } });
-  expect(status.resolvedText).toBe("已进入电竞模式（YY 进房请求已提交）");
+it("WireContract_FormCommand combines the input with the declared fixed count", async () => {
+  const requests: unknown[] = [];
+  const { repo, dashboard } = control(({ pathname }, init) => {
+    if (pathname === "/api/v3/catalog") return Response.json({ plugins: [form.plugin] });
+    if (pathname !== form.request.path) return;
+    requests.push({ path: pathname, method: init?.method, body: JSON.parse(String(init?.body)) });
+    return Response.json(form.response);
+  });
+  await repo.connectWithSession(pc);
+  const [, input, send] = (dashboard.cards[0].model as SectionElementModel).children as
+    [TextElementModel, InputElementModel, ButtonElementModel];
+  input.currentText = form.input;
+  expect(await send.execute()).toMatchObject(form.response);
+  expect(requests).toEqual([form.request]);
+});
+
+it("WireContract_StateChanged updates the bound text from the Host event", async () => {
+  const { repo, dashboard } = control(({ pathname }) => {
+    if (pathname === "/api/v3/catalog") return Response.json({ plugins: [form.plugin] });
+    if (pathname === "/api/v3/state") return Response.json({
+      revision: 4, states: { [form.plugin.id]: { status: "ready" } },
+    });
+  });
+  await repo.connectWithSession(pc);
+  const text = (dashboard.cards[0].model as SectionElementModel).children[0] as TextElementModel;
+  expect(text.resolvedText).toBe("ready");
+  streams[0].event(change.event, change.data);
+  expect(text.resolvedText).toBe("updated");
 });
 
 it("submits dashboard drafts with current Host defaults until the page closes", async () => {

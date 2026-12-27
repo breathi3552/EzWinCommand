@@ -1,0 +1,8 @@
+{
+  "event": "state_changed",
+  "data": {
+    "revision": 5,
+    "pluginId": "sample.plugin-a",
+    "state": { "status": "updated" }
+  }
+}
