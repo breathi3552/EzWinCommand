@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
+import Constants from "expo-constants";
 import {
   ActivityIndicator,
   Keyboard,
@@ -11,6 +12,9 @@ import {
   View,
 } from "react-native";
 import type { ConnectionController } from "./ConnectionController";
+
+const config = Constants.expoConfig;
+const build = config?.extra;
 
 export interface ConnectionScreenProps {
   controller: ConnectionController;
@@ -305,11 +309,22 @@ export const ConnectionScreen: React.FC<ConnectionScreenProps> = ({
           </View>
         </View>
       </Modal>
+      {build?.builtAt && (
+        <Text selectable style={styles.buildInfo}>
+          {`版本 ${config?.version}+${build.revision}\n构建于 ${new Date(build.builtAt).toLocaleString("zh-CN")}`}
+        </Text>
+      )}
     </ScrollView>
   );
 };
 
 const styles = StyleSheet.create({
+  buildInfo: {
+    marginTop: 20,
+    fontSize: 13,
+    lineHeight: 20,
+    color: "#475569",
+  },
   container: {
     flex: 1,
     backgroundColor: "#f8fafc",

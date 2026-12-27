@@ -1,3 +1,4 @@
+using System.Reflection;
 using Windows.UI;
 using Windows.ApplicationModel.DataTransfer;
 using Microsoft.UI;
@@ -345,6 +346,18 @@ public class SystemSettingsView : UserControl
             TextWrapping = TextWrapping.Wrap
         };
         mainPanel.Children.Add(_statusBlock);
+        var assembly = typeof(SystemSettingsView).Assembly;
+        var version = assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()!.InformationalVersion;
+        var stamp = assembly.GetCustomAttributes<AssemblyMetadataAttribute>().Single(a => a.Key == "BuiltAt");
+        var builtAt = DateTimeOffset.Parse(stamp.Value!, System.Globalization.CultureInfo.InvariantCulture);
+        mainPanel.Children.Add(new TextBlock
+        {
+            Text = $"版本 {version}　构建于 {builtAt.LocalDateTime:yyyy-MM-dd HH:mm:ss}",
+            IsTextSelectionEnabled = true,
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(0, 12, 0, 0),
+            FontSize = 13
+        });
 
         Content = new ScrollViewer { Content = mainPanel, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
 

@@ -16,6 +16,24 @@
     <Description>EzWinCommand 桌面管理端：基于纯 CLI .NET 8 SDK 的 WinUI 3 (Microsoft.WindowsAppSDK 非打包自包含模式) 桌面宿主，承载与移动端完全对称的 11 组件 DeclarativeUiEngine、四大管理 ViewModel 与单目录非打包按需启动。</Description>
   </PropertyGroup>
 
+  <Target Name="StampDesktopBuild" BeforeTargets="GetAssemblyAttributes" DependsOnTargets="InitializeSourceControlInformation">
+    <Exec Command="git status --porcelain" ConsoleToMSBuild="true" StandardOutputImportance="Low"
+          Condition="'$(GITHUB_ACTIONS)' != 'true' and '$(SourceRevisionId)' != ''">
+      <Output TaskParameter="ConsoleOutput" ItemName="LocalChanges" />
+    </Exec>
+    <PropertyGroup>
+      <BuildRevision Condition="'$(GITHUB_ACTIONS)' == 'true'">$(GITHUB_SHA)</BuildRevision>
+      <BuildRevision Condition="'$(BuildRevision)' == ''">$(SourceRevisionId)</BuildRevision>
+      <BuildRevision Condition="'$(BuildRevision)' == ''">unknown</BuildRevision>
+      <BuildRevision Condition="$(BuildRevision.Length) &gt; 8">$(BuildRevision.Substring(0,8))</BuildRevision>
+      <BuildRevision Condition="'@(LocalChanges)' != ''">$(BuildRevision).dirty</BuildRevision>
+      <InformationalVersion>$(Version)+$(BuildRevision)</InformationalVersion>
+    </PropertyGroup>
+    <ItemGroup>
+      <AssemblyMetadata Include="BuiltAt" Value="$([System.DateTime]::UtcNow.ToString('O'))" />
+    </ItemGroup>
+  </Target>
+
   <ItemGroup>
     <PackageReference Include="Microsoft.WindowsAppSDK" />
   </ItemGroup>
