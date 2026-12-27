@@ -1,0 +1,98 @@
+name: CI
+on:
+  push:
+    branches: ['**']
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      package:
+        description: 测试通过后构建 Windows 程序和 Android APK
+        type: boolean
+        default: false
+
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' && github.ref_type == 'branch' }}
+
+permissions:
+  contents: read
+jobs:
+  test:
+    name: 完整测试（含跨端契约）
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+      - run: npm ci --no-audit --no-fund
+        working-directory: mobile
+      - run: ./test.ps1
+        shell: pwsh
+
+  windows:
+    needs: test
+    if: (github.event_name == 'push' && github.ref_type == 'tag') || inputs.package
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - run: ./publish.ps1
+        shell: pwsh
+      - id: version
+        shell: pwsh
+        run: |
+          $version = (Get-Item artifacts/EzWinCommand/desktop/EzWin.Desktop.dll).VersionInfo.ProductVersion
+          "name=EzWinCommand-$($version.Replace('+', '-'))-win-x64" >> $env:GITHUB_OUTPUT
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.version.outputs.name }}
+          path: artifacts/EzWinCommand/
+          if-no-files-found: error
+
+  android:
+    needs: test
+    if: (github.event_name == 'push' && github.ref_type == 'tag') || inputs.package
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        working-directory: mobile
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - run: npm ci --no-audit --no-fund
+      - run: npx --no-install expo prebuild --platform android --no-install
+      - run: bash ./gradlew :app:assembleRelease
+        working-directory: mobile/android
+        env:
+          NODE_ENV: production
+      - id: version
+        run: |
+          version=$(node -p "require('./app.json').expo.version")
+          name="EzWinCommand-${version}-${GITHUB_SHA:0:8}-android-debug-signed"
+          mv android/app/build/outputs/apk/release/app-release.apk "$name.apk"
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.version.outputs.name }}
+          path: mobile/${{ steps.version.outputs.name }}.apk
+          if-no-files-found: error
