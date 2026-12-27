@@ -32,6 +32,8 @@ flowchart LR
 
 ## 部署与数据
 
+发行时只改根目录的 [`VERSION`](../VERSION)，例如 `0.3.0`。Windows 产品版本、Expo 预构建和 CI 产物名共用它。Android 的 `versionCode` 为主版本 × 1,000,000 + 次版本 × 1,000 + 修订号；已有本地原生工程需重新执行 Expo 预构建。插件版本和宿主程序集兼容版本独立维护。
+
 [`publish.ps1`](../publish.ps1) 生成 Windows 发行目录。根目录的 `EzWinCommand.exe` 是启动入口，`host/` 和 `desktop/` 分别放置宿主和桌面端。内置插件位于 `host/bundled-plugins/`，同标识的用户插件优先加载。
 
 | 模式 | 数据目录 | 用户插件目录 |

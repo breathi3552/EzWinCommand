@@ -87,7 +87,7 @@ jobs:
           NODE_ENV: production
       - id: version
         run: |
-          version=$(node -p "require('./app.json').expo.version")
+          version=$(tr -d '[:space:]' < ../VERSION)
           name="EzWinCommand-${version}-${GITHUB_SHA:0:8}-android-debug-signed"
           mv android/app/build/outputs/apk/release/app-release.apk "$name.apk"
           echo "name=$name" >> "$GITHUB_OUTPUT"
